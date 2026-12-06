@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 // Copyright (C) 2026 Aresta Contributors
 
+import {
+  avaliarPromocaoMonotonicaIssue,
+  CategoriaCanalAlerta,
+  ClassificacaoSentryCompleta,
+} from "./classificador_ambiente_sentry.ts";
+
 /**
  * Parâmetros para envio de mensagem em grupo do WhatsApp via WAHA (WhatsApp HTTP API).
  */
@@ -190,7 +196,7 @@ export class ClienteDiscordFake implements InterfaceClienteDiscord {
 }
 
 /**
- * Parâmetros para criação automática de Issue no GitHub via GitHub App (`Aresta Climb Bot`).
+ * Parâmetros para criação automática de Issue operacional no GitHub via GitHub App (`Aresta Climb Bot`).
  */
 export interface OpcoesCriarIssueGithub {
   clientId: string;
@@ -203,7 +209,7 @@ export interface OpcoesCriarIssueGithub {
 }
 
 /**
- * Resultado da tentativa de criação de Issue no GitHub.
+ * Resultado da tentativa de criação de Issue operacional no GitHub.
  */
 export interface ResultadoCriarIssueGithub {
   sucesso: boolean;
@@ -215,7 +221,44 @@ export interface ResultadoCriarIssueGithub {
 }
 
 /**
- * Representa um comentário de nova ocorrência registrado em uma Issue existente no GitHub.
+ * Tipos de transição executados sobre uma Issue vinculada ao Sentry no GitHub.
+ */
+export type AcaoIssueSentryGithub =
+  | "criada"
+  | "reaberta_e_promovida"
+  | "promovida_aberta"
+  | "reaberta_mantida"
+  | "comentada_aberta";
+
+/**
+ * Parâmetros para criação, deduplicação por `ID_SENTRY` e promoção monotônica (*High-Water Mark*) no GitHub.
+ */
+export interface OpcoesRegistrarOuPromoverIssueSentry {
+  clientId: string;
+  privateKey: string;
+  installationId: string;
+  classificacao: ClassificacaoSentryCompleta;
+}
+
+/**
+ * Resultado do upsert / promoção monotônica de uma Issue vinculada ao Sentry no GitHub.
+ */
+export interface ResultadoRegistrarOuPromoverIssueSentry {
+  sucesso: boolean;
+  statusHttp: number;
+  numeroIssue?: number;
+  urlIssue?: string;
+  acaoRealizada?: AcaoIssueSentryGithub;
+  houvePromocao?: boolean;
+  tituloFinal?: string;
+  labelsFinais?: string[];
+  canalAlertaEfetivo?: "incidentes_prod" | "bugs_pre_prod";
+  prioridadeNtfyEfetiva?: 2 | 3 | 4 | 5;
+  erro?: string;
+}
+
+/**
+ * Representa um comentário de nova ocorrência ou promoção registrado em uma Issue existente no GitHub.
  */
 export interface ComentarioIssueGithubRegistrado {
   repositorio: string;
@@ -241,7 +284,7 @@ export interface ResultadoSincronizarEstadoIssueGithub {
   sucesso: boolean;
   statusHttp: number;
   issuesAtualizadas: number;
-  issuesEncontradas?: number;
+  issuesEncontradas: number;
   erro?: string;
 }
 
@@ -271,6 +314,9 @@ export interface ResultadoObterStepsWorkflowGithub {
  */
 export interface InterfaceClienteGithubApp {
   criarIssueEmergencia(opcoes: OpcoesCriarIssueGithub): Promise<ResultadoCriarIssueGithub>;
+  registrarOuPromoverIssueSentry(
+    opcoes: OpcoesRegistrarOuPromoverIssueSentry,
+  ): Promise<ResultadoRegistrarOuPromoverIssueSentry>;
   sincronizarEstadoIssuePorIdSentry(
     opcoes: OpcoesSincronizarEstadoIssueGithub,
   ): Promise<ResultadoSincronizarEstadoIssueGithub>;
@@ -279,14 +325,19 @@ export interface InterfaceClienteGithubApp {
   ): Promise<ResultadoObterStepsWorkflowGithub>;
 }
 
+interface IssueSimuladaMemoria extends OpcoesCriarIssueGithub {
+  estado: "open" | "closed";
+}
+
 /**
  * Implementação Fake determinística em memória do cliente GitHub App para testes comportamentais.
  */
 export class ClienteGithubAppFake implements InterfaceClienteGithubApp {
-  public readonly issuesCriadas: OpcoesCriarIssueGithub[] = [];
+  public readonly issuesCriadas: IssueSimuladaMemoria[] = [];
   public readonly comentariosAdicionados: ComentarioIssueGithubRegistrado[] = [];
   public readonly sincronizacoesEstado: OpcoesSincronizarEstadoIssueGithub[] = [];
   public readonly consultasStepsWorkflow: OpcoesObterStepsWorkflowGithub[] = [];
+  public readonly paletasSincronizadasPorRepo = new Set<string>();
   private readonly stepsFalhosPorRunId = new Map<string, string[]>();
   private readonly resultadosSincronizacaoPorSentryId = new Map<
     string,
@@ -317,7 +368,10 @@ export class ClienteGithubAppFake implements InterfaceClienteGithubApp {
     }
 
     const indiceExistente = this.issuesCriadas.findIndex(
-      (issue) => issue.repositorio === opcoes.repositorio && issue.titulo === opcoes.titulo,
+      (issue) =>
+        issue.estado === "open" &&
+        issue.repositorio === opcoes.repositorio &&
+        issue.titulo === opcoes.titulo,
     );
     if (indiceExistente !== -1) {
       const numeroIssueExistente = indiceExistente + 1;
@@ -335,7 +389,7 @@ export class ClienteGithubAppFake implements InterfaceClienteGithubApp {
       };
     }
 
-    this.issuesCriadas.push({ ...opcoes, labels: [...opcoes.labels] });
+    this.issuesCriadas.push({ ...opcoes, labels: [...opcoes.labels], estado: "open" });
     const numeroIssue = this.issuesCriadas.length;
 
     return {
@@ -347,6 +401,91 @@ export class ClienteGithubAppFake implements InterfaceClienteGithubApp {
     };
   }
 
+  async registrarOuPromoverIssueSentry(
+    opcoes: OpcoesRegistrarOuPromoverIssueSentry,
+  ): Promise<ResultadoRegistrarOuPromoverIssueSentry> {
+    if (this.deveFalhar) {
+      return {
+        sucesso: false,
+        statusHttp: this.statusFalha,
+        erro: this.mensagemFalha,
+      };
+    }
+
+    const cls = opcoes.classificacao;
+    this.paletasSincronizadasPorRepo.add(cls.repositorio);
+
+    const marcadorSentry = cls.idIssueSentry ? `issues/${cls.idIssueSentry}` : "";
+    const indiceExistente = marcadorSentry
+      ? this.issuesCriadas.findIndex(
+        (item) => item.repositorio === cls.repositorio && item.corpo.includes(marcadorSentry),
+      )
+      : this.issuesCriadas.findIndex(
+        (item) => item.repositorio === cls.repositorio && item.titulo === cls.tituloIssue,
+      );
+
+    if (indiceExistente === -1) {
+      this.issuesCriadas.push({
+        clientId: opcoes.clientId,
+        privateKey: opcoes.privateKey,
+        installationId: opcoes.installationId,
+        repositorio: cls.repositorio,
+        titulo: cls.tituloIssue,
+        corpo: cls.corpoIssueMarkdown,
+        labels: [...cls.labels],
+        estado: "open",
+      });
+      const numeroIssue = this.issuesCriadas.length;
+      return {
+        sucesso: true,
+        statusHttp: 201,
+        numeroIssue,
+        urlIssue: `https://github.com/${cls.repositorio}/issues/${numeroIssue}`,
+        acaoRealizada: "criada",
+        houvePromocao: false,
+        tituloFinal: cls.tituloIssue,
+        labelsFinais: [...cls.labels],
+        canalAlertaEfetivo: cls.canalDestino,
+        prioridadeNtfyEfetiva: cls.prioridadeNtfy,
+      };
+    }
+
+    const existente = this.issuesCriadas[indiceExistente];
+    const numeroIssue = indiceExistente + 1;
+    const estavaFechada = existente.estado === "closed";
+    const avaliacao = avaliarPromocaoMonotonicaIssue(
+      { tituloAtual: existente.titulo, labelsAtuais: existente.labels },
+      cls,
+    );
+
+    existente.titulo = avaliacao.tituloFinal;
+    existente.labels = [...avaliacao.labelsFinais];
+    existente.estado = "open";
+
+    this.comentariosAdicionados.push({
+      repositorio: cls.repositorio,
+      numeroIssue,
+      corpo: avaliacao.comentarioMarkdown,
+    });
+
+    const acaoRealizada: AcaoIssueSentryGithub = estavaFechada
+      ? (avaliacao.houvePromocao ? "reaberta_e_promovida" : "reaberta_mantida")
+      : (avaliacao.houvePromocao ? "promovida_aberta" : "comentada_aberta");
+
+    return {
+      sucesso: true,
+      statusHttp: 200,
+      numeroIssue,
+      urlIssue: `https://github.com/${cls.repositorio}/issues/${numeroIssue}`,
+      acaoRealizada,
+      houvePromocao: avaliacao.houvePromocao,
+      tituloFinal: avaliacao.tituloFinal,
+      labelsFinais: [...avaliacao.labelsFinais],
+      canalAlertaEfetivo: avaliacao.canalAlertaEfetivo,
+      prioridadeNtfyEfetiva: avaliacao.prioridadeNtfyEfetiva,
+    };
+  }
+
   async sincronizarEstadoIssuePorIdSentry(
     opcoes: OpcoesSincronizarEstadoIssueGithub,
   ): Promise<ResultadoSincronizarEstadoIssueGithub> {
@@ -355,6 +494,7 @@ export class ClienteGithubAppFake implements InterfaceClienteGithubApp {
         sucesso: false,
         statusHttp: this.statusFalha,
         issuesAtualizadas: 0,
+        issuesEncontradas: 0,
         erro: this.mensagemFalha,
       };
     }
@@ -363,14 +503,38 @@ export class ClienteGithubAppFake implements InterfaceClienteGithubApp {
     const configurado = this.resultadosSincronizacaoPorSentryId.get(
       String(opcoes.idIssueSentry),
     );
-    const issuesEncontradas = configurado ? configurado.issuesEncontradas : 1;
-    const issuesAtualizadas = configurado ? configurado.issuesAtualizadas : 1;
+    if (configurado) {
+      return {
+        sucesso: true,
+        statusHttp: 200,
+        issuesAtualizadas: configurado.issuesAtualizadas,
+        issuesEncontradas: configurado.issuesEncontradas,
+      };
+    }
+
+    const marcador = `issues/${opcoes.idIssueSentry}`;
+    const correspondentes = this.issuesCriadas.filter((i) => i.corpo.includes(marcador));
+    if (correspondentes.length > 0) {
+      let atualizadas = 0;
+      for (const item of correspondentes) {
+        if (item.estado !== opcoes.novoEstado) {
+          item.estado = opcoes.novoEstado;
+          atualizadas++;
+        }
+      }
+      return {
+        sucesso: true,
+        statusHttp: 200,
+        issuesAtualizadas: atualizadas,
+        issuesEncontradas: correspondentes.length,
+      };
+    }
 
     return {
       sucesso: true,
       statusHttp: 200,
-      issuesAtualizadas,
-      issuesEncontradas,
+      issuesAtualizadas: 1,
+      issuesEncontradas: 1,
     };
   }
 
@@ -400,6 +564,7 @@ export class ClienteGithubAppFake implements InterfaceClienteGithubApp {
     this.comentariosAdicionados.length = 0;
     this.sincronizacoesEstado.length = 0;
     this.consultasStepsWorkflow.length = 0;
+    this.paletasSincronizadasPorRepo.clear();
     this.stepsFalhosPorRunId.clear();
     this.resultadosSincronizacaoPorSentryId.clear();
     this.deveFalhar = false;
@@ -427,10 +592,31 @@ export interface ResultadoAtualizarStatusSentry {
 }
 
 /**
+ * Parâmetros para busca do evento mais recente de uma Issue na API do Sentry.
+ */
+export interface OpcoesObterEventoRecenteSentry {
+  tokenApi: string;
+  idIssueSentry: string;
+}
+
+/**
+ * Resultado da busca do evento mais recente de uma Issue no Sentry.
+ */
+export interface ResultadoObterEventoRecenteSentry {
+  sucesso: boolean;
+  statusHttp: number;
+  evento?: Record<string, any>;
+  erro?: string;
+}
+
+/**
  * Contrato de fronteira para o cliente de API do Sentry.
  */
 export interface InterfaceClienteSentry {
   atualizarStatusIssue(opcoes: OpcoesAtualizarStatusSentry): Promise<ResultadoAtualizarStatusSentry>;
+  obterEventoMaisRecenteIssue(
+    opcoes: OpcoesObterEventoRecenteSentry,
+  ): Promise<ResultadoObterEventoRecenteSentry>;
 }
 
 /**
@@ -438,9 +624,15 @@ export interface InterfaceClienteSentry {
  */
 export class ClienteSentryFake implements InterfaceClienteSentry {
   public readonly atualizacoesStatus: OpcoesAtualizarStatusSentry[] = [];
+  public readonly consultasEventoRecente: OpcoesObterEventoRecenteSentry[] = [];
+  private readonly eventosPorIssueId = new Map<string, Record<string, any>>();
   public deveFalhar = false;
   public statusFalha = 500;
   public mensagemFalha = "API do Sentry indisponível";
+
+  registrarEventoMaisRecenteIssue(idIssueSentry: string, evento: Record<string, any>): void {
+    this.eventosPorIssueId.set(String(idIssueSentry), structuredClone(evento));
+  }
 
   async atualizarStatusIssue(
     opcoes: OpcoesAtualizarStatusSentry,
@@ -461,8 +653,31 @@ export class ClienteSentryFake implements InterfaceClienteSentry {
     };
   }
 
+  async obterEventoMaisRecenteIssue(
+    opcoes: OpcoesObterEventoRecenteSentry,
+  ): Promise<ResultadoObterEventoRecenteSentry> {
+    if (this.deveFalhar) {
+      return {
+        sucesso: false,
+        statusHttp: this.statusFalha,
+        erro: this.mensagemFalha,
+      };
+    }
+
+    this.consultasEventoRecente.push({ ...opcoes });
+    const encontrado = this.eventosPorIssueId.get(String(opcoes.idIssueSentry));
+
+    return {
+      sucesso: true,
+      statusHttp: 200,
+      evento: encontrado ? structuredClone(encontrado) : undefined,
+    };
+  }
+
   limpar(): void {
     this.atualizacoesStatus.length = 0;
+    this.consultasEventoRecente.length = 0;
+    this.eventosPorIssueId.clear();
     this.deveFalhar = false;
     this.statusFalha = 500;
     this.mensagemFalha = "API do Sentry indisponível";
@@ -545,7 +760,7 @@ export class ClienteNtfyFake implements InterfaceClienteNtfy {
 }
 
 /**
- * Representa uma tarefa pendente de retentativa (criação de Issue no GitHub, envio ao Discord ou envio ao ntfy).
+ * Representa uma tarefa pendente de retentativa (criação/promoção de Issue no GitHub, envio ao Discord ou envio ao ntfy).
  */
 export interface ItemFilaRetentativa {
   id: string;
@@ -558,9 +773,10 @@ export interface ItemFilaRetentativa {
     corpo: string;
     labels: string[];
     textoAlertaBase: string;
+    classificacaoSentry?: ClassificacaoSentryCompleta;
   };
   dadosDiscord?: {
-    categoria: "emergencias" | "bugs";
+    categoria: CategoriaCanalAlerta;
     texto: string;
   };
   dadosNtfy?: OpcoesEnvioNtfy;

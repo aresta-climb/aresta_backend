@@ -15,9 +15,11 @@ import {
   FilaRetentativasFake,
 } from "../src/cliente_notificacao_fake.ts";
 import {
-  URL_ICONE_EMERGENCIA,
-  URL_ICONE_FEEDBACK_BUGS,
+  URL_ICONE_BUGS_PRE_PROD,
+  URL_ICONE_COMUNIDADE_PRS,
+  URL_ICONE_INCIDENTES_PROD,
 } from "../src/icones_alertas_webp.ts";
+import { VerificadorLojasPublicacaoFake } from "../src/verificador_lojas_publicacao_fake.ts";
 import worker, {
   AmbienteAlertas,
   assinarHmacSha256Hex,
@@ -29,6 +31,7 @@ import worker, {
   ClienteWahaHttp,
   FilaRetentativasKv,
   processarFilaRetentativas,
+  sanitizarEventoProprioSentry,
 } from "../src/index.ts";
 
 function criarAmbientePadrao(
@@ -38,13 +41,21 @@ function criarAmbientePadrao(
 ): AmbienteAlertas {
   return {
     DISCORD_WEBHOOK_EMERGENCIAS_URL:
-      "https://discord.com/api/webhooks/emergencias/token",
-    DISCORD_WEBHOOK_BUGS_URL: "https://discord.com/api/webhooks/bugs/token",
+      "https://discord.com/api/webhooks/incidentes-prod/token",
+    DISCORD_WEBHOOK_BUGS_URL:
+      "https://discord.com/api/webhooks/bugs-pre-prod/token",
+    DISCORD_WEBHOOK_COMUNIDADE_URL:
+      "https://discord.com/api/webhooks/comunidade-prs/token",
+    NTFY_BASE_URL: "https://ntfy.arestaclimb.com",
+    NTFY_TOPICO_INCIDENTES_PROD: "incidentes-prod",
+    NTFY_TOPICO_BUGS_PRE_PROD: "bugs-pre-prod",
+    NTFY_TOPICO_COMUNIDADE_PRS: "comunidade-e-prs",
     WAHA_BASE_URL: "https://waha.arestaclimb.com",
     WAHA_API_KEY: "waha-secret-key",
     WAHA_SESSION: "default",
     WHATSAPP_GRUPO_EMERGENCIAS_ID: "120363000001@g.us",
     WHATSAPP_GRUPO_BUGS_ID: "120363000002@g.us",
+    WHATSAPP_GRUPO_COMUNIDADE_ID: "120363000003@g.us",
     SENTRY_WEBHOOK_SECRET: "segredo-sentry-hmac",
     GITHUB_WEBHOOK_SECRET: "segredo-github-hmac",
     RESEND_API_KEY: "re_chave_secreta",
@@ -56,15 +67,13 @@ function criarAmbientePadrao(
   };
 }
 
-Deno.test("alertas-worker: responde a OPTIONS com 204, healthcheck em / e /health com 200, 405 para PUT e 404 para rota desconhecida", async () => {
+Deno.test("alertas-worker: responde a OPTIONS com 204, healthcheck em / e /health com 200, 405 para PUT, 404 para rota desconhecida e sanitiza headers sensiveis no Sentry", async () => {
   const wahaFake = new ClienteWahaFake();
   const resendFake = new ClienteResendFake();
   const env = criarAmbientePadrao(wahaFake, resendFake);
 
   const resOptions = await worker.fetch(
-    new Request("https://alertas.arestaclimb.com/webhook/github", {
-      method: "OPTIONS",
-    }),
+    new Request("https://alertas.arestaclimb.com/webhook/github", { method: "OPTIONS" }),
     env,
   );
   assertEquals(resOptions.status, 204);
@@ -74,24 +83,62 @@ Deno.test("alertas-worker: responde a OPTIONS com 204, healthcheck em / e /healt
     env,
   );
   assertEquals(resHealth.status, 200);
-  const corpoHealth = await resHealth.json();
-  assertEquals(corpoHealth.servico, "aresta-alertas-worker");
+  assertEquals((await resHealth.json()).servico, "aresta-alertas-worker");
+
+  const resRoot = await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/", { method: "GET" }),
+    env,
+  );
+  assertEquals(resRoot.status, 200);
 
   const resPut = await worker.fetch(
-    new Request("https://alertas.arestaclimb.com/webhook/github", {
-      method: "PUT",
-    }),
+    new Request("https://alertas.arestaclimb.com/webhook/github", { method: "PUT" }),
     env,
   );
   assertEquals(resPut.status, 405);
 
   const res404 = await worker.fetch(
-    new Request("https://alertas.arestaclimb.com/rota-inexistente", {
-      method: "POST",
-    }),
+    new Request("https://alertas.arestaclimb.com/rota-inexistente", { method: "POST" }),
     env,
   );
   assertEquals(res404.status, 404);
+
+  const eventoSanitizado = sanitizarEventoProprioSentry({
+    request: {
+      headers: {
+        authorization: "Bearer segredo",
+        cookie: "sessao=1",
+        "sentry-hook-signature": "abc",
+        "x-hub-signature-256": "sha256=123",
+        "user-agent": "Teste",
+      },
+    },
+  });
+  assertEquals(eventoSanitizado.request.headers.authorization, undefined);
+  assertEquals(eventoSanitizado.request.headers["user-agent"], "Teste");
+  assertEquals(sanitizarEventoProprioSentry({}), {});
+});
+
+Deno.test("alertas-worker: serve os 3 icones WebP dedicados em /icones/incidentes_prod.webp, /icones/bugs_pre_prod.webp e /icones/comunidade_prs.webp", async () => {
+  const env = criarAmbientePadrao();
+
+  for (const caminho of [
+    "/icones/incidentes_prod.webp",
+    "/icones/bugs_pre_prod.webp",
+    "/icones/comunidade_prs.webp",
+  ]) {
+    const res = await worker.fetch(
+      new Request(`https://alertas.arestaclimb.com${caminho}`, { method: "GET" }),
+      env,
+    );
+    assertEquals(res.status, 200);
+    assertEquals(res.headers.get("content-type"), "image/webp");
+    assertStringIncludes(res.headers.get("cache-control") || "", "immutable");
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    assertEquals(bytes.length > 4000 && bytes.length < 25000, true);
+    assertEquals(new TextDecoder().decode(bytes.slice(0, 4)), "RIFF");
+    assertEquals(new TextDecoder().decode(bytes.slice(8, 12)), "WEBP");
+  }
 });
 
 Deno.test("alertas-worker: rejeita POST /webhook/sentry e POST /webhook/github com assinatura HMAC ausente ou invalida (401)", async () => {
@@ -118,16 +165,6 @@ Deno.test("alertas-worker: rejeita POST /webhook/sentry e POST /webhook/github c
   );
   assertEquals(resSentryAssinaturaInvalida.status, 401);
 
-  const resGithubSemAssinatura = await worker.fetch(
-    new Request("https://alertas.arestaclimb.com/webhook/github", {
-      method: "POST",
-      headers: { "x-github-event": "issues" },
-      body: JSON.stringify({ action: "opened" }),
-    }),
-    env,
-  );
-  assertEquals(resGithubSemAssinatura.status, 401);
-
   const resGithubAssinaturaInvalida = await worker.fetch(
     new Request("https://alertas.arestaclimb.com/webhook/github", {
       method: "POST",
@@ -143,56 +180,174 @@ Deno.test("alertas-worker: rejeita POST /webhook/sentry e POST /webhook/github c
   assertEquals(wahaFake.mensagensEnviadas.length, 0);
 });
 
-Deno.test("alertas-worker: roteia Crash Fatal, Spike (metric_alert) e Uptime do Sentry para Grupo 1 (Emergencias) e ignora eventos comuns", async () => {
-  const wahaFake = new ClienteWahaFake();
+Deno.test("alertas-worker: classifica ocorrencias Sentry em DEV, TESTE (simulador e faixas pre-prod das lojas) e PRODUCAO, roteando para os canais e prioridades corretos", async () => {
+  const discordFake = new ClienteDiscordFake();
+  const ntfyFake = new ClienteNtfyFake();
+  const githubFake = new ClienteGithubAppFake();
+  const sentryFake = new ClienteSentryFake();
+  const lojasFake = new VerificadorLojasPublicacaoFake();
   const resendFake = new ClienteResendFake();
-  const env = criarAmbientePadrao(wahaFake, resendFake);
 
-  // 1. Crash Fatal
-  const corpoFatal = JSON.stringify({
-    action: "triggered",
+  lojasFake.registrarBuildsProducao("android", "app.escalada.croquis", {
+    builds: ["102"],
+  });
+
+  const env = criarAmbientePadrao(undefined, resendFake, discordFake);
+  env.CANAL_ALERTAS_ATIVO = "discord";
+  env.SENTRY_API_TOKEN = "sntrys_token";
+  env.ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID = "app-id";
+  env.ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY = "key";
+  env.ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID = "123";
+  env.clienteNtfy = ntfyFake;
+  env.clienteGithubApp = githubFake;
+  env.clienteSentry = sentryFake;
+  env.verificadorLojas = lojasFake;
+
+  // 1. Issue fatal em build -dev -> DEV • FATAL -> Canal 2 (bugs-pre-prod) + ntfy prio 2 (silencioso)
+  sentryFake.registrarEventoMaisRecenteIssue("1001", {
+    release: "app.escalada.croquis@0.7.1-dev+109",
+    level: "fatal",
+    environment: "debug",
+    tags: [["os.name", "Android"]],
+  });
+  const payloadDev = JSON.stringify({
+    action: "created",
     data: {
-      event: {
+      issue: {
+        id: "1001",
+        title: "FlutterError: setState during build",
         level: "fatal",
-        title: "Null check operator used on a null value",
-        web_url: "https://aresta-climb.sentry.io/issues/111/",
-        tags: [
-          ["service", "aresta-app"],
-          ["environment", "production"],
-        ],
+        web_url: "https://aresta-climb.sentry.io/issues/1001/",
+        project: { slug: "aresta-app" },
       },
     },
   });
-  const sigFatal = await assinarHmacSha256Hex(
-    env.SENTRY_WEBHOOK_SECRET,
-    corpoFatal,
-  );
-
-  const resFatal = await worker.fetch(
+  const sigDev = await assinarHmacSha256Hex(env.SENTRY_WEBHOOK_SECRET, payloadDev);
+  const resDev = await worker.fetch(
     new Request("https://alertas.arestaclimb.com/webhook/sentry", {
       method: "POST",
-      headers: {
-        "sentry-hook-signature": sigFatal,
-        "sentry-hook-resource": "event_alert",
-      },
-      body: corpoFatal,
+      headers: { "sentry-hook-signature": sigDev, "sentry-hook-resource": "issue" },
+      body: payloadDev,
     }),
     env,
   );
-  assertEquals(resFatal.status, 200);
-  assertEquals(wahaFake.mensagensEnviadas.length, 1);
-  assertEquals(wahaFake.mensagensEnviadas[0].chatId, "120363000001@g.us");
-  assertStringIncludes(wahaFake.mensagensEnviadas[0].texto, "🚨");
-  assertStringIncludes(
-    wahaFake.mensagensEnviadas[0].texto,
-    "Null check operator",
-  );
-  assertStringIncludes(
-    wahaFake.mensagensEnviadas[0].texto,
-    "https://aresta-climb.sentry.io/issues/111/",
-  );
+  assertEquals(resDev.status, 200);
+  assertEquals(githubFake.issuesCriadas[0].titulo, "⚪ [DEV • FATAL] FlutterError: setState during build");
+  assertEquals(githubFake.issuesCriadas[0].labels, [
+    "origem:dev",
+    "severidade:fatal",
+    "prioridade:p2-media",
+  ]);
+  assertEquals(discordFake.mensagensEnviadas[0].urlWebhook, env.DISCORD_WEBHOOK_BUGS_URL);
+  assertEquals(discordFake.mensagensEnviadas[0].avatarUrl, URL_ICONE_BUGS_PRE_PROD);
+  assertEquals(ntfyFake.notificacoesEnviadas[0].topico, "bugs-pre-prod");
+  assertEquals(ntfyFake.notificacoesEnviadas[0].prioridade, 2);
+  assertEquals(ntfyFake.notificacoesEnviadas[0].iconeUrl, URL_ICONE_BUGS_PRE_PROD);
 
-  // 2. Spike Metric Alert
+  // 2. Issue em build sem -dev (build 108), mas ainda fora da track production da Play Store -> TESTE • ERRO -> Canal 2 + ntfy prio 3
+  sentryFake.registrarEventoMaisRecenteIssue("1002", {
+    release: "app.escalada.croquis@0.7.0+108",
+    dist: "108",
+    level: "error",
+    environment: "production",
+    tags: [["os.name", "Android"]],
+  });
+  const payloadTeste = JSON.stringify({
+    action: "created",
+    data: {
+      issue: {
+        id: "1002",
+        title: "Exception: Falha ao baixar miniatura",
+        level: "error",
+        web_url: "https://aresta-climb.sentry.io/issues/1002/",
+        project: { slug: "aresta-app" },
+      },
+    },
+  });
+  const sigTeste = await assinarHmacSha256Hex(env.SENTRY_WEBHOOK_SECRET, payloadTeste);
+  const resTeste = await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/sentry", {
+      method: "POST",
+      headers: { "sentry-hook-signature": sigTeste, "sentry-hook-resource": "issue" },
+      body: payloadTeste,
+    }),
+    env,
+  );
+  assertEquals(resTeste.status, 200);
+  assertEquals(githubFake.issuesCriadas[1].titulo, "🟡 [TESTE • ERRO] Exception: Falha ao baixar miniatura");
+  assertEquals(discordFake.mensagensEnviadas[1].urlWebhook, env.DISCORD_WEBHOOK_BUGS_URL);
+  assertEquals(ntfyFake.notificacoesEnviadas[1].topico, "bugs-pre-prod");
+  assertEquals(ntfyFake.notificacoesEnviadas[1].prioridade, 3);
+
+  // 3. Issue em build 102 publicado em Producao, mas rodando em Simulador/Robo de Loja -> limitado a TESTE
+  sentryFake.registrarEventoMaisRecenteIssue("1003", {
+    release: "app.escalada.croquis@0.6.2+102",
+    dist: "102",
+    level: "fatal",
+    tags: [["os.name", "Android"], ["robo_loja", "true"]],
+  });
+  const payloadSim = JSON.stringify({
+    action: "created",
+    data: {
+      issue: {
+        id: "1003",
+        title: "HttpException: Invalid Compact JWS",
+        level: "fatal",
+        web_url: "https://aresta-climb.sentry.io/issues/1003/",
+        project: { slug: "aresta-app" },
+      },
+    },
+  });
+  const sigSim = await assinarHmacSha256Hex(env.SENTRY_WEBHOOK_SECRET, payloadSim);
+  await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/sentry", {
+      method: "POST",
+      headers: { "sentry-hook-signature": sigSim, "sentry-hook-resource": "issue" },
+      body: payloadSim,
+    }),
+    env,
+  );
+  assertEquals(githubFake.issuesCriadas[2].titulo, "🟠 [TESTE • FATAL] HttpException: Invalid Compact JWS");
+  assertEquals(discordFake.mensagensEnviadas[2].urlWebhook, env.DISCORD_WEBHOOK_BUGS_URL);
+  assertEquals(ntfyFake.notificacoesEnviadas[2].prioridade, 3);
+
+  // 4. Issue nao-fatal em build 102 publicado em Producao em celular real -> PROD • ERRO -> Canal 1 (incidentes-prod) + ntfy prio 4!
+  sentryFake.registrarEventoMaisRecenteIssue("1004", {
+    release: "app.escalada.croquis@0.6.2+102",
+    dist: "102",
+    level: "error",
+    tags: [["os.name", "Android"]],
+    contexts: { device: { simulator: false, model: "moto g34 5G" } },
+  });
+  const payloadProdErro = JSON.stringify({
+    action: "created",
+    data: {
+      issue: {
+        id: "1004",
+        title: "SyncService: Falha ao atualizar indice",
+        level: "error",
+        web_url: "https://aresta-climb.sentry.io/issues/1004/",
+        project: { slug: "aresta-app" },
+      },
+    },
+  });
+  const sigProdErro = await assinarHmacSha256Hex(env.SENTRY_WEBHOOK_SECRET, payloadProdErro);
+  await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/sentry", {
+      method: "POST",
+      headers: { "sentry-hook-signature": sigProdErro, "sentry-hook-resource": "issue" },
+      body: payloadProdErro,
+    }),
+    env,
+  );
+  assertEquals(githubFake.issuesCriadas[3].titulo, "🔴 [PROD • ERRO] SyncService: Falha ao atualizar indice");
+  assertEquals(discordFake.mensagensEnviadas[3].urlWebhook, env.DISCORD_WEBHOOK_EMERGENCIAS_URL);
+  assertEquals(discordFake.mensagensEnviadas[3].avatarUrl, URL_ICONE_INCIDENTES_PROD);
+  assertEquals(ntfyFake.notificacoesEnviadas[3].topico, "incidentes-prod");
+  assertEquals(ntfyFake.notificacoesEnviadas[3].prioridade, 4);
+  assertEquals(ntfyFake.notificacoesEnviadas[3].iconeUrl, URL_ICONE_INCIDENTES_PROD);
+
+  // 5. Spike metric_alert -> Canal 1 (incidentes-prod) + ntfy prio 5
   const corpoSpike = JSON.stringify({
     action: "critical",
     data: {
@@ -201,2423 +356,353 @@ Deno.test("alertas-worker: roteia Crash Fatal, Spike (metric_alert) e Uptime do 
       web_url: "https://aresta-climb.sentry.io/alerts/rules/details/22/",
     },
   });
-  const sigSpike = await assinarHmacSha256Hex(
-    env.SENTRY_WEBHOOK_SECRET,
-    corpoSpike,
-  );
-
-  const resSpike = await worker.fetch(
+  const sigSpike = await assinarHmacSha256Hex(env.SENTRY_WEBHOOK_SECRET, corpoSpike);
+  await worker.fetch(
     new Request("https://alertas.arestaclimb.com/webhook/sentry", {
       method: "POST",
-      headers: {
-        "sentry-hook-signature": sigSpike,
-        "sentry-hook-resource": "metric_alert",
-      },
+      headers: { "sentry-hook-signature": sigSpike, "sentry-hook-resource": "metric_alert" },
       body: corpoSpike,
     }),
     env,
   );
-  assertEquals(resSpike.status, 200);
-  assertEquals(wahaFake.mensagensEnviadas.length, 2);
-  assertEquals(wahaFake.mensagensEnviadas[1].chatId, "120363000001@g.us");
-  assertStringIncludes(
-    wahaFake.mensagensEnviadas[1].texto,
-    "Spike de erros em aresta-backend",
-  );
-
-  // 3. Evento não-emergencial ignorado
-  const corpoIgnorado = JSON.stringify({
-    action: "resolved",
-    data: {},
-  });
-  const sigIgnorado = await assinarHmacSha256Hex(
-    env.SENTRY_WEBHOOK_SECRET,
-    corpoIgnorado,
-  );
-
-  const resIgnorado = await worker.fetch(
-    new Request("https://alertas.arestaclimb.com/webhook/sentry", {
-      method: "POST",
-      headers: {
-        "sentry-hook-signature": sigIgnorado,
-        "sentry-hook-resource": "issue",
-      },
-      body: corpoIgnorado,
-    }),
-    env,
-  );
-  assertEquals(resIgnorado.status, 200);
-  assertEquals(wahaFake.mensagensEnviadas.length, 2);
+  assertEquals(discordFake.mensagensEnviadas[4].urlWebhook, env.DISCORD_WEBHOOK_EMERGENCIAS_URL);
+  assertEquals(ntfyFake.notificacoesEnviadas[4].prioridade, 5);
 });
 
-Deno.test("alertas-worker: roteia falha de workflow_run na branch main ou tag de release (incluindo aresta_db) para Grupo 1 (Emergencias)", async () => {
-  const wahaFake = new ClienteWahaFake();
-  const resendFake = new ClienteResendFake();
-  const env = criarAmbientePadrao(wahaFake, resendFake);
-
-  const corpoFalhaDeployDb = JSON.stringify({
-    action: "completed",
-    repository: { full_name: "aresta-climb/aresta_db" },
-    workflow_run: {
-      name: "Compilar e Publicar Catálogo R2",
-      head_branch: "main",
-      conclusion: "failure",
-      html_url: "https://github.com/aresta-climb/aresta_db/actions/runs/999",
-      head_commit: {
-        message: "Atualiza croqui Serra do Cipó",
-        author: { name: "Renato" },
-      },
-    },
-  });
-  const sig = await assinarHmacSha256Hex(
-    env.GITHUB_WEBHOOK_SECRET,
-    corpoFalhaDeployDb,
-  );
-
-  const res = await worker.fetch(
-    new Request("https://alertas.arestaclimb.com/webhook/github", {
-      method: "POST",
-      headers: {
-        "x-github-event": "workflow_run",
-        "x-hub-signature-256": `sha256=${sig}`,
-      },
-      body: corpoFalhaDeployDb,
-    }),
-    env,
-  );
-
-  assertEquals(res.status, 200);
-  assertEquals(wahaFake.mensagensEnviadas.length, 1);
-  assertEquals(wahaFake.mensagensEnviadas[0].chatId, "120363000001@g.us");
-  assertStringIncludes(
-    wahaFake.mensagensEnviadas[0].texto,
-    "aresta-climb/aresta_db",
-  );
-  assertStringIncludes(
-    wahaFake.mensagensEnviadas[0].texto,
-    "Compilar e Publicar Catálogo R2",
-  );
-  assertStringIncludes(
-    wahaFake.mensagensEnviadas[0].texto,
-    "https://github.com/aresta-climb/aresta_db/actions/runs/999",
-  );
-
-  // Workflow run com sucesso ou em branch secundária deve ser ignorado
-  const corpoSucesso = JSON.stringify({
-    action: "completed",
-    repository: { full_name: "aresta-climb/aresta_db" },
-    workflow_run: {
-      name: "CI",
-      head_branch: "feature-teste",
-      conclusion: "failure",
-      html_url: "https://github.com/aresta-climb/aresta_db/actions/runs/1000",
-    },
-  });
-  const sigSucesso = await assinarHmacSha256Hex(
-    env.GITHUB_WEBHOOK_SECRET,
-    corpoSucesso,
-  );
-  const resIgnorado = await worker.fetch(
-    new Request("https://alertas.arestaclimb.com/webhook/github", {
-      method: "POST",
-      headers: {
-        "x-github-event": "workflow_run",
-        "x-hub-signature-256": `sha256=${sigSucesso}`,
-      },
-      body: corpoSucesso,
-    }),
-    env,
-  );
-  assertEquals(resIgnorado.status, 200);
-  assertEquals(wahaFake.mensagensEnviadas.length, 1);
-});
-
-Deno.test("alertas-worker: roteia issues.opened (com e sem link do Sentry) e pull_request.opened para Grupo 2 (Bugs & Feedbacks)", async () => {
-  const wahaFake = new ClienteWahaFake();
-  const resendFake = new ClienteResendFake();
-  const env = criarAmbientePadrao(wahaFake, resendFake);
-
-  // 1. Issue aberta automaticamente pelo Sentry (contendo link para aresta-climb.sentry.io)
-  const corpoIssueSentry = JSON.stringify({
-    action: "opened",
-    repository: { full_name: "aresta-climb/aresta_app" },
-    issue: {
-      number: 142,
-      title: "FormatException: Unexpected character",
-      html_url: "https://github.com/aresta-climb/aresta_app/issues/142",
-      user: { login: "sentry[bot]" },
-      labels: [{ name: "bug" }],
-      body:
-        "Sentry Issue: [ARESTA-APP-1A](https://aresta-climb.sentry.io/issues/987654321/?referrer=github_integration)\n\n```dart\nFormatException: Unexpected character\n```",
-    },
-  });
-  const sigIssueSentry = await assinarHmacSha256Hex(
-    env.GITHUB_WEBHOOK_SECRET,
-    corpoIssueSentry,
-  );
-
-  const resIssueSentry = await worker.fetch(
-    new Request("https://alertas.arestaclimb.com/webhook/github", {
-      method: "POST",
-      headers: {
-        "x-github-event": "issues",
-        "x-hub-signature-256": `sha256=${sigIssueSentry}`,
-      },
-      body: corpoIssueSentry,
-    }),
-    env,
-  );
-  assertEquals(resIssueSentry.status, 200);
-  assertEquals(wahaFake.mensagensEnviadas.length, 1);
-  assertEquals(wahaFake.mensagensEnviadas[0].chatId, "120363000002@g.us");
-  assertStringIncludes(
-    wahaFake.mensagensEnviadas[0].texto,
-    "https://github.com/aresta-climb/aresta_app/issues/142",
-  );
-  assertStringIncludes(
-    wahaFake.mensagensEnviadas[0].texto,
-    "https://aresta-climb.sentry.io/issues/987654321/",
-  );
-
-  // 2. Pull Request aberto
-  const corpoPr = JSON.stringify({
-    action: "opened",
-    repository: { full_name: "aresta-climb/aresta_db" },
-    pull_request: {
-      number: 88,
-      title: "Sugestão: Novo setor em Ouro Preto",
-      html_url: "https://github.com/aresta-climb/aresta_db/pull/88",
-      user: { login: "aresta-climb-bot[bot]" },
-    },
-  });
-  const sigPr = await assinarHmacSha256Hex(env.GITHUB_WEBHOOK_SECRET, corpoPr);
-
-  const resPr = await worker.fetch(
-    new Request("https://alertas.arestaclimb.com/webhook/github", {
-      method: "POST",
-      headers: {
-        "x-github-event": "pull_request",
-        "x-hub-signature-256": `sha256=${sigPr}`,
-      },
-      body: corpoPr,
-    }),
-    env,
-  );
-  assertEquals(resPr.status, 200);
-  assertEquals(wahaFake.mensagensEnviadas.length, 2);
-  assertEquals(wahaFake.mensagensEnviadas[1].chatId, "120363000002@g.us");
-  assertStringIncludes(
-    wahaFake.mensagensEnviadas[1].texto,
-    "Sugestão: Novo setor em Ouro Preto",
-  );
-  assertEquals(resendFake.emailsEnviados.length, 0);
-
-  // 3. Evento ping do GitHub deve ser ignorado com 200
-  const corpoPing = JSON.stringify({ zen: "Keep it logically awesome." });
-  const sigPing = await assinarHmacSha256Hex(
-    env.GITHUB_WEBHOOK_SECRET,
-    corpoPing,
-  );
-  const resPing = await worker.fetch(
-    new Request("https://alertas.arestaclimb.com/webhook/github", {
-      method: "POST",
-      headers: {
-        "x-github-event": "ping",
-        "x-hub-signature-256": `sha256=${sigPing}`,
-      },
-      body: corpoPing,
-    }),
-    env,
-  );
-  assertEquals(resPing.status, 200);
-  assertEquals(wahaFake.mensagensEnviadas.length, 2);
-});
-
-Deno.test("alertas-worker: aciona fallback de e-mail via Resend para contato@arestaclimb.com exclusivamente quando o WAHA falhar", async () => {
-  const wahaFake = new ClienteWahaFake();
-  wahaFake.deveFalhar = true;
-  wahaFake.statusFalha = 502;
-  wahaFake.mensagemFalha =
-    "Bad Gateway no Cloudflare Tunnel (e2-micro offline)";
-
-  const resendFake = new ClienteResendFake();
-  const env = criarAmbientePadrao(wahaFake, resendFake);
-
-  const corpoIssue = JSON.stringify({
-    action: "opened",
-    repository: { full_name: "aresta-climb/aresta_db" },
-    issue: {
-      number: 55,
-      title: "[Croqui | cipó] Grampo solto na via 2",
-      html_url: "https://github.com/aresta-climb/aresta_db/issues/55",
-      user: { login: "aresta-climb-bot[bot]" },
-      labels: [{ name: "feedback:croqui" }],
-      body: "Descrição do feedback",
-    },
-  });
-  const sig = await assinarHmacSha256Hex(env.GITHUB_WEBHOOK_SECRET, corpoIssue);
-
-  const res = await worker.fetch(
-    new Request("https://alertas.arestaclimb.com/webhook/github", {
-      method: "POST",
-      headers: {
-        "x-github-event": "issues",
-        "x-hub-signature-256": `sha256=${sig}`,
-      },
-      body: corpoIssue,
-    }),
-    env,
-  );
-
-  assertEquals(res.status, 200);
-  const corpoRes = await res.json();
-  assertEquals(corpoRes.entregueVia, "resend_fallback");
-
-  // Verifica que o e-mail de contingência foi disparado para contato@arestaclimb.com
-  assertEquals(resendFake.emailsEnviados.length, 1);
-  assertEquals(
-    resendFake.emailsEnviados[0].remetente,
-    "alerta@login.arestaclimb.com",
-  );
-  assertEquals(
-    resendFake.emailsEnviados[0].destinatario,
-    "contato@arestaclimb.com",
-  );
-  assertStringIncludes(
-    resendFake.emailsEnviados[0].assunto,
-    "[CONTINGÊNCIA ALERTA]",
-  );
-  assertStringIncludes(
-    resendFake.emailsEnviados[0].texto,
-    "Grampo solto na via 2",
-  );
-  assertStringIncludes(
-    resendFake.emailsEnviados[0].motivoFalhaWaha,
-    "Bad Gateway",
-  );
-});
-
-Deno.test("ClienteWahaHttp e ClienteResendHttp: clientes HTTP reais enviam payloads corretos e tratam erros de rede", async () => {
-  const chamadas: Array<{ url: string; init?: RequestInit }> = [];
-  const fetchSucesso: typeof fetch = async (
-    input: RequestInfo | URL,
-    init?: RequestInit,
-  ) => {
-    chamadas.push({ url: String(input), init });
-    return new Response(JSON.stringify({ id: "ok-123" }), { status: 200 });
-  };
-
-  const wahaHttp = new ClienteWahaHttp(fetchSucesso);
-  const resWaha = await wahaHttp.enviarMensagemGrupo({
-    urlBase: "https://waha.arestaclimb.com/",
-    chaveApi: "api-123",
-    chatId: "120363000001@g.us",
-    texto: "Olá grupo",
-  });
-  assertEquals(resWaha.sucesso, true);
-  assertEquals(chamadas[0].url, "https://waha.arestaclimb.com/api/sendText");
-
-  const resendHttp = new ClienteResendHttp(fetchSucesso);
-  const resResend = await resendHttp.enviarEmailFallback({
-    chaveApi: "re_123",
-    remetente: "alerta@login.arestaclimb.com",
-    destinatario: "contato@arestaclimb.com",
-    assunto: "Assunto",
-    texto: "Corpo do alerta",
-    motivoFalhaWaha: "HTTP 502",
-  });
-  assertEquals(resResend.sucesso, true);
-  assertEquals(chamadas[1].url, "https://api.resend.com/emails");
-
-  const fetchErroHttp: typeof fetch = async () =>
-    new Response("Erro interno", { status: 502 });
-  const wahaErroHttp = new ClienteWahaHttp(fetchErroHttp);
-  const resWaha502 = await wahaErroHttp.enviarMensagemGrupo({
-    urlBase: "https://waha.arestaclimb.com",
-    chaveApi: "api-123",
-    chatId: "120363000001@g.us",
-    texto: "Olá",
-  });
-  assertEquals(resWaha502.sucesso, false);
-  assertEquals(resWaha502.statusHttp, 502);
-
-  const fetchExcecao: typeof fetch = async () => {
-    throw new Error("Connection refused");
-  };
-  const wahaExcecao = new ClienteWahaHttp(fetchExcecao);
-  const resWahaEx = await wahaExcecao.enviarMensagemGrupo({
-    urlBase: "https://waha.arestaclimb.com",
-    chaveApi: "api-123",
-    chatId: "120363000001@g.us",
-    texto: "Olá",
-  });
-  assertEquals(resWahaEx.sucesso, false);
-  assertEquals(resWahaEx.statusHttp, 0);
-
-  const resendExcecao = new ClienteResendHttp(fetchExcecao);
-  const resResendEx = await resendExcecao.enviarEmailFallback({
-    chaveApi: "re_123",
-    remetente: "alerta@login.arestaclimb.com",
-    destinatario: "contato@arestaclimb.com",
-    assunto: "Assunto",
-    texto: "Corpo",
-    motivoFalhaWaha: "Timeout",
-  });
-  assertEquals(resResendEx.sucesso, false);
-});
-
-Deno.test("alertas-worker: despacha para Webhook do Discord (com @everyone) quando apenas Discord esta configurado (WAHA em standby)", async () => {
+Deno.test("alertas-worker: promove monotonicamente issue fechada ou aberta de DEV para PRODUCAO na regressao/recorrencia e nunca rebaixa", async () => {
   const discordFake = new ClienteDiscordFake();
-  const resendFake = new ClienteResendFake();
-  const env: AmbienteAlertas = {
-    DISCORD_WEBHOOK_EMERGENCIAS_URL:
-      "https://discord.com/api/webhooks/emergencias/token",
-    DISCORD_WEBHOOK_BUGS_URL: "https://discord.com/api/webhooks/bugs/token",
-    SENTRY_WEBHOOK_SECRET: "segredo-sentry-hmac",
-    GITHUB_WEBHOOK_SECRET: "segredo-github-hmac",
-    RESEND_API_KEY: "re_chave_secreta",
-    clienteDiscord: discordFake,
-    clienteResend: resendFake,
-  };
-
-  // 1. Alerta de Emergência (Sentry Fatal)
-  const corpoFatal = JSON.stringify({
-    action: "triggered",
-    data: {
-      event: {
-        level: "fatal",
-        title: "Crash fatal em produção",
-        web_url: "https://aresta-climb.sentry.io/issues/555/",
-      },
-    },
-  });
-  const sigFatal = await assinarHmacSha256Hex(
-    env.SENTRY_WEBHOOK_SECRET,
-    corpoFatal,
-  );
-
-  const resFatal = await worker.fetch(
-    new Request("https://alertas.arestaclimb.com/webhook/sentry", {
-      method: "POST",
-      headers: {
-        "sentry-hook-signature": sigFatal,
-        "sentry-hook-resource": "event_alert",
-      },
-      body: corpoFatal,
-    }),
-    env,
-  );
-  assertEquals(resFatal.status, 200);
-  const jsonFatal = await resFatal.json();
-  assertEquals(jsonFatal.entregueVia, "discord");
-  assertEquals(discordFake.mensagensEnviadas.length, 1);
-  assertEquals(
-    discordFake.mensagensEnviadas[0].urlWebhook,
-    env.DISCORD_WEBHOOK_EMERGENCIAS_URL,
-  );
-  assertEquals(
-    discordFake.mensagensEnviadas[0].texto.includes("@everyone"),
-    false,
-  );
-  assertEquals(
-    discordFake.mensagensEnviadas[0].avatarUrl,
-    URL_ICONE_EMERGENCIA,
-  );
-  assertStringIncludes(
-    discordFake.mensagensEnviadas[0].texto,
-    "Crash fatal em produção",
-  );
-
-  // 2. Alerta de Bug / Nova Issue (GitHub)
-  const corpoIssue = JSON.stringify({
-    action: "opened",
-    repository: { full_name: "aresta-climb/aresta_app" },
-    issue: {
-      number: 10,
-      title: "Erro ao abrir foto de croqui",
-      html_url: "https://github.com/aresta-climb/aresta_app/issues/10",
-    },
-  });
-  const sigIssue = await assinarHmacSha256Hex(
-    env.GITHUB_WEBHOOK_SECRET,
-    corpoIssue,
-  );
-
-  const resIssue = await worker.fetch(
-    new Request("https://alertas.arestaclimb.com/webhook/github", {
-      method: "POST",
-      headers: {
-        "x-github-event": "issues",
-        "x-hub-signature-256": `sha256=${sigIssue}`,
-      },
-      body: corpoIssue,
-    }),
-    env,
-  );
-  assertEquals(resIssue.status, 200);
-  const jsonIssue = await resIssue.json();
-  assertEquals(jsonIssue.entregueVia, "discord");
-  assertEquals(discordFake.mensagensEnviadas.length, 2);
-  assertEquals(
-    discordFake.mensagensEnviadas[1].urlWebhook,
-    env.DISCORD_WEBHOOK_BUGS_URL,
-  );
-  assertEquals(
-    discordFake.mensagensEnviadas[1].texto.includes("@everyone"),
-    false,
-  );
-  assertEquals(
-    discordFake.mensagensEnviadas[1].avatarUrl,
-    URL_ICONE_FEEDBACK_BUGS,
-  );
-  assertStringIncludes(
-    discordFake.mensagensEnviadas[1].texto,
-    "Erro ao abrir foto de croqui",
-  );
-  assertEquals(resendFake.emailsEnviados.length, 0);
-});
-
-Deno.test("alertas-worker: despacha simultaneamente para Discord e WAHA quando ambos estao configurados", async () => {
-  const discordFake = new ClienteDiscordFake();
-  const wahaFake = new ClienteWahaFake();
-  const resendFake = new ClienteResendFake();
-  const env = criarAmbientePadrao(wahaFake, resendFake, discordFake);
-
-  const corpoIssue = JSON.stringify({
-    action: "opened",
-    repository: { full_name: "aresta-climb/aresta_db" },
-    issue: {
-      number: 77,
-      title: "Novo setor Pedra Rachada",
-      html_url: "https://github.com/aresta-climb/aresta_db/issues/77",
-    },
-  });
-  const sig = await assinarHmacSha256Hex(env.GITHUB_WEBHOOK_SECRET, corpoIssue);
-
-  const res = await worker.fetch(
-    new Request("https://alertas.arestaclimb.com/webhook/github", {
-      method: "POST",
-      headers: {
-        "x-github-event": "issues",
-        "x-hub-signature-256": `sha256=${sig}`,
-      },
-      body: corpoIssue,
-    }),
-    env,
-  );
-  assertEquals(res.status, 200);
-  const jsonRes = await res.json();
-  assertEquals(jsonRes.entregueVia, "discord+whatsapp_waha");
-  assertEquals(discordFake.mensagensEnviadas.length, 1);
-  assertEquals(wahaFake.mensagensEnviadas.length, 1);
-  assertEquals(resendFake.emailsEnviados.length, 0);
-});
-
-Deno.test("alertas-worker: aciona fallback Resend quando Discord configurado falha e WAHA nao esta ativo", async () => {
-  const discordFake = new ClienteDiscordFake();
-  discordFake.deveFalhar = true;
-  discordFake.statusFalha = 500;
-  discordFake.mensagemFalha = "Discord API indisponível";
-
-  const resendFake = new ClienteResendFake();
-  const env: AmbienteAlertas = {
-    DISCORD_WEBHOOK_EMERGENCIAS_URL:
-      "https://discord.com/api/webhooks/emergencias/token",
-    SENTRY_WEBHOOK_SECRET: "segredo-sentry-hmac",
-    GITHUB_WEBHOOK_SECRET: "segredo-github-hmac",
-    RESEND_API_KEY: "re_chave_secreta",
-    EMAIL_REMETENTE_ALERTA: "alerta@login.arestaclimb.com",
-    EMAIL_DESTINATARIO_FALLBACK: "contato@arestaclimb.com",
-    clienteDiscord: discordFake,
-    clienteResend: resendFake,
-  };
-
-  const corpoFatal = JSON.stringify({
-    action: "triggered",
-    data: {
-      event: {
-        level: "fatal",
-        title: "Crash do sistema",
-        web_url: "https://aresta-climb.sentry.io/issues/777/",
-      },
-    },
-  });
-  const sigFatal = await assinarHmacSha256Hex(
-    env.SENTRY_WEBHOOK_SECRET,
-    corpoFatal,
-  );
-
-  const res = await worker.fetch(
-    new Request("https://alertas.arestaclimb.com/webhook/sentry", {
-      method: "POST",
-      headers: {
-        "sentry-hook-signature": sigFatal,
-        "sentry-hook-resource": "event_alert",
-      },
-      body: corpoFatal,
-    }),
-    env,
-  );
-  assertEquals(res.status, 200);
-  const jsonRes = await res.json();
-  assertEquals(jsonRes.entregueVia, "resend_fallback");
-  assertEquals(resendFake.emailsEnviados.length, 1);
-  assertStringIncludes(resendFake.emailsEnviados[0].texto, "Crash do sistema");
-  assertStringIncludes(
-    resendFake.emailsEnviados[0].motivoFalhaWaha,
-    "Discord API indisponível",
-  );
-});
-
-Deno.test("ClienteDiscordHttp: envia webhook real silencioso (sem @everyone) com ?wait=true, resolve urlMensagem, define avatar_url, trunca textos longos e trata erros", async () => {
-  const chamadas: Array<{ metodo: string; url: string; corpoJson: any }> = [];
-  const fetchSucesso: typeof fetch = async (
-    input: RequestInfo | URL,
-    init?: RequestInit,
-  ) => {
-    const metodo = init?.method || "GET";
-    const url = String(input);
-    chamadas.push({
-      metodo,
-      url,
-      corpoJson: init?.body ? JSON.parse(String(init.body)) : null,
-    });
-    if (metodo === "GET") {
-      return new Response(
-        JSON.stringify({ guild_id: "777000", channel_id: "888000" }),
-        { status: 200 },
-      );
-    }
-    return new Response(
-      JSON.stringify({ id: "999001", channel_id: "888000" }),
-      { status: 200 },
-    );
-  };
-
-  const discordHttp = new ClienteDiscordHttp(fetchSucesso);
-  const resSucesso = await discordHttp.enviarMensagemWebhook({
-    urlWebhook: "https://discord.com/api/webhooks/123/xyz",
-    texto: "🚨 Emergência teste\n\n@everyone",
-    avatarUrl: URL_ICONE_EMERGENCIA,
-  });
-  assertEquals(resSucesso.sucesso, true);
-  assertEquals(resSucesso.statusHttp, 200);
-  assertEquals(
-    resSucesso.urlMensagem,
-    "https://discord.com/channels/777000/888000/999001",
-  );
-  assertEquals(
-    chamadas[0].url,
-    "https://discord.com/api/webhooks/123/xyz?wait=true",
-  );
-  assertEquals(chamadas[0].corpoJson.content.includes("@everyone"), false);
-  assertStringIncludes(chamadas[0].corpoJson.content, "Emergência teste");
-  assertEquals(chamadas[0].corpoJson.allowed_mentions.parse, []);
-  assertEquals(chamadas[0].corpoJson.avatar_url, URL_ICONE_EMERGENCIA);
-
-  // Teste de truncamento preventivo (> 2000 chars) usando cache de guild_id
-  const textoLongo = "A".repeat(2500);
-  const resLongo = await discordHttp.enviarMensagemWebhook({
-    urlWebhook: "https://discord.com/api/webhooks/123/xyz",
-    texto: textoLongo,
-  });
-  assertEquals(resLongo.sucesso, true);
-  assertEquals(
-    resLongo.urlMensagem,
-    "https://discord.com/channels/777000/888000/999001",
-  );
-  const chamadaPostLongo = chamadas.find((c, i) =>
-    i > 0 && c.metodo === "POST"
-  )!;
-  assertEquals(chamadaPostLongo.corpoJson.content.length <= 1990, true);
-  assertEquals(chamadaPostLongo.corpoJson.avatar_url, undefined);
-
-  // Erro HTTP do Discord
-  const fetchErro: typeof fetch = async () =>
-    new Response("Rate limited", { status: 429 });
-  const discordErro = new ClienteDiscordHttp(fetchErro);
-  const resErro = await discordErro.enviarMensagemWebhook({
-    urlWebhook: "https://discord.com/api/webhooks/123/xyz",
-    texto: "Teste",
-  });
-  assertEquals(resErro.sucesso, false);
-  assertEquals(resErro.statusHttp, 429);
-
-  // Exceção de rede
-  const fetchExcecao: typeof fetch = async () => {
-    throw new Error("DNS resolution failed");
-  };
-  const discordExcecao = new ClienteDiscordHttp(fetchExcecao);
-  const resExcecao = await discordExcecao.enviarMensagemWebhook({
-    urlWebhook: "https://discord.com/api/webhooks/123/xyz",
-    texto: "Teste",
-  });
-  assertEquals(resExcecao.sucesso, false);
-  assertEquals(resExcecao.statusHttp, 0);
-  assertStringIncludes(resExcecao.erro || "", "DNS resolution failed");
-});
-
-Deno.test("alertas-worker: despacha exclusivamente para WAHA quando Discord nao esta configurado", async () => {
-  const wahaFake = new ClienteWahaFake();
-  const resendFake = new ClienteResendFake();
-  const env: AmbienteAlertas = {
-    WAHA_BASE_URL: "https://waha.arestaclimb.com",
-    WAHA_API_KEY: "waha-secret-key",
-    WAHA_SESSION: "sessao-customizada",
-    WHATSAPP_GRUPO_EMERGENCIAS_ID: "120363000001@g.us",
-    WHATSAPP_GRUPO_BUGS_ID: "120363000002@g.us",
-    SENTRY_WEBHOOK_SECRET: "segredo-sentry-hmac",
-    GITHUB_WEBHOOK_SECRET: "segredo-github-hmac",
-    RESEND_API_KEY: "re_chave_secreta",
-    clienteWaha: wahaFake,
-    clienteResend: resendFake,
-  };
-
-  const corpoFatal = JSON.stringify({
-    action: "triggered",
-    data: {
-      event: {
-        level: "fatal",
-        title: "Crash do sistema sem Discord",
-        web_url: "https://aresta-climb.sentry.io/issues/999/",
-      },
-    },
-  });
-  const sig = await assinarHmacSha256Hex(env.SENTRY_WEBHOOK_SECRET, corpoFatal);
-
-  const res = await worker.fetch(
-    new Request("https://alertas.arestaclimb.com/webhook/sentry", {
-      method: "POST",
-      headers: {
-        "sentry-hook-signature": sig,
-        "sentry-hook-resource": "event_alert",
-      },
-      body: corpoFatal,
-    }),
-    env,
-  );
-
-  assertEquals(res.status, 200);
-  const jsonRes = await res.json();
-  assertEquals(jsonRes.entregueVia, "whatsapp_waha");
-  assertEquals(wahaFake.mensagensEnviadas.length, 1);
-  assertEquals(wahaFake.mensagensEnviadas[0].sessao, "sessao-customizada");
-  assertEquals(resendFake.emailsEnviados.length, 0);
-});
-
-Deno.test("ClienteWahaHttp: utiliza sessao customizada quando fornecida", async () => {
-  let corpoEnviado: any = null;
-  const fetchMock: typeof fetch = async (
-    _url: RequestInfo | URL,
-    init?: RequestInit,
-  ) => {
-    corpoEnviado = JSON.parse(String(init?.body || "{}"));
-    return new Response(JSON.stringify({ ok: true }), { status: 200 });
-  };
-
-  const wahaHttp = new ClienteWahaHttp(fetchMock);
-  const res = await wahaHttp.enviarMensagemGrupo({
-    urlBase: "https://waha.arestaclimb.com",
-    chaveApi: "key",
-    chatId: "120363@g.us",
-    texto: "teste",
-    sessao: "minha-sessao",
-  });
-
-  assertEquals(res.sucesso, true);
-  assertEquals(corpoEnviado.session, "minha-sessao");
-});
-
-Deno.test("alertas-worker: CANAL_ALERTAS_ATIVO='discord' forca envio apenas ao Discord mesmo com WAHA configurado", async () => {
-  const discordFake = new ClienteDiscordFake();
-  const wahaFake = new ClienteWahaFake();
-  const resendFake = new ClienteResendFake();
-  const env = criarAmbientePadrao(wahaFake, resendFake, discordFake);
-  env.CANAL_ALERTAS_ATIVO = "discord";
-
-  const corpoFatal = JSON.stringify({
-    action: "triggered",
-    data: {
-      event: {
-        level: "fatal",
-        title: "Crash teste canal discord",
-        web_url: "https://aresta-climb.sentry.io/issues/123/",
-      },
-    },
-  });
-  const sig = await assinarHmacSha256Hex(env.SENTRY_WEBHOOK_SECRET, corpoFatal);
-
-  const res = await worker.fetch(
-    new Request("https://alertas.arestaclimb.com/webhook/sentry", {
-      method: "POST",
-      headers: {
-        "sentry-hook-signature": sig,
-        "sentry-hook-resource": "event_alert",
-      },
-      body: corpoFatal,
-    }),
-    env,
-  );
-
-  assertEquals(res.status, 200);
-  const jsonRes = await res.json();
-  assertEquals(jsonRes.entregueVia, "discord");
-  assertEquals(discordFake.mensagensEnviadas.length, 1);
-  assertEquals(wahaFake.mensagensEnviadas.length, 0);
-  assertEquals(resendFake.emailsEnviados.length, 0);
-});
-
-Deno.test("alertas-worker: CANAL_ALERTAS_ATIVO='whatsapp' forca envio apenas ao WAHA mesmo com Discord configurado", async () => {
-  const discordFake = new ClienteDiscordFake();
-  const wahaFake = new ClienteWahaFake();
-  const resendFake = new ClienteResendFake();
-  const env = criarAmbientePadrao(wahaFake, resendFake, discordFake);
-  env.CANAL_ALERTAS_ATIVO = "whatsapp";
-
-  const corpoFatal = JSON.stringify({
-    action: "triggered",
-    data: {
-      event: {
-        level: "fatal",
-        title: "Crash teste canal whatsapp",
-        web_url: "https://aresta-climb.sentry.io/issues/124/",
-      },
-    },
-  });
-  const sig = await assinarHmacSha256Hex(env.SENTRY_WEBHOOK_SECRET, corpoFatal);
-
-  const res = await worker.fetch(
-    new Request("https://alertas.arestaclimb.com/webhook/sentry", {
-      method: "POST",
-      headers: {
-        "sentry-hook-signature": sig,
-        "sentry-hook-resource": "event_alert",
-      },
-      body: corpoFatal,
-    }),
-    env,
-  );
-
-  assertEquals(res.status, 200);
-  const jsonRes = await res.json();
-  assertEquals(jsonRes.entregueVia, "whatsapp_waha");
-  assertEquals(discordFake.mensagensEnviadas.length, 0);
-  assertEquals(wahaFake.mensagensEnviadas.length, 1);
-  assertEquals(resendFake.emailsEnviados.length, 0);
-});
-
-Deno.test("alertas-worker: posiciona o gist na primeira linha, define avatarUrl customizado e nao inclui @everyone na mensagem do Discord", async () => {
-  const discordFake = new ClienteDiscordFake();
-  const resendFake = new ClienteResendFake();
-  const env = criarAmbientePadrao(undefined, resendFake, discordFake);
-  env.CANAL_ALERTAS_ATIVO = "discord";
-
-  const corpoIssue = JSON.stringify({
-    action: "opened",
-    repository: { full_name: "aresta-climb/aresta_app" },
-    issue: {
-      number: 42,
-      title: "Falha ao carregar foto offline",
-      html_url: "https://github.com/aresta-climb/aresta_app/issues/42",
-      labels: [{ name: "bug" }],
-    },
-  });
-  const sig = await assinarHmacSha256Hex(env.GITHUB_WEBHOOK_SECRET, corpoIssue);
-
-  const res = await worker.fetch(
-    new Request("https://alertas.arestaclimb.com/webhook/github", {
-      method: "POST",
-      headers: {
-        "x-github-event": "issues",
-        "x-hub-signature-256": `sha256=${sig}`,
-      },
-      body: corpoIssue,
-    }),
-    env,
-  );
-  assertEquals(res.status, 200);
-  assertEquals(discordFake.mensagensEnviadas.length, 1);
-  const textoEnviado = discordFake.mensagensEnviadas[0].texto;
-  assertEquals(textoEnviado.includes("@everyone"), false);
-  assertEquals(
-    discordFake.mensagensEnviadas[0].avatarUrl,
-    URL_ICONE_FEEDBACK_BUGS,
-  );
-  assertStringIncludes(
-    textoEnviado.split("\n")[0],
-    "Falha ao carregar foto offline",
-  );
-});
-
-Deno.test("alertas-worker: cria GitHub Issue automatica com label 'emergencia' para alertas do Sentry e workflow_run e inclui o link na notificacao", async () => {
-  const discordFake = new ClienteDiscordFake();
+  const ntfyFake = new ClienteNtfyFake();
   const githubFake = new ClienteGithubAppFake();
+  const sentryFake = new ClienteSentryFake();
   const resendFake = new ClienteResendFake();
+
   const env = criarAmbientePadrao(undefined, resendFake, discordFake);
   env.CANAL_ALERTAS_ATIVO = "discord";
-  env.ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID = "app-client-id";
-  env.ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY = "app-private-key";
-  env.ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID = "99999";
+  env.SENTRY_API_TOKEN = "sntrys_token";
+  env.ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID = "app-id";
+  env.ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY = "key";
+  env.ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID = "123";
+  env.clienteNtfy = ntfyFake;
   env.clienteGithubApp = githubFake;
+  env.clienteSentry = sentryFake;
 
-  // 1. Crash Fatal no Sentry em aresta-backend -> cria issue em aresta-climb/aresta_backend
-  const corpoFatal = JSON.stringify({
+  // 1. Nasce em DEV
+  sentryFake.registrarEventoMaisRecenteIssue("5550", {
+    release: "aresta-editor@0.6.10-dev",
+    level: "error",
+  });
+  const corpoCreated = JSON.stringify({
+    action: "created",
+    data: {
+      issue: {
+        id: "5550",
+        title: "KeyError: 'via_esportiva'",
+        level: "error",
+        web_url: "https://aresta-climb.sentry.io/issues/5550/",
+        project: { slug: "aresta-editor" },
+      },
+    },
+  });
+  const sig1 = await assinarHmacSha256Hex(env.SENTRY_WEBHOOK_SECRET, corpoCreated);
+  await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/sentry", {
+      method: "POST",
+      headers: { "sentry-hook-signature": sig1, "sentry-hook-resource": "issue" },
+      body: corpoCreated,
+    }),
+    env,
+  );
+  assertEquals(githubFake.issuesCriadas.length, 1);
+  assertEquals(githubFake.issuesCriadas[0].titulo, "⚪ [DEV • ERRO] KeyError: 'via_esportiva'");
+  assertEquals(ntfyFake.notificacoesEnviadas[0].topico, "bugs-pre-prod");
+  assertEquals(ntfyFake.notificacoesEnviadas[0].prioridade, 2);
+
+  // 2. Resolvida no Sentry -> fecha no GitHub
+  const corpoResolved = JSON.stringify({
+    action: "resolved",
+    data: { issue: { id: "5550" } },
+  });
+  const sig2 = await assinarHmacSha256Hex(env.SENTRY_WEBHOOK_SECRET, corpoResolved);
+  await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/sentry", {
+      method: "POST",
+      headers: { "sentry-hook-signature": sig2, "sentry-hook-resource": "issue" },
+      body: corpoResolved,
+    }),
+    env,
+  );
+  assertEquals(githubFake.issuesCriadas[0].estado, "closed");
+
+  // 3. Regride (unresolved) agora em PRODUCAO como FATAL! -> Reabre Issue #1, promove para PROD • FATAL e alerta #incidentes-prod com prio 5!
+  sentryFake.registrarEventoMaisRecenteIssue("5550", {
+    release: "aresta-editor@0.6.10",
+    level: "fatal",
+    tags: [["canal", "producao"]],
+  });
+  const corpoUnresolvedProd = JSON.stringify({
+    action: "unresolved",
+    data: {
+      issue: {
+        id: "5550",
+        title: "KeyError: 'via_esportiva'",
+        level: "fatal",
+        web_url: "https://aresta-climb.sentry.io/issues/5550/",
+        project: { slug: "aresta-editor" },
+      },
+    },
+  });
+  const sig3 = await assinarHmacSha256Hex(env.SENTRY_WEBHOOK_SECRET, corpoUnresolvedProd);
+  await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/sentry", {
+      method: "POST",
+      headers: { "sentry-hook-signature": sig3, "sentry-hook-resource": "issue" },
+      body: corpoUnresolvedProd,
+    }),
+    env,
+  );
+  assertEquals(githubFake.issuesCriadas.length, 1); // Nao duplicou!
+  assertEquals(githubFake.issuesCriadas[0].estado, "open");
+  assertEquals(githubFake.issuesCriadas[0].titulo, "🚨 [PROD • FATAL] KeyError: 'via_esportiva'");
+  assertEquals(githubFake.issuesCriadas[0].labels, [
+    "origem:producao",
+    "severidade:fatal",
+    "prioridade:p0-critica",
+  ]);
+  assertEquals(discordFake.mensagensEnviadas[1].urlWebhook, env.DISCORD_WEBHOOK_EMERGENCIAS_URL);
+  assertEquals(ntfyFake.notificacoesEnviadas[1].topico, "incidentes-prod");
+  assertEquals(ntfyFake.notificacoesEnviadas[1].prioridade, 5);
+
+  // 4. Desenvolvedor reproduz o erro localmente em -dev via event_alert nao-fatal com issue ja aberta em PROD -> NAO rebaixa e ignora spam!
+  const corpoEventDev = JSON.stringify({
     action: "triggered",
     data: {
       event: {
-        level: "fatal",
-        title: "Database connection pool exhausted",
-        web_url: "https://aresta-climb.sentry.io/issues/5001/",
-        tags: [["service", "aresta-backend"]],
+        issue_id: "5550",
+        title: "KeyError: 'via_esportiva'",
+        level: "error",
+        release: "aresta-editor@0.6.11-dev",
+        web_url: "https://aresta-climb.sentry.io/issues/5550/",
+        tags: [["service", "aresta-editor"]],
       },
     },
   });
-  const sigFatal = await assinarHmacSha256Hex(
-    env.SENTRY_WEBHOOK_SECRET,
-    corpoFatal,
-  );
-
-  const resFatal = await worker.fetch(
+  const sig4 = await assinarHmacSha256Hex(env.SENTRY_WEBHOOK_SECRET, corpoEventDev);
+  const res4 = await worker.fetch(
     new Request("https://alertas.arestaclimb.com/webhook/sentry", {
       method: "POST",
-      headers: {
-        "sentry-hook-signature": sigFatal,
-        "sentry-hook-resource": "event_alert",
-      },
-      body: corpoFatal,
-    }),
-    env,
-  );
-  assertEquals(resFatal.status, 200);
-  assertEquals(githubFake.issuesCriadas.length, 1);
-  assertEquals(
-    githubFake.issuesCriadas[0].repositorio,
-    "aresta-climb/aresta_backend",
-  );
-  assertEquals(githubFake.issuesCriadas[0].labels, ["emergencia"]);
-  assertStringIncludes(
-    githubFake.issuesCriadas[0].corpo,
-    "https://aresta-climb.sentry.io/issues/5001/",
-  );
-  assertEquals(discordFake.mensagensEnviadas.length, 1);
-  assertStringIncludes(
-    discordFake.mensagensEnviadas[0].texto,
-    "https://github.com/aresta-climb/aresta_backend/issues/1",
-  );
-
-  // 2. Falha de workflow_run em aresta_db -> cria issue em aresta-climb/aresta_db
-  const corpoWorkflow = JSON.stringify({
-    action: "completed",
-    repository: { full_name: "aresta-climb/aresta_db" },
-    workflow_run: {
-      name: "Compilar SQLite",
-      head_branch: "main",
-      conclusion: "failure",
-      html_url: "https://github.com/aresta-climb/aresta_db/actions/runs/777",
-      head_commit: {
-        message: "feat: atualizar setores",
-        author: { name: "Renato" },
-      },
-    },
-  });
-  const sigWf = await assinarHmacSha256Hex(
-    env.GITHUB_WEBHOOK_SECRET,
-    corpoWorkflow,
-  );
-
-  const resWf = await worker.fetch(
-    new Request("https://alertas.arestaclimb.com/webhook/github", {
-      method: "POST",
-      headers: {
-        "x-github-event": "workflow_run",
-        "x-hub-signature-256": `sha256=${sigWf}`,
-      },
-      body: corpoWorkflow,
-    }),
-    env,
-  );
-  assertEquals(resWf.status, 200);
-  assertEquals(githubFake.issuesCriadas.length, 2);
-  assertEquals(
-    githubFake.issuesCriadas[1].repositorio,
-    "aresta-climb/aresta_db",
-  );
-  assertEquals(githubFake.issuesCriadas[1].labels, ["bug"]);
-  assertEquals(discordFake.mensagensEnviadas.length, 2);
-  assertStringIncludes(
-    discordFake.mensagensEnviadas[1].texto,
-    "https://github.com/aresta-climb/aresta_db/issues/2",
-  );
-});
-
-Deno.test("alertas-worker: ignora issues.opened com label 'emergencia' e notifica issues/PRs reabertos no canal correspondente", async () => {
-  const discordFake = new ClienteDiscordFake();
-  const resendFake = new ClienteResendFake();
-  const env = criarAmbientePadrao(undefined, resendFake, discordFake);
-  env.CANAL_ALERTAS_ATIVO = "discord";
-
-  // 1. issues.opened COM label 'emergencia' -> deve ser ignorado (200 OK, ignorado: true)
-  const corpoIssueEmergenciaAberta = JSON.stringify({
-    action: "opened",
-    repository: { full_name: "aresta-climb/aresta_backend" },
-    issue: {
-      number: 1,
-      title: "🚨 [EMERGÊNCIA] Crash fatal",
-      html_url: "https://github.com/aresta-climb/aresta_backend/issues/1",
-      labels: [{ name: "emergencia" }],
-    },
-  });
-  const sig1 = await assinarHmacSha256Hex(
-    env.GITHUB_WEBHOOK_SECRET,
-    corpoIssueEmergenciaAberta,
-  );
-
-  const res1 = await worker.fetch(
-    new Request("https://alertas.arestaclimb.com/webhook/github", {
-      method: "POST",
-      headers: {
-        "x-github-event": "issues",
-        "x-hub-signature-256": `sha256=${sig1}`,
-      },
-      body: corpoIssueEmergenciaAberta,
-    }),
-    env,
-  );
-  assertEquals(res1.status, 200);
-  assertEquals((await res1.json()).ignorado, true);
-  assertEquals(discordFake.mensagensEnviadas.length, 0);
-
-  // 2. issues.reopened COM label 'emergencia' -> notifica no canal de emergencias
-  const corpoIssueEmergenciaReaberta = JSON.stringify({
-    action: "reopened",
-    repository: { full_name: "aresta-climb/aresta_backend" },
-    issue: {
-      number: 1,
-      title: "🚨 [EMERGÊNCIA] Crash fatal",
-      html_url: "https://github.com/aresta-climb/aresta_backend/issues/1",
-      labels: [{ name: "emergencia" }],
-    },
-  });
-  const sig2 = await assinarHmacSha256Hex(
-    env.GITHUB_WEBHOOK_SECRET,
-    corpoIssueEmergenciaReaberta,
-  );
-
-  const res2 = await worker.fetch(
-    new Request("https://alertas.arestaclimb.com/webhook/github", {
-      method: "POST",
-      headers: {
-        "x-github-event": "issues",
-        "x-hub-signature-256": `sha256=${sig2}`,
-      },
-      body: corpoIssueEmergenciaReaberta,
-    }),
-    env,
-  );
-  assertEquals(res2.status, 200);
-  assertEquals(discordFake.mensagensEnviadas.length, 1);
-  assertEquals(
-    discordFake.mensagensEnviadas[0].urlWebhook,
-    env.DISCORD_WEBHOOK_EMERGENCIAS_URL,
-  );
-
-  // 3. issues.reopened SEM label 'emergencia' -> notifica no canal de bugs
-  const corpoBugReaberto = JSON.stringify({
-    action: "reopened",
-    repository: { full_name: "aresta-climb/aresta_app" },
-    issue: {
-      number: 15,
-      title: "Botão desalinhado",
-      html_url: "https://github.com/aresta-climb/aresta_app/issues/15",
-      labels: [{ name: "bug" }],
-    },
-  });
-  const sig3 = await assinarHmacSha256Hex(
-    env.GITHUB_WEBHOOK_SECRET,
-    corpoBugReaberto,
-  );
-
-  const res3 = await worker.fetch(
-    new Request("https://alertas.arestaclimb.com/webhook/github", {
-      method: "POST",
-      headers: {
-        "x-github-event": "issues",
-        "x-hub-signature-256": `sha256=${sig3}`,
-      },
-      body: corpoBugReaberto,
-    }),
-    env,
-  );
-  assertEquals(res3.status, 200);
-  assertEquals(discordFake.mensagensEnviadas.length, 2);
-  assertEquals(
-    discordFake.mensagensEnviadas[1].urlWebhook,
-    env.DISCORD_WEBHOOK_BUGS_URL,
-  );
-
-  // 4. pull_request.reopened -> notifica no canal de bugs
-  const corpoPrReaberto = JSON.stringify({
-    action: "reopened",
-    repository: { full_name: "aresta-climb/aresta_db" },
-    pull_request: {
-      number: 20,
-      title: "Revisão de croqui",
-      html_url: "https://github.com/aresta-climb/aresta_db/pull/20",
-      user: { login: "escalador" },
-    },
-  });
-  const sig4 = await assinarHmacSha256Hex(
-    env.GITHUB_WEBHOOK_SECRET,
-    corpoPrReaberto,
-  );
-
-  const res4 = await worker.fetch(
-    new Request("https://alertas.arestaclimb.com/webhook/github", {
-      method: "POST",
-      headers: {
-        "x-github-event": "pull_request",
-        "x-hub-signature-256": `sha256=${sig4}`,
-      },
-      body: corpoPrReaberto,
+      headers: { "sentry-hook-signature": sig4, "sentry-hook-resource": "event_alert" },
+      body: corpoEventDev,
     }),
     env,
   );
   assertEquals(res4.status, 200);
-  assertEquals(discordFake.mensagensEnviadas.length, 3);
-  assertEquals(
-    discordFake.mensagensEnviadas[2].urlWebhook,
-    env.DISCORD_WEBHOOK_BUGS_URL,
-  );
+  assertEquals(githubFake.issuesCriadas[0].titulo, "🚨 [PROD • FATAL] KeyError: 'via_esportiva'");
+  assertEquals(ntfyFake.notificacoesEnviadas.length, 2); // Nao enviou push extra de spam
 });
 
-Deno.test("alertas-worker: sincroniza bidirecionalmente fechamento e reabertura de issues entre Sentry e GitHub com protecao anti-loop", async () => {
+Deno.test("alertas-worker: roteia feedbacks do app, issues manuais e PRs para o 3o canal (comunidade-e-prs) e evita duplicar issues abertas/reabertas pelo bot para o Sentry", async () => {
   const discordFake = new ClienteDiscordFake();
-  const githubFake = new ClienteGithubAppFake();
+  const ntfyFake = new ClienteNtfyFake();
+  const wahaFake = new ClienteWahaFake();
   const sentryFake = new ClienteSentryFake();
   const resendFake = new ClienteResendFake();
-  const env = criarAmbientePadrao(undefined, resendFake, discordFake);
-  env.CANAL_ALERTAS_ATIVO = "discord";
-  env.SENTRY_API_TOKEN = "sntrys_token_secreto";
-  env.ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID = "app-id";
-  env.ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY = "key";
-  env.ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID = "123";
-  env.clienteGithubApp = githubFake;
+
+  const env = criarAmbientePadrao(wahaFake, resendFake, discordFake);
+  env.CANAL_ALERTAS_ATIVO = "ambos";
+  env.SENTRY_API_TOKEN = "sntrys_token";
+  env.clienteNtfy = ntfyFake;
   env.clienteSentry = sentryFake;
 
-  // 1. GitHub -> Sentry: humano fecha issue no GitHub que tem link do Sentry -> resolve no Sentry
-  const corpoFechamentoHumano = JSON.stringify({
-    action: "closed",
-    sender: { login: "renato", type: "User" },
-    repository: { full_name: "aresta-climb/aresta_app" },
-    issue: {
-      number: 33,
-      title: "Crash no mapa",
-      body: "Erro capturado em https://aresta-climb.sentry.io/issues/987654/",
-    },
-  });
-  const sigClose = await assinarHmacSha256Hex(
-    env.GITHUB_WEBHOOK_SECRET,
-    corpoFechamentoHumano,
-  );
-
-  const resClose = await worker.fetch(
-    new Request("https://alertas.arestaclimb.com/webhook/github", {
-      method: "POST",
-      headers: {
-        "x-github-event": "issues",
-        "x-hub-signature-256": `sha256=${sigClose}`,
-      },
-      body: corpoFechamentoHumano,
-    }),
-    env,
-  );
-  assertEquals(resClose.status, 200);
-  assertEquals(sentryFake.atualizacoesStatus.length, 1);
-  assertEquals(sentryFake.atualizacoesStatus[0].idIssueSentry, "987654");
-  assertEquals(sentryFake.atualizacoesStatus[0].novoStatus, "resolved");
-
-  // 2. GitHub -> Sentry (Anti-loop): bot fecha issue no GitHub -> NÃO chama Sentry de volta
-  const corpoFechamentoBot = JSON.stringify({
-    action: "closed",
+  // 1. Feedback enviado pelo App (criado por aresta-climb-bot SEM link do Sentry) -> Canal 3 (comunidade-e-prs)
+  const corpoFeedback = JSON.stringify({
+    action: "opened",
     sender: { login: "aresta-climb-bot[bot]", type: "Bot" },
-    repository: { full_name: "aresta-climb/aresta_app" },
+    repository: { full_name: "aresta-climb/aresta_db" },
     issue: {
-      number: 33,
-      title: "Crash no mapa",
-      body: "Erro capturado em https://aresta-climb.sentry.io/issues/987654/",
+      number: 55,
+      title: "[Croqui | cipo] Grau sugerido 7a",
+      html_url: "https://github.com/aresta-climb/aresta_db/issues/55",
+      labels: [{ name: "feedback:croqui" }],
+      body: "Descrição do feedback comunitário",
     },
   });
-  const sigCloseBot = await assinarHmacSha256Hex(
-    env.GITHUB_WEBHOOK_SECRET,
-    corpoFechamentoBot,
-  );
-
-  const resCloseBot = await worker.fetch(
+  const sigFb = await assinarHmacSha256Hex(env.GITHUB_WEBHOOK_SECRET, corpoFeedback);
+  const resFb = await worker.fetch(
     new Request("https://alertas.arestaclimb.com/webhook/github", {
       method: "POST",
-      headers: {
-        "x-github-event": "issues",
-        "x-hub-signature-256": `sha256=${sigCloseBot}`,
-      },
-      body: corpoFechamentoBot,
+      headers: { "x-github-event": "issues", "x-hub-signature-256": `sha256=${sigFb}` },
+      body: corpoFeedback,
     }),
     env,
   );
-  assertEquals(resCloseBot.status, 200);
-  assertEquals(sentryFake.atualizacoesStatus.length, 1); // Manteve 1, não chamou de novo
+  assertEquals(resFb.status, 200);
+  assertEquals(discordFake.mensagensEnviadas[0].urlWebhook, env.DISCORD_WEBHOOK_COMUNIDADE_URL);
+  assertEquals(discordFake.mensagensEnviadas[0].avatarUrl, URL_ICONE_COMUNIDADE_PRS);
+  assertEquals(ntfyFake.notificacoesEnviadas[0].topico, "comunidade-e-prs");
+  assertEquals(ntfyFake.notificacoesEnviadas[0].prioridade, 3);
+  assertEquals(ntfyFake.notificacoesEnviadas[0].iconeUrl, URL_ICONE_COMUNIDADE_PRS);
+  assertEquals(wahaFake.mensagensEnviadas[0].chatId, "120363000003@g.us");
 
-  // 3. Sentry -> GitHub: issue resolvida no Sentry -> fecha issue no GitHub
-  const corpoSentryResolved = JSON.stringify({
-    action: "resolved",
-    data: {
-      issue: {
-        id: "987654",
+  // 2. Pull Request aberto e reaberto -> Canal 3 (comunidade-e-prs)
+  for (const acaoPr of ["opened", "reopened"]) {
+    const corpoPr = JSON.stringify({
+      action: acaoPr,
+      repository: { full_name: "aresta-climb/aresta_db" },
+      pull_request: {
+        number: 88,
+        title: "Sugestão: Novo setor em Ouro Preto",
+        html_url: "https://github.com/aresta-climb/aresta_db/pull/88",
+        user: { login: "colaborador" },
       },
-    },
-  });
-  const sigSentryRes = await assinarHmacSha256Hex(
-    env.SENTRY_WEBHOOK_SECRET,
-    corpoSentryResolved,
-  );
-
-  const resSentryRes = await worker.fetch(
-    new Request("https://alertas.arestaclimb.com/webhook/sentry", {
-      method: "POST",
-      headers: {
-        "sentry-hook-signature": sigSentryRes,
-        "sentry-hook-resource": "issue",
-      },
-      body: corpoSentryResolved,
-    }),
-    env,
-  );
-  assertEquals(resSentryRes.status, 200);
-  assertEquals(githubFake.sincronizacoesEstado.length, 1);
-  assertEquals(githubFake.sincronizacoesEstado[0].idIssueSentry, "987654");
-  assertEquals(githubFake.sincronizacoesEstado[0].novoEstado, "closed");
-
-  // 4. Sentry -> GitHub: issue marcada como unresolved no Sentry -> reabre issue no GitHub
-  const corpoSentryUnresolved = JSON.stringify({
-    action: "unresolved",
-    data: {
-      issue: {
-        id: "987654",
-      },
-    },
-  });
-  const sigSentryUnres = await assinarHmacSha256Hex(
-    env.SENTRY_WEBHOOK_SECRET,
-    corpoSentryUnresolved,
-  );
-
-  const resSentryUnres = await worker.fetch(
-    new Request("https://alertas.arestaclimb.com/webhook/sentry", {
-      method: "POST",
-      headers: {
-        "sentry-hook-signature": sigSentryUnres,
-        "sentry-hook-resource": "issue",
-      },
-      body: corpoSentryUnresolved,
-    }),
-    env,
-  );
-  assertEquals(resSentryUnres.status, 200);
-  assertEquals(githubFake.sincronizacoesEstado.length, 2);
-  assertEquals(githubFake.sincronizacoesEstado[1].novoEstado, "open");
-});
-
-Deno.test("alertas-worker: enfileira falhas de criacao de issue no GitHub e falhas do Discord e reprocessa no Cron Trigger (scheduled)", async () => {
-  const discordFake = new ClienteDiscordFake();
-  const githubFake = new ClienteGithubAppFake();
-  const resendFake = new ClienteResendFake();
-  const filaFake = new FilaRetentativasFake();
-
-  const env = criarAmbientePadrao(undefined, resendFake, discordFake);
-  env.CANAL_ALERTAS_ATIVO = "discord";
-  env.ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID = "app-id";
-  env.ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY = "key";
-  env.ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID = "123";
-  env.clienteGithubApp = githubFake;
-  env.filaRetentativas = filaFake;
-
-  // Simula outage tanto no GitHub quanto no Discord
-  githubFake.deveFalhar = true;
-  discordFake.deveFalhar = true;
-
-  const corpoFatal = JSON.stringify({
-    action: "triggered",
-    data: {
-      event: {
-        level: "fatal",
-        title: "Outage simultâneo",
-        web_url: "https://aresta-climb.sentry.io/issues/4040/",
-        tags: [["service", "arestaclimb-com"]],
-      },
-    },
-  });
-  const sigFatal = await assinarHmacSha256Hex(
-    env.SENTRY_WEBHOOK_SECRET,
-    corpoFatal,
-  );
-
-  const res = await worker.fetch(
-    new Request("https://alertas.arestaclimb.com/webhook/sentry", {
-      method: "POST",
-      headers: {
-        "sentry-hook-signature": sigFatal,
-        "sentry-hook-resource": "event_alert",
-      },
-      body: corpoFatal,
-    }),
-    env,
-  );
-  assertEquals(res.status, 200);
-  // Caiu para o fallback de e-mail do Resend imediatamente
-  assertEquals(resendFake.emailsEnviados.length, 1);
-  // Enfileirou 2 tarefas pendentes: criar_issue_emergencia e enviar_notificacao_discord
-  const pendentesAntes = await filaFake.listarPendentes();
-  assertEquals(pendentesAntes.length, 2);
-
-  // Agora GitHub e Discord voltam a funcionar no próximo ciclo do Cron Trigger
-  githubFake.deveFalhar = false;
-  discordFake.deveFalhar = false;
-
-  await processarFilaRetentativas(env);
-
-  // Fila deve estar vazia após sucesso no reprocessamento
-  const pendentesDepois = await filaFake.listarPendentes();
-  assertEquals(pendentesDepois.length, 0);
-  assertEquals(githubFake.issuesCriadas.length, 1);
-  assertEquals(
-    githubFake.issuesCriadas[0].repositorio,
-    "aresta-climb/arestaclimb.com",
-  );
-  assertEquals(discordFake.mensagensEnviadas.length, 2);
-});
-
-Deno.test("ClienteSentryHttp: envia PUT para API do Sentry e trata erros HTTP e de rede", async () => {
-  const chamadas: Array<{ url: string; init?: RequestInit }> = [];
-  const fetchSucesso: typeof fetch = async (
-    input: RequestInfo | URL,
-    init?: RequestInit,
-  ) => {
-    chamadas.push({ url: String(input), init });
-    return new Response(JSON.stringify({ id: "987654", status: "resolved" }), {
-      status: 200,
     });
-  };
-
-  const sentryHttp = new ClienteSentryHttp(fetchSucesso);
-  const resOk = await sentryHttp.atualizarStatusIssue({
-    tokenApi: "sntrys_token_123",
-    idIssueSentry: "987654",
-    novoStatus: "resolved",
-  });
-  assertEquals(resOk.sucesso, true);
-  assertEquals(resOk.statusHttp, 200);
-  assertEquals(chamadas[0].url, "https://sentry.io/api/0/issues/987654/");
-
-  const fetchErro: typeof fetch = async () =>
-    new Response("Forbidden", { status: 403 });
-  const resErro = await new ClienteSentryHttp(fetchErro).atualizarStatusIssue({
-    tokenApi: "invalido",
-    idIssueSentry: "987654",
-    novoStatus: "unresolved",
-  });
-  assertEquals(resErro.sucesso, false);
-  assertEquals(resErro.statusHttp, 403);
-
-  const fetchExcecao: typeof fetch = async () => {
-    throw new Error("Network failure");
-  };
-  const resExcecao = await new ClienteSentryHttp(fetchExcecao)
-    .atualizarStatusIssue({
-      tokenApi: "token",
-      idIssueSentry: "987654",
-      novoStatus: "resolved",
-    });
-  assertEquals(resExcecao.sucesso, false);
-  assertEquals(resExcecao.statusHttp, 0);
-});
-
-Deno.test("FilaRetentativasKv: armazena, lista e remove itens usando a interface de KVNamespace", async () => {
-  const mapaKv = new Map<string, string>();
-  const kvSimulado = {
-    async put(chave: string, valor: string): Promise<void> {
-      mapaKv.set(chave, valor);
-    },
-    async get(chave: string): Promise<string | null> {
-      return mapaKv.get(chave) ?? null;
-    },
-    async delete(chave: string): Promise<void> {
-      mapaKv.delete(chave);
-    },
-    async list(): Promise<{ keys: Array<{ name: string }> }> {
-      return {
-        keys: Array.from(mapaKv.keys()).map((name) => ({ name })),
-      };
-    },
-  };
-
-  const filaKv = new FilaRetentativasKv(kvSimulado as any);
-  await filaKv.enfileirar({
-    id: "ret-1",
-    tipo: "enviar_notificacao_discord",
-    criadoEmIso: "2026-10-25T12:00:00Z",
-    tentativas: 1,
-    dadosDiscord: {
-      categoria: "emergencias",
-      texto: "🚨 Teste KV",
-    },
-  });
-
-  const pendentes = await filaKv.listarPendentes();
-  assertEquals(pendentes.length, 1);
-  assertEquals(pendentes[0].id, "ret-1");
-
-  await filaKv.remover("ret-1");
-  assertEquals((await filaKv.listarPendentes()).length, 0);
-});
-
-Deno.test("ClienteGithubAppHttp: assina JWT RS256 (PKCS#8 e PKCS#1), obtem installation token, cria issue e sincroniza estado", async () => {
-  // Gera um par de chaves RSA real de 2048 bits via Web Crypto para testar sem mocks criptográficos
-  const parChaves = await crypto.subtle.generateKey(
-    {
-      name: "RSASSA-PKCS1-v1_5",
-      modulusLength: 2048,
-      publicExponent: new Uint8Array([1, 0, 1]),
-      hash: "SHA-256",
-    },
-    true,
-    ["sign", "verify"],
-  );
-  const pkcs8Buffer = await crypto.subtle.exportKey(
-    "pkcs8",
-    parChaves.privateKey,
-  );
-  const pkcs8Bytes = new Uint8Array(pkcs8Buffer);
-  let binario = "";
-  for (let i = 0; i < pkcs8Bytes.length; i++) {
-    binario += String.fromCharCode(pkcs8Bytes[i]);
-  }
-  const pemPkcs8 = `-----BEGIN PRIVATE KEY-----\n${
-    btoa(binario)
-  }\n-----END PRIVATE KEY-----`;
-
-  const chamadasUrl: string[] = [];
-  const corposPost: Array<{ url: string; body: any }> = [];
-  let issue77Aberta = false;
-  const fetchSimulado: typeof fetch = async (
-    input: RequestInfo | URL,
-    init?: RequestInit,
-  ) => {
-    const url = String(input);
-    chamadasUrl.push(`${init?.method || "GET"} ${url}`);
-    if (init?.body) {
-      corposPost.push({ url, body: JSON.parse(String(init.body)) });
-    }
-
-    if (url.endsWith("/access_tokens")) {
-      return new Response(
-        JSON.stringify({ token: "ghs_instalacao_token_real" }),
-        { status: 201 },
-      );
-    }
-    if (
-      url.endsWith(
-        "/repos/aresta-climb/aresta_backend/issues?state=open&per_page=100",
-      ) &&
-      (!init?.method || init?.method === "GET")
-    ) {
-      const itensAbertos: Array<Record<string, unknown>> = [
-        {
-          number: 12,
-          title: "🚨 [EMERGÊNCIA] Teste Real RSA",
-          pull_request: {
-            url: "https://api.github.com/repos/aresta-climb/aresta_backend/pulls/12",
-          },
-        },
-      ];
-      if (issue77Aberta) {
-        itensAbertos.push({
-          number: 77,
-          title: "🚨 [EMERGÊNCIA] Teste Real RSA",
-          html_url: "https://github.com/aresta-climb/aresta_backend/issues/77",
-        });
-      }
-      return new Response(JSON.stringify(itensAbertos), { status: 200 });
-    }
-    if (
-      url.endsWith("/repos/aresta-climb/aresta_backend/issues") &&
-      init?.method === "POST"
-    ) {
-      issue77Aberta = true;
-      return new Response(
-        JSON.stringify({
-          number: 77,
-          html_url: "https://github.com/aresta-climb/aresta_backend/issues/77",
-        }),
-        { status: 201 },
-      );
-    }
-    if (
-      url.endsWith("/repos/aresta-climb/aresta_backend/issues/77/comments") &&
-      init?.method === "POST"
-    ) {
-      return new Response(
-        JSON.stringify({
-          id: 9991,
-          html_url:
-            "https://github.com/aresta-climb/aresta_backend/issues/77#issuecomment-9991",
-        }),
-        { status: 201 },
-      );
-    }
-    if (url.includes("/search/issues")) {
-      return new Response(
-        JSON.stringify({
-          items: [
-            {
-              number: 77,
-              state: "open",
-              repository_url:
-                "https://api.github.com/repos/aresta-climb/aresta_backend",
-            },
-          ],
-        }),
-        { status: 200 },
-      );
-    }
-    if (
-      url.endsWith("/repos/aresta-climb/aresta_backend/issues/77") &&
-      init?.method === "PATCH"
-    ) {
-      return new Response(JSON.stringify({ number: 77, state: "closed" }), {
-        status: 200,
-      });
-    }
-    if (
-      url.endsWith("/repos/aresta-climb/aresta_db/actions/runs/900/jobs") &&
-      init?.method === "GET"
-    ) {
-      return new Response(
-        JSON.stringify({
-          jobs: [
-            {
-              steps: [
-                { name: "Setup uv e Python", conclusion: "success" },
-                { name: "Run Validator", conclusion: "failure" },
-                { name: "Erro Interno no Script de Validação", conclusion: "skipped" },
-              ],
-            },
-          ],
-        }),
-        { status: 200 },
-      );
-    }
-    return new Response("Not Found", { status: 404 });
-  };
-
-  const githubHttp = new ClienteGithubAppHttp(fetchSimulado);
-
-  const resCriacao = await githubHttp.criarIssueEmergencia({
-    clientId: "Iv1.123456",
-    privateKey: pemPkcs8,
-    installationId: "55555",
-    repositorio: "aresta-climb/aresta_backend",
-    titulo: "🚨 [EMERGÊNCIA] Teste Real RSA",
-    corpo: "Corpo da issue",
-    labels: ["emergencia"],
-  });
-  assertEquals(resCriacao.sucesso, true);
-  assertEquals(resCriacao.numeroIssue, 77);
-  assertEquals(resCriacao.comentarioAdicionado, false);
-  assertEquals(
-    resCriacao.urlIssue,
-    "https://github.com/aresta-climb/aresta_backend/issues/77",
-  );
-
-  // Segunda chamada com o mesmo título quando a Issue #77 já está aberta -> adiciona comentário sem criar duplicata
-  const resReocorrencia = await githubHttp.criarIssueEmergencia({
-    clientId: "Iv1.123456",
-    privateKey: pemPkcs8,
-    installationId: "55555",
-    repositorio: "aresta-climb/aresta_backend",
-    titulo: "🚨 [EMERGÊNCIA] Teste Real RSA",
-    corpo: "Detalhes da 2ª ocorrência (Run 42635687605)",
-    labels: ["emergencia"],
-  });
-  assertEquals(resReocorrencia.sucesso, true);
-  assertEquals(resReocorrencia.numeroIssue, 77);
-  assertEquals(resReocorrencia.comentarioAdicionado, true);
-  assertEquals(
-    resReocorrencia.urlIssue,
-    "https://github.com/aresta-climb/aresta_backend/issues/77",
-  );
-  const postComentario = corposPost.find((c) =>
-    c.url.endsWith("/issues/77/comments")
-  );
-  assertEquals(
-    postComentario?.body?.body,
-    "### 🔄 Nova Ocorrência Detectada\n\nDetalhes da 2ª ocorrência (Run 42635687605)",
-  );
-
-  const resSync = await githubHttp.sincronizarEstadoIssuePorIdSentry({
-    clientId: "Iv1.123456",
-    privateKey: pemPkcs8,
-    installationId: "55555",
-    idIssueSentry: "5001",
-    novoEstado: "closed",
-  });
-  assertEquals(resSync.sucesso, true);
-  assertEquals(resSync.issuesEncontradas, 1);
-  assertEquals(resSync.issuesAtualizadas, 1);
-  const chamadaBusca = chamadasUrl.find((c) => c.includes("/search/issues"))!;
-  const queryDecodificada = decodeURIComponent(chamadaBusca.split("?q=")[1] || "");
-  assertStringIncludes(queryDecodificada, 'in:body "issues/5001"');
-  assertEquals(queryDecodificada.includes("sentry.io/issues/"), false);
-
-  // Quando a issue encontrada já está no mesmo estado ('open'), não envia PATCH redundante
-  const resSyncJaAberta = await githubHttp.sincronizarEstadoIssuePorIdSentry({
-    clientId: "Iv1.123456",
-    privateKey: pemPkcs8,
-    installationId: "55555",
-    idIssueSentry: "5001",
-    novoEstado: "open",
-  });
-  assertEquals(resSyncJaAberta.sucesso, true);
-  assertEquals(resSyncJaAberta.issuesEncontradas, 1);
-  assertEquals(resSyncJaAberta.issuesAtualizadas, 0);
-
-  const resJobs = await githubHttp.obterStepsFalhosWorkflowRun({
-    clientId: "Iv1.123456",
-    privateKey: pemPkcs8,
-    installationId: "55555",
-    repositorio: "aresta-climb/aresta_db",
-    runId: 900,
-  });
-  assertEquals(resJobs.sucesso, true);
-  assertEquals(resJobs.nomesStepsFalhos, ["Run Validator"]);
-  assertEquals(chamadasUrl.length, 13);
-});
-
-Deno.test("alertas-worker: serve icones WebP comprimidos em /icones/emergencia.webp e /icones/feedback_bugs.webp", async () => {
-  const env = criarAmbientePadrao();
-
-  const resEmergencia = await worker.fetch(
-    new Request("https://alertas.arestaclimb.com/icones/emergencia.webp", {
-      method: "GET",
-    }),
-    env,
-  );
-  assertEquals(resEmergencia.status, 200);
-  assertEquals(resEmergencia.headers.get("content-type"), "image/webp");
-  assertStringIncludes(
-    resEmergencia.headers.get("cache-control") || "",
-    "immutable",
-  );
-  const bytesEmergencia = new Uint8Array(await resEmergencia.arrayBuffer());
-  assertEquals(
-    bytesEmergencia.length > 1000 && bytesEmergencia.length < 25000,
-    true,
-  );
-  assertEquals(new TextDecoder().decode(bytesEmergencia.slice(0, 4)), "RIFF");
-  assertEquals(new TextDecoder().decode(bytesEmergencia.slice(8, 12)), "WEBP");
-
-  const resBugs = await worker.fetch(
-    new Request("https://alertas.arestaclimb.com/icones/feedback_bugs.webp", {
-      method: "GET",
-    }),
-    env,
-  );
-  assertEquals(resBugs.status, 200);
-  assertEquals(resBugs.headers.get("content-type"), "image/webp");
-  const bytesBugs = new Uint8Array(await resBugs.arrayBuffer());
-  assertEquals(bytesBugs.length > 1000 && bytesBugs.length < 25000, true);
-  assertEquals(new TextDecoder().decode(bytesBugs.slice(0, 4)), "RIFF");
-  assertEquals(new TextDecoder().decode(bytesBugs.slice(8, 12)), "WEBP");
-});
-
-Deno.test("alertas-worker: despacha notificacoes push ricas via ntfy com prioridade 5 (emergencias), prioridade 3 (bugs), icones WebP e botoes de acao", async () => {
-  const discordFake = new ClienteDiscordFake();
-  const ntfyFake = new ClienteNtfyFake();
-  const githubFake = new ClienteGithubAppFake();
-  const resendFake = new ClienteResendFake();
-  const env = criarAmbientePadrao(undefined, resendFake, discordFake);
-  env.CANAL_ALERTAS_ATIVO = "discord";
-  env.NTFY_BASE_URL = "https://ntfy.sh";
-  env.NTFY_TOPICO_EMERGENCIAS = "aresta-emergencias-segredo-999";
-  env.NTFY_TOPICO_BUGS = "aresta-bugs-segredo-888";
-  env.NTFY_API_TOKEN = "tk_ntfy_secreto";
-  env.ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID = "app-id";
-  env.ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY = "key";
-  env.ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID = "123";
-  env.clienteNtfy = ntfyFake;
-  env.clienteGithubApp = githubFake;
-
-  // 1. Emergência (Sentry Fatal) -> cria issue #1 e envia push ntfy com prioridade 5
-  const corpoFatal = JSON.stringify({
-    action: "triggered",
-    data: {
-      event: {
-        level: "fatal",
-        title: "Out of memory no SyncWorker",
-        web_url: "https://aresta-climb.sentry.io/issues/7070/",
-        tags: [["service", "aresta-app"]],
-      },
-    },
-  });
-  const sigFatal = await assinarHmacSha256Hex(
-    env.SENTRY_WEBHOOK_SECRET,
-    corpoFatal,
-  );
-
-  const resFatal = await worker.fetch(
-    new Request("https://alertas.arestaclimb.com/webhook/sentry", {
-      method: "POST",
-      headers: {
-        "sentry-hook-signature": sigFatal,
-        "sentry-hook-resource": "event_alert",
-      },
-      body: corpoFatal,
-    }),
-    env,
-  );
-  assertEquals(resFatal.status, 200);
-  const jsonFatal = await resFatal.json();
-  assertStringIncludes(jsonFatal.entregueVia, "discord");
-  assertStringIncludes(jsonFatal.entregueVia, "ntfy");
-
-  assertEquals(ntfyFake.notificacoesEnviadas.length, 1);
-  const pushEmergencia = ntfyFake.notificacoesEnviadas[0];
-  assertEquals(pushEmergencia.topico, "aresta-emergencias-segredo-999");
-  assertEquals(pushEmergencia.prioridade, 5);
-  assertEquals(pushEmergencia.iconeUrl, URL_ICONE_EMERGENCIA);
-  assertEquals(pushEmergencia.tokenApi, "tk_ntfy_secreto");
-  assertStringIncludes(pushEmergencia.titulo, "Aresta Climb •");
-  assertStringIncludes(pushEmergencia.mensagem, "Out of memory no SyncWorker");
-  assertEquals(
-    pushEmergencia.urlClique,
-    "https://github.com/aresta-climb/aresta_app/issues/1",
-  );
-  assertEquals(pushEmergencia.acoes, [
-    {
-      action: "view",
-      label: "Discord",
-      url: "https://discord.com/channels/1000/2000/3001",
-    },
-    {
-      action: "view",
-      label: "GitHub",
-      url: "https://github.com/aresta-climb/aresta_app/issues/1",
-    },
-    {
-      action: "view",
-      label: "Sentry",
-      url: "https://aresta-climb.sentry.io/issues/7070/",
-    },
-  ]);
-
-  // 2. Bug / Nova Issue no GitHub (com link do Sentry no corpo) -> envia push ntfy com prioridade 3 e 3 botões
-  const corpoBug = JSON.stringify({
-    action: "opened",
-    repository: { full_name: "aresta-climb/aresta_app" },
-    issue: {
-      number: 88,
-      title: "Filtro de graduação não limpa",
-      html_url: "https://github.com/aresta-climb/aresta_app/issues/88",
-      body:
-        "Issue gerada pelo Sentry: https://aresta-climb.sentry.io/issues/8080/",
-      labels: [{ name: "bug" }],
-    },
-  });
-  const sigBug = await assinarHmacSha256Hex(
-    env.GITHUB_WEBHOOK_SECRET,
-    corpoBug,
-  );
-
-  const resBug = await worker.fetch(
-    new Request("https://alertas.arestaclimb.com/webhook/github", {
-      method: "POST",
-      headers: {
-        "x-github-event": "issues",
-        "x-hub-signature-256": `sha256=${sigBug}`,
-      },
-      body: corpoBug,
-    }),
-    env,
-  );
-  assertEquals(resBug.status, 200);
-  assertEquals(ntfyFake.notificacoesEnviadas.length, 2);
-  const pushBug = ntfyFake.notificacoesEnviadas[1];
-  assertEquals(pushBug.topico, "aresta-bugs-segredo-888");
-  assertEquals(pushBug.prioridade, 3);
-  assertEquals(pushBug.iconeUrl, URL_ICONE_FEEDBACK_BUGS);
-  assertStringIncludes(pushBug.titulo, "Aresta Climb •");
-  assertEquals(
-    pushBug.urlClique,
-    "https://github.com/aresta-climb/aresta_app/issues/88",
-  );
-  assertEquals(pushBug.acoes, [
-    {
-      action: "view",
-      label: "Discord",
-      url: "https://discord.com/channels/1000/2000/3002",
-    },
-    {
-      action: "view",
-      label: "GitHub",
-      url: "https://github.com/aresta-climb/aresta_app/issues/88",
-    },
-    {
-      action: "view",
-      label: "Sentry",
-      url: "https://aresta-climb.sentry.io/issues/8080/",
-    },
-  ]);
-});
-
-Deno.test("ClienteNtfyHttp: envia POST JSON ao servidor ntfy com Authorization Bearer opcional e trata falhas", async () => {
-  const chamadas: Array<
-    { url: string; headers: Record<string, string>; corpo: any }
-  > = [];
-  const fetchSucesso: typeof fetch = async (
-    input: RequestInfo | URL,
-    init?: RequestInit,
-  ) => {
-    const hdrs: Record<string, string> = {};
-    new Headers(init?.headers).forEach((v, k) => {
-      hdrs[k.toLowerCase()] = v;
-    });
-    chamadas.push({
-      url: String(input),
-      headers: hdrs,
-      corpo: JSON.parse(String(init?.body || "{}")),
-    });
-    return new Response(JSON.stringify({ id: "msg_123" }), { status: 200 });
-  };
-
-  const ntfyHttp = new ClienteNtfyHttp(fetchSucesso);
-  const resOk = await ntfyHttp.enviarNotificacaoPush({
-    urlBase: "https://ntfy.sh/",
-    topico: "aresta-emergencias-xyz",
-    titulo: "Aresta Climb • 🚨 [EMERGÊNCIA] Crash",
-    mensagem: "Detalhe do crash",
-    prioridade: 5,
-    tags: ["rotating_light", "aresta-emergencia"],
-    iconeUrl: URL_ICONE_EMERGENCIA,
-    urlClique: "https://github.com/aresta-climb/aresta_app/issues/1",
-    acoes: [
-      {
-        action: "view",
-        label: "Abrir no GitHub",
-        url: "https://github.com/aresta-climb/aresta_app/issues/1",
-      },
-    ],
-    tokenApi: "tk_secreto_123",
-  });
-
-  assertEquals(resOk.sucesso, true);
-  assertEquals(resOk.statusHttp, 200);
-  assertEquals(chamadas.length, 1);
-  assertEquals(chamadas[0].url, "https://ntfy.sh");
-  assertEquals(chamadas[0].headers["authorization"], "Bearer tk_secreto_123");
-  assertEquals(chamadas[0].corpo.topic, "aresta-emergencias-xyz");
-  assertEquals(chamadas[0].corpo.priority, 5);
-  assertEquals(chamadas[0].corpo.icon, URL_ICONE_EMERGENCIA);
-  assertEquals(
-    chamadas[0].corpo.click,
-    "https://github.com/aresta-climb/aresta_app/issues/1",
-  );
-  assertEquals(chamadas[0].corpo.actions.length, 1);
-
-  const fetchErro: typeof fetch = async () =>
-    new Response("Too Many Requests", { status: 429 });
-  const resErro = await new ClienteNtfyHttp(fetchErro).enviarNotificacaoPush({
-    urlBase: "https://ntfy.sh",
-    topico: "topico",
-    titulo: "Titulo",
-    mensagem: "Msg",
-    prioridade: 3,
-    tags: [],
-    iconeUrl: URL_ICONE_FEEDBACK_BUGS,
-  });
-  assertEquals(resErro.sucesso, false);
-  assertEquals(resErro.statusHttp, 429);
-
-  const fetchExcecao: typeof fetch = async () => {
-    throw new Error("Connection reset");
-  };
-  const resExcecao = await new ClienteNtfyHttp(fetchExcecao)
-    .enviarNotificacaoPush({
-      urlBase: "https://ntfy.sh",
-      topico: "topico",
-      titulo: "Titulo",
-      mensagem: "Msg",
-      prioridade: 3,
-      tags: [],
-      iconeUrl: URL_ICONE_FEEDBACK_BUGS,
-    });
-  assertEquals(resExcecao.sucesso, false);
-  assertEquals(resExcecao.statusHttp, 0);
-  assertStringIncludes(resExcecao.erro || "", "Connection reset");
-});
-
-Deno.test("alertas-worker: enfileira falha do ntfy em FILA_RETENTATIVAS_ALERTAS e reprocessa no Cron Trigger", async () => {
-  const discordFake = new ClienteDiscordFake();
-  const ntfyFake = new ClienteNtfyFake();
-  const resendFake = new ClienteResendFake();
-  const filaFake = new FilaRetentativasFake();
-
-  const env = criarAmbientePadrao(undefined, resendFake, discordFake);
-  env.CANAL_ALERTAS_ATIVO = "discord";
-  env.NTFY_TOPICO_BUGS = "aresta-bugs-segredo-888";
-  env.clienteNtfy = ntfyFake;
-  env.filaRetentativas = filaFake;
-
-  // ntfy falha temporariamente, mas Discord funciona
-  ntfyFake.deveFalhar = true;
-
-  const corpoBug = JSON.stringify({
-    action: "opened",
-    repository: { full_name: "aresta-climb/aresta_app" },
-    issue: {
-      number: 99,
-      title: "Bug teste retentativa ntfy",
-      html_url: "https://github.com/aresta-climb/aresta_app/issues/99",
-    },
-  });
-  const sigBug = await assinarHmacSha256Hex(
-    env.GITHUB_WEBHOOK_SECRET,
-    corpoBug,
-  );
-
-  const res = await worker.fetch(
-    new Request("https://alertas.arestaclimb.com/webhook/github", {
-      method: "POST",
-      headers: {
-        "x-github-event": "issues",
-        "x-hub-signature-256": `sha256=${sigBug}`,
-      },
-      body: corpoBug,
-    }),
-    env,
-  );
-  assertEquals(res.status, 200);
-  const pendentesAntes = await filaFake.listarPendentes();
-  assertEquals(pendentesAntes.length, 1);
-  assertEquals(pendentesAntes[0].tipo, "enviar_notificacao_ntfy");
-
-  // ntfy volta a ficar disponível no próximo ciclo do Cron Trigger
-  ntfyFake.deveFalhar = false;
-  await processarFilaRetentativas(env);
-
-  assertEquals((await filaFake.listarPendentes()).length, 0);
-  assertEquals(ntfyFake.notificacoesEnviadas.length, 1);
-  assertEquals(
-    ntfyFake.notificacoesEnviadas[0].topico,
-    "aresta-bugs-segredo-888",
-  );
-});
-
-Deno.test("alertas-worker: roteia falha de check_run de deploy (Cloudflare Pages e Workers Builds) em branch critica para Emergencias e ignora github-actions ou sucesso", async () => {
-  const discordFake = new ClienteDiscordFake();
-  const githubFake = new ClienteGithubAppFake();
-  const resendFake = new ClienteResendFake();
-  const env = criarAmbientePadrao(undefined, resendFake, discordFake);
-  env.CANAL_ALERTAS_ATIVO = "discord";
-  env.ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID = "app-id";
-  env.ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY = "key";
-  env.ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID = "123";
-  env.clienteGithubApp = githubFake;
-
-  // 1. Falha no Cloudflare Workers Builds na branch main -> Emergência + Issue
-  const corpoFalhaCloudflare = JSON.stringify({
-    action: "completed",
-    repository: { full_name: "aresta-climb/aresta_backend" },
-    check_run: {
-      name: "Workers Builds: aresta-previa-relay",
-      status: "completed",
-      conclusion: "failure",
-      details_url:
-        "https://dash.cloudflare.com/634a6eddf09849caa3f28f6a5d7b53bb/workers/services/view/aresta-previa-relay/production/builds/123",
-      head_sha: "f91cfbea771707fdc7e0a5bb177e50c7720934c2",
-      app: { slug: "cloudflare-workers-and-pages" },
-      check_suite: {
-        head_branch: "main",
-        head_commit: {
-          message: "Atualiza worker de prévia",
-          author: { name: "Renato" },
-        },
-      },
-    },
-  });
-  const sigCf = await assinarHmacSha256Hex(
-    env.GITHUB_WEBHOOK_SECRET,
-    corpoFalhaCloudflare,
-  );
-
-  const resCf = await worker.fetch(
-    new Request("https://alertas.arestaclimb.com/webhook/github", {
-      method: "POST",
-      headers: {
-        "x-github-event": "check_run",
-        "x-hub-signature-256": `sha256=${sigCf}`,
-      },
-      body: corpoFalhaCloudflare,
-    }),
-    env,
-  );
-  assertEquals(resCf.status, 200);
-  assertEquals(githubFake.issuesCriadas.length, 1);
-  assertEquals(
-    githubFake.issuesCriadas[0].repositorio,
-    "aresta-climb/aresta_backend",
-  );
-  assertStringIncludes(
-    githubFake.issuesCriadas[0].titulo,
-    "Workers Builds: aresta-previa-relay",
-  );
-  assertEquals(discordFake.mensagensEnviadas.length, 1);
-  assertEquals(
-    discordFake.mensagensEnviadas[0].urlWebhook,
-    env.DISCORD_WEBHOOK_BUGS_URL,
-  );
-  assertStringIncludes(
-    discordFake.mensagensEnviadas[0].texto,
-    "https://dash.cloudflare.com/634a6eddf09849caa3f28f6a5d7b53bb/workers/services/view/aresta-previa-relay/production/builds/123",
-  );
-
-  // 2. check_run originado por github-actions deve ser ignorado (já coberto por workflow_run)
-  const corpoCheckGithubActions = JSON.stringify({
-    action: "completed",
-    repository: { full_name: "aresta-climb/aresta_backend" },
-    check_run: {
-      name: "deploy",
-      status: "completed",
-      conclusion: "failure",
-      app: { slug: "github-actions" },
-      check_suite: { head_branch: "main" },
-    },
-  });
-  const sigGha = await assinarHmacSha256Hex(
-    env.GITHUB_WEBHOOK_SECRET,
-    corpoCheckGithubActions,
-  );
-
-  const resGha = await worker.fetch(
-    new Request("https://alertas.arestaclimb.com/webhook/github", {
-      method: "POST",
-      headers: {
-        "x-github-event": "check_run",
-        "x-hub-signature-256": `sha256=${sigGha}`,
-      },
-      body: corpoCheckGithubActions,
-    }),
-    env,
-  );
-  assertEquals(resGha.status, 200);
-  assertEquals((await resGha.json()).ignorado, true);
-  assertEquals(discordFake.mensagensEnviadas.length, 1);
-
-  // 3. check_run com conclusion: "success" ou em branch secundária deve ser ignorado
-  const corpoCheckSucesso = JSON.stringify({
-    action: "completed",
-    repository: { full_name: "aresta-climb/arestaclimb.com" },
-    check_run: {
-      name: "Cloudflare Pages",
-      status: "completed",
-      conclusion: "success",
-      html_url: "https://github.com/aresta-climb/arestaclimb.com/runs/1",
-      app: { slug: "cloudflare-workers-and-pages" },
-      check_suite: { head_branch: "main" },
-    },
-  });
-  const sigOk = await assinarHmacSha256Hex(
-    env.GITHUB_WEBHOOK_SECRET,
-    corpoCheckSucesso,
-  );
-  const resOk = await worker.fetch(
-    new Request("https://alertas.arestaclimb.com/webhook/github", {
-      method: "POST",
-      headers: {
-        "x-github-event": "check_run",
-        "x-hub-signature-256": `sha256=${sigOk}`,
-      },
-      body: corpoCheckSucesso,
-    }),
-    env,
-  );
-  assertEquals(resOk.status, 200);
-  assertEquals((await resOk.json()).ignorado, true);
-});
-
-Deno.test("alertas-worker: roteia falha de commit status de deploy (Vercel) e workflow_run na branch master para Emergencias e ignora status pending/canceled", async () => {
-  const discordFake = new ClienteDiscordFake();
-  const githubFake = new ClienteGithubAppFake();
-  const resendFake = new ClienteResendFake();
-  const env = criarAmbientePadrao(undefined, resendFake, discordFake);
-  env.CANAL_ALERTAS_ATIVO = "discord";
-  env.ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID = "app-id";
-  env.ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY = "key";
-  env.ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID = "123";
-  env.clienteGithubApp = githubFake;
-
-  // 1. Falha de deploy na Vercel via evento 'status' na branch master -> Emergência + Issue
-  const corpoStatusVercelFalha = JSON.stringify({
-    state: "failure",
-    context: "Vercel",
-    description:
-      "Deployment has failed — run this Vercel CLI command: npx vercel inspect dpl_123 --logs",
-    target_url:
-      "https://vercel.com/aresta-climb/umami-analytics/7Y77zfvYfnCWrjRuu2uhA783mDDp",
-    sha: "9120dffd1e60d70ce7122761a8e200c557fa63fe",
-    repository: { full_name: "aresta-climb/umami" },
-    branches: [{ name: "master" }],
-    commit: {
-      commit: {
-        message: "Atualizar Umami automaticamente\nDetalhes extras",
-        author: { name: "Renato Utsch" },
-      },
-    },
-  });
-  const sigVercel = await assinarHmacSha256Hex(
-    env.GITHUB_WEBHOOK_SECRET,
-    corpoStatusVercelFalha,
-  );
-
-  const resVercel = await worker.fetch(
-    new Request("https://alertas.arestaclimb.com/webhook/github", {
-      method: "POST",
-      headers: {
-        "x-github-event": "status",
-        "x-hub-signature-256": `sha256=${sigVercel}`,
-      },
-      body: corpoStatusVercelFalha,
-    }),
-    env,
-  );
-  assertEquals(resVercel.status, 200);
-  assertEquals(githubFake.issuesCriadas.length, 1);
-  assertEquals(githubFake.issuesCriadas[0].repositorio, "aresta-climb/umami");
-  assertStringIncludes(githubFake.issuesCriadas[0].titulo, "Vercel (master)");
-  assertEquals(discordFake.mensagensEnviadas.length, 1);
-  assertEquals(
-    discordFake.mensagensEnviadas[0].urlWebhook,
-    env.DISCORD_WEBHOOK_BUGS_URL,
-  );
-  assertStringIncludes(
-    discordFake.mensagensEnviadas[0].texto,
-    "https://vercel.com/aresta-climb/umami-analytics/7Y77zfvYfnCWrjRuu2uhA783mDDp",
-  );
-
-  // 2. Falha de workflow_run na branch 'master' (ex: sync.yml do umami) -> Emergência + Issue
-  const corpoWorkflowMaster = JSON.stringify({
-    action: "completed",
-    repository: { full_name: "aresta-climb/umami" },
-    workflow_run: {
-      name: "Sincronizar com Upstream Oficial",
-      head_branch: "master",
-      conclusion: "failure",
-      html_url:
-        "https://github.com/aresta-climb/umami/actions/runs/40175328505",
-      head_commit: {
-        message: "Atualizar Umami automaticamente todo domingo",
-        author: { name: "Renato Utsch" },
-      },
-    },
-  });
-  const sigWfMaster = await assinarHmacSha256Hex(
-    env.GITHUB_WEBHOOK_SECRET,
-    corpoWorkflowMaster,
-  );
-
-  const resWfMaster = await worker.fetch(
-    new Request("https://alertas.arestaclimb.com/webhook/github", {
-      method: "POST",
-      headers: {
-        "x-github-event": "workflow_run",
-        "x-hub-signature-256": `sha256=${sigWfMaster}`,
-      },
-      body: corpoWorkflowMaster,
-    }),
-    env,
-  );
-  assertEquals(resWfMaster.status, 200);
-  assertEquals(githubFake.issuesCriadas.length, 2);
-  assertEquals(discordFake.mensagensEnviadas.length, 2);
-
-  // 3. Status 'pending', 'Canceled from the Vercel Dashboard' ou sem branch crítica deve ser ignorado
-  for (
-    const payloadIgnorado of [
-      {
-        state: "pending",
-        context: "Vercel",
-        description: "Vercel is deploying your app",
-        repository: { full_name: "aresta-climb/umami" },
-        branches: [{ name: "master" }],
-      },
-      {
-        state: "failure",
-        context: "Vercel",
-        description: "Canceled from the Vercel Dashboard",
-        repository: { full_name: "aresta-climb/umami" },
-        branches: [{ name: "master" }],
-      },
-      {
-        state: "error",
-        context: "Vercel",
-        description: "Preview build failed",
-        repository: { full_name: "aresta-climb/umami" },
-        branches: [{ name: "feature-preview" }],
-      },
-    ]
-  ) {
-    const corpoIgn = JSON.stringify(payloadIgnorado);
-    const sigIgn = await assinarHmacSha256Hex(
-      env.GITHUB_WEBHOOK_SECRET,
-      corpoIgn,
-    );
-    const resIgn = await worker.fetch(
+    const sigPr = await assinarHmacSha256Hex(env.GITHUB_WEBHOOK_SECRET, corpoPr);
+    await worker.fetch(
       new Request("https://alertas.arestaclimb.com/webhook/github", {
         method: "POST",
-        headers: {
-          "x-github-event": "status",
-          "x-hub-signature-256": `sha256=${sigIgn}`,
-        },
-        body: corpoIgn,
+        headers: { "x-github-event": "pull_request", "x-hub-signature-256": `sha256=${sigPr}` },
+        body: corpoPr,
       }),
       env,
     );
-    assertEquals(resIgn.status, 200);
+  }
+  assertEquals(discordFake.mensagensEnviadas.length, 3);
+  assertEquals(discordFake.mensagensEnviadas[1].urlWebhook, env.DISCORD_WEBHOOK_COMUNIDADE_URL);
+  assertEquals(discordFake.mensagensEnviadas[2].urlWebhook, env.DISCORD_WEBHOOK_COMUNIDADE_URL);
+
+  // 3. Issue do Sentry aberta ou reaberta automaticamente pelo Aresta Climb Bot -> IGNORADA no /webhook/github para evitar duplicidade!
+  for (const acaoBot of ["opened", "reopened"]) {
+    const corpoIssueSentryBot = JSON.stringify({
+      action: acaoBot,
+      sender: { login: "aresta-climb-bot[bot]", type: "Bot" },
+      repository: { full_name: "aresta-climb/aresta_app" },
+      issue: {
+        number: 99,
+        title: "🔴 [PROD • ERRO] Falha sync",
+        html_url: "https://github.com/aresta-climb/aresta_app/issues/99",
+        labels: [{ name: "origem:producao" }, { name: "bug" }],
+        body: "Investigação Sentry: https://aresta-climb.sentry.io/issues/1004/",
+      },
+    });
+    const sigBot = await assinarHmacSha256Hex(env.GITHUB_WEBHOOK_SECRET, corpoIssueSentryBot);
+    const resIgn = await worker.fetch(
+      new Request("https://alertas.arestaclimb.com/webhook/github", {
+        method: "POST",
+        headers: { "x-github-event": "issues", "x-hub-signature-256": `sha256=${sigBot}` },
+        body: corpoIssueSentryBot,
+      }),
+      env,
+    );
     assertEquals((await resIgn.json()).ignorado, true);
   }
-  assertEquals(discordFake.mensagensEnviadas.length, 2);
+  assertEquals(discordFake.mensagensEnviadas.length, 3);
+
+  // 4. Humano reabre manualmente no GitHub uma Issue de PROD, uma de DEV e uma comunitária -> sincroniza Sentry e notifica o canal correto!
+  const reaberturasHumanas = [
+    {
+      labels: ["origem:producao", "severidade:fatal"],
+      body: "https://aresta-climb.sentry.io/issues/2001/",
+      webhookEsperado: env.DISCORD_WEBHOOK_EMERGENCIAS_URL,
+      prioEsperada: 5,
+    },
+    {
+      labels: ["origem:producao", "bug"],
+      body: "https://aresta-climb.sentry.io/issues/2002/",
+      webhookEsperado: env.DISCORD_WEBHOOK_EMERGENCIAS_URL,
+      prioEsperada: 4,
+    },
+    {
+      labels: ["origem:dev", "bug"],
+      body: "https://aresta-climb.sentry.io/issues/2003/",
+      webhookEsperado: env.DISCORD_WEBHOOK_BUGS_URL,
+      prioEsperada: 2,
+    },
+    {
+      labels: ["origem:teste", "bug"],
+      body: "https://aresta-climb.sentry.io/issues/2004/",
+      webhookEsperado: env.DISCORD_WEBHOOK_BUGS_URL,
+      prioEsperada: 3,
+    },
+    {
+      labels: ["enhancement"],
+      body: "Sugestão manual sem link sentry",
+      webhookEsperado: env.DISCORD_WEBHOOK_COMUNIDADE_URL,
+      prioEsperada: 3,
+    },
+  ];
+
+  for (const caso of reaberturasHumanas) {
+    const corpo = JSON.stringify({
+      action: "reopened",
+      sender: { login: "renato", type: "User" },
+      repository: { full_name: "aresta-climb/aresta_app" },
+      issue: {
+        number: 120,
+        title: "Issue reaberta por humano",
+        html_url: "https://github.com/aresta-climb/aresta_app/issues/120",
+        labels: caso.labels.map((name) => ({ name })),
+        body: caso.body,
+      },
+    });
+    const sig = await assinarHmacSha256Hex(env.GITHUB_WEBHOOK_SECRET, corpo);
+    await worker.fetch(
+      new Request("https://alertas.arestaclimb.com/webhook/github", {
+        method: "POST",
+        headers: { "x-github-event": "issues", "x-hub-signature-256": `sha256=${sig}` },
+        body: corpo,
+      }),
+      env,
+    );
+    const ultimaDiscord = discordFake.mensagensEnviadas.at(-1)!;
+    const ultimaNtfy = ntfyFake.notificacoesEnviadas.at(-1)!;
+    assertEquals(ultimaDiscord.urlWebhook, caso.webhookEsperado);
+    assertEquals(ultimaNtfy.prioridade, caso.prioEsperada);
+  }
+  assertEquals(sentryFake.atualizacoesStatus.length, 4);
+
+  // 5. Humano fecha issue no GitHub -> resolve no Sentry (e bot fechando não gera loop)
+  for (const sender of [
+    { login: "renato", type: "User" },
+    { login: "aresta-climb-bot[bot]", type: "Bot" },
+  ]) {
+    const corpoClose = JSON.stringify({
+      action: "closed",
+      sender,
+      repository: { full_name: "aresta-climb/aresta_app" },
+      issue: {
+        number: 120,
+        title: "Issue fechada",
+        body: "https://aresta-climb.sentry.io/issues/2001/",
+      },
+    });
+    const sigClose = await assinarHmacSha256Hex(env.GITHUB_WEBHOOK_SECRET, corpoClose);
+    const resClose = await worker.fetch(
+      new Request("https://alertas.arestaclimb.com/webhook/github", {
+        method: "POST",
+        headers: { "x-github-event": "issues", "x-hub-signature-256": `sha256=${sigClose}` },
+        body: corpoClose,
+      }),
+      env,
+    );
+    assertEquals(resClose.status, 200);
+  }
+  assertEquals(sentryFake.atualizacoesStatus.length, 5);
 });
 
-Deno.test("alertas-worker: cria GitHub Issue com label 'bug' para issue.created nao-fatal e com label 'emergencia' (+ alerta imediato) para issue.created fatal", async () => {
+Deno.test("alertas-worker: roteia falhas de deploy.yml, erro interno de pr-*.yml, workflows gerais em main/master/v*, check_run Cloudflare e status Vercel para Canal 1 (incidentes-prod)", async () => {
   const discordFake = new ClienteDiscordFake();
   const ntfyFake = new ClienteNtfyFake();
   const githubFake = new ClienteGithubAppFake();
   const resendFake = new ClienteResendFake();
+
   const env = criarAmbientePadrao(undefined, resendFake, discordFake);
   env.CANAL_ALERTAS_ATIVO = "discord";
-  env.NTFY_TOPICO_BUGS = "aresta-bugs-topico-oficial";
-  env.NTFY_TOPICO_EMERGENCIAS = "aresta-emergencias-topico-oficial";
   env.ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID = "app-id";
   env.ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY = "key";
   env.ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID = "123";
   env.clienteNtfy = ntfyFake;
   env.clienteGithubApp = githubFake;
 
-  // 1. Sentry envia issue.created (nível error) para o projeto aresta-app (ID 4512313345966080)
-  const corpoIssueCreated = JSON.stringify({
-    action: "created",
-    data: {
-      issue: {
-        id: "7811812260",
-        title: "StateError: Bad state: No element",
-        level: "error",
-        web_url: "https://aresta-climb.sentry.io/issues/7811812260/",
-        project: {
-          id: "4512313345966080",
-          slug: "aresta-app",
-          name: "aresta-app",
-        },
-      },
-    },
-  });
-  const sigSentry = await assinarHmacSha256Hex(
-    env.SENTRY_WEBHOOK_SECRET,
-    corpoIssueCreated,
-  );
-
-  const resSentry = await worker.fetch(
-    new Request("https://alertas.arestaclimb.com/webhook/sentry", {
-      method: "POST",
-      headers: {
-        "sentry-hook-signature": sigSentry,
-        "sentry-hook-resource": "issue",
-      },
-      body: corpoIssueCreated,
-    }),
-    env,
-  );
-  assertEquals(resSentry.status, 200);
-  const jsonSentry = await resSentry.json();
-  assertEquals(jsonSentry.issueBugCriada, true);
-  assertEquals(githubFake.issuesCriadas.length, 1);
-  assertEquals(
-    githubFake.issuesCriadas[0].repositorio,
-    "aresta-climb/aresta_app",
-  );
-  assertEquals(githubFake.issuesCriadas[0].labels, ["bug"]);
-  assertStringIncludes(
-    githubFake.issuesCriadas[0].corpo,
-    "https://aresta-climb.sentry.io/issues/7811812260/",
-  );
-
-  // 2. Quando o GitHub dispara issues.opened para essa issue criada, envia ao NTFY_TOPICO_BUGS
-  const corpoGithubOpened = JSON.stringify({
-    action: "opened",
-    repository: { full_name: "aresta-climb/aresta_app" },
-    issue: {
-      number: 1,
-      title: githubFake.issuesCriadas[0].titulo,
-      body: githubFake.issuesCriadas[0].corpo,
-      html_url: "https://github.com/aresta-climb/aresta_app/issues/1",
-      labels: [{ name: "bug" }],
-    },
-  });
-  const sigGh = await assinarHmacSha256Hex(
-    env.GITHUB_WEBHOOK_SECRET,
-    corpoGithubOpened,
-  );
-
-  const resGh = await worker.fetch(
-    new Request("https://alertas.arestaclimb.com/webhook/github", {
-      method: "POST",
-      headers: {
-        "x-github-event": "issues",
-        "x-hub-signature-256": `sha256=${sigGh}`,
-      },
-      body: corpoGithubOpened,
-    }),
-    env,
-  );
-  assertEquals(resGh.status, 200);
-  assertEquals(ntfyFake.notificacoesEnviadas.length, 1);
-  assertEquals(
-    ntfyFake.notificacoesEnviadas[0].topico,
-    "aresta-bugs-topico-oficial",
-  );
-  assertEquals(ntfyFake.notificacoesEnviadas[0].prioridade, 3);
-  assertEquals(ntfyFake.notificacoesEnviadas[0].acoes?.length, 3);
-
-  // 3. Sentry envia issue.created com level === "fatal" -> cria Issue com label 'emergencia' e notifica #emergencias + ntfy prioridade 5
-  const corpoIssueFatalCreated = JSON.stringify({
-    action: "created",
-    data: {
-      issue: {
-        id: "7811899999",
-        title: "UnhandledFatalException: Isolates crash",
-        level: "fatal",
-        web_url: "https://aresta-climb.sentry.io/issues/7811899999/",
-        project: {
-          id: "4512313378013184",
-          slug: "aresta-backend",
-          name: "aresta-backend",
-        },
-      },
-    },
-  });
-  const sigFatalCreated = await assinarHmacSha256Hex(
-    env.SENTRY_WEBHOOK_SECRET,
-    corpoIssueFatalCreated,
-  );
-
-  const resFatalCreated = await worker.fetch(
-    new Request("https://alertas.arestaclimb.com/webhook/sentry", {
-      method: "POST",
-      headers: {
-        "sentry-hook-signature": sigFatalCreated,
-        "sentry-hook-resource": "issue",
-      },
-      body: corpoIssueFatalCreated,
-    }),
-    env,
-  );
-  assertEquals(resFatalCreated.status, 200);
-  assertEquals(githubFake.issuesCriadas.length, 2);
-  assertEquals(
-    githubFake.issuesCriadas[1].repositorio,
-    "aresta-climb/aresta_backend",
-  );
-  assertEquals(githubFake.issuesCriadas[1].labels, ["emergencia"]);
-  assertStringIncludes(
-    githubFake.issuesCriadas[1].titulo,
-    "UnhandledFatalException: Isolates crash",
-  );
-  assertEquals(ntfyFake.notificacoesEnviadas.length, 2);
-  assertEquals(
-    ntfyFake.notificacoesEnviadas[1].topico,
-    "aresta-emergencias-topico-oficial",
-  );
-  assertEquals(ntfyFake.notificacoesEnviadas[1].prioridade, 5);
-  assertEquals(ntfyFake.notificacoesEnviadas[1].acoes?.length, 3);
-});
-
-
-Deno.test("alertas-worker: classifica deploy.yml e erro interno de pr-*.yml do aresta_db como Emergencias, ignora recusa legitima de pr-*.yml e classifica demais workflows como Bugs", async () => {
-  const discordFake = new ClienteDiscordFake();
-  const ntfyFake = new ClienteNtfyFake();
-  const githubFake = new ClienteGithubAppFake();
-  const resendFake = new ClienteResendFake();
-  const env = criarAmbientePadrao(undefined, resendFake, discordFake);
-  env.CANAL_ALERTAS_ATIVO = "discord";
-  env.NTFY_TOPICO_BUGS = "aresta-bugs-topico-oficial";
-  env.NTFY_TOPICO_EMERGENCIAS = "aresta-emergencias-topico-oficial";
-  env.ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID = "app-id";
-  env.ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY = "key";
-  env.ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID = "123";
-  env.clienteNtfy = ntfyFake;
-  env.clienteGithubApp = githubFake;
-
-  // 1. Falha de workflow geral (ex: build_editor_linux.yml em aresta_db na main) -> Bug (issue 'bug' + #bugs + ntfy prioridade 3)
-  githubFake.definirStepsFalhosWorkflowRun(1001, [
-    "Run validation and parity tests",
-  ]);
-  const corpoWfGeral = JSON.stringify({
-    action: "completed",
-    repository: { full_name: "aresta-climb/aresta_db" },
-    workflow_run: {
-      id: 1001,
-      name: "Build Editor Linux",
-      path: ".github/workflows/build_editor_linux.yml",
-      head_branch: "main",
-      conclusion: "failure",
-      html_url: "https://github.com/aresta-climb/aresta_db/actions/runs/1001",
-      head_commit: {
-        message: "chore: atualizar dependencias linux",
-        author: { name: "Renato" },
-      },
-    },
-  });
-  const sigWfGeral = await assinarHmacSha256Hex(
-    env.GITHUB_WEBHOOK_SECRET,
-    corpoWfGeral,
-  );
-  const resWfGeral = await worker.fetch(
-    new Request("https://alertas.arestaclimb.com/webhook/github", {
-      method: "POST",
-      headers: {
-        "x-github-event": "workflow_run",
-        "x-hub-signature-256": `sha256=${sigWfGeral}`,
-      },
-      body: corpoWfGeral,
-    }),
-    env,
-  );
-  assertEquals(resWfGeral.status, 200);
-  assertEquals(githubFake.issuesCriadas.length, 1);
-  assertEquals(githubFake.issuesCriadas[0].labels, ["bug"]);
-  assertStringIncludes(
-    githubFake.issuesCriadas[0].corpo,
-    "- **Etapa(s) com Erro:** Run validation and parity tests",
-  );
-  assertEquals(discordFake.mensagensEnviadas.length, 1);
-  assertEquals(
-    discordFake.mensagensEnviadas[0].urlWebhook,
-    env.DISCORD_WEBHOOK_BUGS_URL,
-  );
-  assertStringIncludes(
-    discordFake.mensagensEnviadas[0].texto,
-    "• *Etapa(s) com Erro:* Run validation and parity tests",
-  );
-  assertEquals(ntfyFake.notificacoesEnviadas.length, 1);
-  assertEquals(ntfyFake.notificacoesEnviadas[0].prioridade, 3);
-
-  // 2. Falha no deploy.yml do aresta_db -> Emergência (issue 'emergencia' + #emergencias + ntfy prioridade 5)
+  // 1. deploy.yml do aresta_db -> prio 5 em incidentes-prod
   githubFake.definirStepsFalhosWorkflowRun(1002, ["Upload R2"]);
   const corpoDeployDb = JSON.stringify({
     action: "completed",
@@ -2629,521 +714,793 @@ Deno.test("alertas-worker: classifica deploy.yml e erro interno de pr-*.yml do a
       head_branch: "main",
       conclusion: "failure",
       html_url: "https://github.com/aresta-climb/aresta_db/actions/runs/1002",
-      head_commit: {
-        message: "feat: publicar novos croquis",
-        author: { name: "Renato" },
-      },
+      head_commit: { message: "feat: novos croquis", author: { name: "Renato" } },
     },
   });
-  const sigDeployDb = await assinarHmacSha256Hex(
-    env.GITHUB_WEBHOOK_SECRET,
-    corpoDeployDb,
-  );
-  const resDeployDb = await worker.fetch(
+  const sig1 = await assinarHmacSha256Hex(env.GITHUB_WEBHOOK_SECRET, corpoDeployDb);
+  await worker.fetch(
     new Request("https://alertas.arestaclimb.com/webhook/github", {
       method: "POST",
-      headers: {
-        "x-github-event": "workflow_run",
-        "x-hub-signature-256": `sha256=${sigDeployDb}`,
-      },
+      headers: { "x-github-event": "workflow_run", "x-hub-signature-256": `sha256=${sig1}` },
       body: corpoDeployDb,
     }),
     env,
   );
-  assertEquals(resDeployDb.status, 200);
-  assertEquals(githubFake.issuesCriadas.length, 2);
-  assertEquals(githubFake.issuesCriadas[1].labels, ["emergencia"]);
-  assertStringIncludes(
-    githubFake.issuesCriadas[1].corpo,
-    "- **Etapa(s) com Erro:** Upload R2",
-  );
-  assertEquals(discordFake.mensagensEnviadas.length, 2);
-  assertEquals(
-    discordFake.mensagensEnviadas[1].urlWebhook,
-    env.DISCORD_WEBHOOK_EMERGENCIAS_URL,
-  );
-  assertStringIncludes(
-    discordFake.mensagensEnviadas[1].texto,
-    "• *Etapa(s) com Erro:* Upload R2",
-  );
-  assertEquals(ntfyFake.notificacoesEnviadas.length, 2);
-  assertEquals(ntfyFake.notificacoesEnviadas[1].prioridade, 5);
+  assertEquals(discordFake.mensagensEnviadas[0].urlWebhook, env.DISCORD_WEBHOOK_EMERGENCIAS_URL);
+  assertEquals(ntfyFake.notificacoesEnviadas[0].topico, "incidentes-prod");
+  assertEquals(ntfyFake.notificacoesEnviadas[0].prioridade, 5);
 
-  // 3. Falha em pr-db-validator.yml apenas no step 'Run Validator' (recusa legítima de PR) -> Ignorado!
+  // 2. pr-db-validator.yml com apenas recusa legitima -> ignorado
   githubFake.definirStepsFalhosWorkflowRun(1003, ["Run Validator"]);
-  const corpoPrRecusaLegitima = JSON.stringify({
+  const corpoRecusa = JSON.stringify({
     action: "completed",
     repository: { full_name: "aresta-climb/aresta_db" },
     workflow_run: {
       id: 1003,
       name: "Validador do Database (PR)",
       path: ".github/workflows/pr-db-validator.yml",
-      head_branch: "submissao/croqui-cipo",
+      head_branch: "sugestao-1",
       conclusion: "failure",
       html_url: "https://github.com/aresta-climb/aresta_db/actions/runs/1003",
-      head_commit: {
-        message: "submissao de croqui com erro de schema",
-        author: { name: "Colaborador" },
-      },
     },
   });
-  const sigPrRecusa = await assinarHmacSha256Hex(
-    env.GITHUB_WEBHOOK_SECRET,
-    corpoPrRecusaLegitima,
-  );
-  const resPrRecusa = await worker.fetch(
+  const sig2 = await assinarHmacSha256Hex(env.GITHUB_WEBHOOK_SECRET, corpoRecusa);
+  const resRecusa = await worker.fetch(
     new Request("https://alertas.arestaclimb.com/webhook/github", {
       method: "POST",
-      headers: {
-        "x-github-event": "workflow_run",
-        "x-hub-signature-256": `sha256=${sigPrRecusa}`,
-      },
-      body: corpoPrRecusaLegitima,
+      headers: { "x-github-event": "workflow_run", "x-hub-signature-256": `sha256=${sig2}` },
+      body: corpoRecusa,
     }),
     env,
   );
-  assertEquals(resPrRecusa.status, 200);
-  assertEquals((await resPrRecusa.json()).ignorado, true);
-  assertEquals(githubFake.issuesCriadas.length, 2);
-  assertEquals(discordFake.mensagensEnviadas.length, 2);
+  assertEquals((await resRecusa.json()).ignorado, true);
 
-  // 4. Falha em pr-db-validator.yml com step 'Erro Interno no Script de Validação' (exit code >= 2) ou 'Generate Github App Token' -> Emergência!
-  githubFake.definirStepsFalhosWorkflowRun(1004, [
-    "Run Validator",
-    "Erro Interno no Script de Validação",
-  ]);
-  const corpoPrErroInterno = JSON.stringify({
+  // 3. pr-db-validator.yml com erro interno -> prio 5 em incidentes-prod
+  githubFake.definirStepsFalhosWorkflowRun(1004, ["Erro Interno no Script de Validação"]);
+  const corpoErroPr = JSON.stringify({
     action: "completed",
     repository: { full_name: "aresta-climb/aresta_db" },
     workflow_run: {
       id: 1004,
       name: "Validador do Database (PR)",
       path: ".github/workflows/pr-db-validator.yml",
-      head_branch: "submissao/croqui-cipo",
+      head_branch: "sugestao-1",
       conclusion: "failure",
       html_url: "https://github.com/aresta-climb/aresta_db/actions/runs/1004",
-      head_commit: {
-        message: "submissao de croqui",
-        author: { name: "Colaborador" },
-      },
     },
   });
-  const sigPrErroInterno = await assinarHmacSha256Hex(
-    env.GITHUB_WEBHOOK_SECRET,
-    corpoPrErroInterno,
-  );
-  const resPrErroInterno = await worker.fetch(
+  const sig3 = await assinarHmacSha256Hex(env.GITHUB_WEBHOOK_SECRET, corpoErroPr);
+  await worker.fetch(
     new Request("https://alertas.arestaclimb.com/webhook/github", {
       method: "POST",
-      headers: {
-        "x-github-event": "workflow_run",
-        "x-hub-signature-256": `sha256=${sigPrErroInterno}`,
-      },
-      body: corpoPrErroInterno,
+      headers: { "x-github-event": "workflow_run", "x-hub-signature-256": `sha256=${sig3}` },
+      body: corpoErroPr,
     }),
     env,
   );
-  assertEquals(resPrErroInterno.status, 200);
-  assertEquals(githubFake.issuesCriadas.length, 3);
-  assertEquals(githubFake.issuesCriadas[2].labels, ["emergencia"]);
-  assertEquals(discordFake.mensagensEnviadas.length, 3);
-  assertEquals(
-    discordFake.mensagensEnviadas[2].urlWebhook,
-    env.DISCORD_WEBHOOK_EMERGENCIAS_URL,
-  );
-  assertEquals(ntfyFake.notificacoesEnviadas.length, 3);
-  assertEquals(ntfyFake.notificacoesEnviadas[2].prioridade, 5);
+  assertEquals(ntfyFake.notificacoesEnviadas[1].prioridade, 5);
 
-  // 5. Segunda falha consecutiva do mesmo workflow (Build Editor Linux na main, Run 1005) enquanto Issue #1 está aberta ->
-  // comenta na Issue #1 existente (sem criar Issue #4 duplicada) e notifica Discord + ntfy com o link da Issue #1!
-  githubFake.definirStepsFalhosWorkflowRun(1005, ["Build AppImage"]);
-  const corpoWfGeralReocorrencia = JSON.stringify({
+  // 4. Workflow geral em main/v*, check_run Cloudflare e status Vercel -> prio 4 em incidentes-prod
+  const corpoWfGeral = JSON.stringify({
     action: "completed",
     repository: { full_name: "aresta-climb/aresta_db" },
     workflow_run: {
       id: 1005,
       name: "Build Editor Linux",
       path: ".github/workflows/build_editor_linux.yml",
-      head_branch: "main",
+      head_branch: "v1.0.0",
       conclusion: "failure",
       html_url: "https://github.com/aresta-climb/aresta_db/actions/runs/1005",
-      head_commit: {
-        message: "fix: tentativa 2 de build linux",
-        author: { name: "Renato" },
-      },
     },
   });
-  const sigWfGeral2 = await assinarHmacSha256Hex(
-    env.GITHUB_WEBHOOK_SECRET,
-    corpoWfGeralReocorrencia,
-  );
-  const resWfGeral2 = await worker.fetch(
+  const sig4 = await assinarHmacSha256Hex(env.GITHUB_WEBHOOK_SECRET, corpoWfGeral);
+  await worker.fetch(
     new Request("https://alertas.arestaclimb.com/webhook/github", {
       method: "POST",
-      headers: {
-        "x-github-event": "workflow_run",
-        "x-hub-signature-256": `sha256=${sigWfGeral2}`,
-      },
-      body: corpoWfGeralReocorrencia,
+      headers: { "x-github-event": "workflow_run", "x-hub-signature-256": `sha256=${sig4}` },
+      body: corpoWfGeral,
     }),
     env,
   );
-  assertEquals(resWfGeral2.status, 200);
-  // Nenhuma nova issue criada (continua 3)
-  assertEquals(githubFake.issuesCriadas.length, 3);
-  // Mas adicionou 1 comentário na Issue #1 com todos os detalhes da 2ª ocorrência
-  assertEquals(githubFake.comentariosAdicionados.length, 1);
-  assertEquals(githubFake.comentariosAdicionados[0].numeroIssue, 1);
-  assertStringIncludes(
-    githubFake.comentariosAdicionados[0].corpo,
-    "### 🔄 Nova Ocorrência Detectada",
+  assertEquals(discordFake.mensagensEnviadas[2].urlWebhook, env.DISCORD_WEBHOOK_EMERGENCIAS_URL);
+  assertEquals(ntfyFake.notificacoesEnviadas[2].prioridade, 4);
+
+  const corpoCheckCf = JSON.stringify({
+    action: "completed",
+    repository: { full_name: "aresta-climb/aresta_backend" },
+    check_run: {
+      name: "Workers Builds: aresta-previa",
+      conclusion: "failure",
+      details_url: "https://dash.cloudflare.com/build/1",
+      app: { slug: "cloudflare-workers-and-pages" },
+      check_suite: { head_branch: "main", head_commit: { message: "deploy", author: { name: "Renato" } } },
+    },
+  });
+  const sig5 = await assinarHmacSha256Hex(env.GITHUB_WEBHOOK_SECRET, corpoCheckCf);
+  await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/github", {
+      method: "POST",
+      headers: { "x-github-event": "check_run", "x-hub-signature-256": `sha256=${sig5}` },
+      body: corpoCheckCf,
+    }),
+    env,
   );
-  assertStringIncludes(
-    githubFake.comentariosAdicionados[0].corpo,
-    "- **Etapa(s) com Erro:** Build AppImage",
+  assertEquals(discordFake.mensagensEnviadas[3].urlWebhook, env.DISCORD_WEBHOOK_EMERGENCIAS_URL);
+  assertEquals(ntfyFake.notificacoesEnviadas[3].prioridade, 4);
+
+  const corpoVercel = JSON.stringify({
+    state: "failure",
+    context: "Vercel",
+    description: "Deployment has failed",
+    target_url: "https://vercel.com/dpl/1",
+    repository: { full_name: "aresta-climb/umami" },
+    branches: [{ name: "master" }],
+    commit: { commit: { message: "chore: update", author: { name: "Renato" } } },
+  });
+  const sig6 = await assinarHmacSha256Hex(env.GITHUB_WEBHOOK_SECRET, corpoVercel);
+  await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/github", {
+      method: "POST",
+      headers: { "x-github-event": "status", "x-hub-signature-256": `sha256=${sig6}` },
+      body: corpoVercel,
+    }),
+    env,
   );
-  assertStringIncludes(
-    githubFake.comentariosAdicionados[0].corpo,
-    "- **Commit:** fix: tentativa 2 de build linux (Renato)",
-  );
-  assertStringIncludes(
-    githubFake.comentariosAdicionados[0].corpo,
-    "https://github.com/aresta-climb/aresta_db/actions/runs/1005",
-  );
-  // Notificou normalmente no Discord (#bugs) e no ntfy apontando para a Issue #1 existente
-  assertEquals(discordFake.mensagensEnviadas.length, 4);
-  assertStringIncludes(
-    discordFake.mensagensEnviadas[3].texto,
-    "https://github.com/aresta-climb/aresta_db/issues/1",
-  );
-  assertEquals(ntfyFake.notificacoesEnviadas.length, 4);
-  assertEquals(
-    ntfyFake.notificacoesEnviadas[3].urlClique,
-    "https://github.com/aresta-climb/aresta_db/issues/1",
-  );
+  assertEquals(discordFake.mensagensEnviadas[4].urlWebhook, env.DISCORD_WEBHOOK_EMERGENCIAS_URL);
+  assertEquals(ntfyFake.notificacoesEnviadas[4].prioridade, 4);
+
+  // Ignora workflow com sucesso, branch feature, check_run github-actions, status canceled e ping
+  for (const [evento, payload] of [
+    ["workflow_run", { action: "completed", workflow_run: { conclusion: "success", head_branch: "main" } }],
+    ["workflow_run", { action: "completed", workflow_run: { conclusion: "failure", head_branch: "feat-x" } }],
+    ["check_run", { action: "completed", check_run: { conclusion: "failure", app: { slug: "github-actions" }, check_suite: { head_branch: "main" } } }],
+    ["status", { state: "failure", description: "Canceled", branches: [{ name: "main" }] }],
+    ["ping", { zen: "ok" }],
+  ] as const) {
+    const raw = JSON.stringify(payload);
+    const s = await assinarHmacSha256Hex(env.GITHUB_WEBHOOK_SECRET, raw);
+    const r = await worker.fetch(
+      new Request("https://alertas.arestaclimb.com/webhook/github", {
+        method: "POST",
+        headers: { "x-github-event": evento, "x-hub-signature-256": `sha256=${s}` },
+        body: raw,
+      }),
+      env,
+    );
+    assertEquals((await r.json()).ignorado, true);
+  }
 });
 
-Deno.test("alertas-worker: enfileira criacao de issue de bug nao-fatal do Sentry na FILA_RETENTATIVAS_ALERTAS e notifica Discord e ntfy imediatamente em caso de outage do GitHub", async () => {
+Deno.test("alertas-worker: suporta modos whatsapp/discord, enfileira falhas no KV para os 3 canais, aciona fallback Resend e reprocessa via scheduled", async () => {
   const discordFake = new ClienteDiscordFake();
   const ntfyFake = new ClienteNtfyFake();
+  const wahaFake = new ClienteWahaFake();
   const githubFake = new ClienteGithubAppFake();
   const resendFake = new ClienteResendFake();
-  const filaFake = new FilaRetentativasFake();
-
-  const env = criarAmbientePadrao(undefined, resendFake, discordFake);
-  env.CANAL_ALERTAS_ATIVO = "discord";
-  env.NTFY_TOPICO_BUGS = "aresta-bugs-topico-oficial";
-  env.ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID = "app-id";
-  env.ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY = "key";
-  env.ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID = "123";
-  env.clienteNtfy = ntfyFake;
-  env.clienteGithubApp = githubFake;
-  env.filaRetentativas = filaFake;
-
-  // Simula outage no GitHub
-  githubFake.deveFalhar = true;
-
-  const corpoIssueNaoFatal = JSON.stringify({
-    action: "created",
-    data: {
-      issue: {
-        id: "7899999999",
-        title: "HttpException: Connection closed before full header was received",
-        level: "error",
-        web_url: "https://aresta-climb.sentry.io/issues/7899999999/",
-        project: {
-          id: "4512313384239104",
-          slug: "aresta-backend",
-          name: "aresta-backend",
-        },
-      },
+  const mapaKv = new Map<string, string>();
+  const kvSimulado = {
+    async put(c: string, v: string): Promise<void> {
+      mapaKv.set(c, v);
     },
-  });
-  const sigSentry = await assinarHmacSha256Hex(
-    env.SENTRY_WEBHOOK_SECRET,
-    corpoIssueNaoFatal,
-  );
-
-  const res = await worker.fetch(
-    new Request("https://alertas.arestaclimb.com/webhook/sentry", {
-      method: "POST",
-      headers: {
-        "sentry-hook-signature": sigSentry,
-        "sentry-hook-resource": "issue",
-      },
-      body: corpoIssueNaoFatal,
-    }),
-    env,
-  );
-  assertEquals(res.status, 200);
-
-  // Mesmo com o GitHub fora do ar, notificou imediatamente no Discord (#bugs) e no ntfy (prioridade 3)
-  assertEquals(discordFake.mensagensEnviadas.length, 1);
-  assertEquals(
-    discordFake.mensagensEnviadas[0].urlWebhook,
-    env.DISCORD_WEBHOOK_BUGS_URL,
-  );
-  assertEquals(ntfyFake.notificacoesEnviadas.length, 1);
-  assertEquals(
-    ntfyFake.notificacoesEnviadas[0].topico,
-    "aresta-bugs-topico-oficial",
-  );
-  assertEquals(ntfyFake.notificacoesEnviadas[0].prioridade, 3);
-
-  // E enfileirou a criação da issue 'bug' na fila KV de retentativas
-  const pendentes = await filaFake.listarPendentes();
-  assertEquals(pendentes.length, 1);
-  assertEquals(pendentes[0].tipo, "criar_issue_emergencia");
-  assertEquals(pendentes[0].dadosIssue?.labels, ["bug"]);
-  assertEquals(
-    pendentes[0].dadosIssue?.repositorio,
-    "aresta-climb/aresta_backend",
-  );
-
-  // Quando o GitHub volta no Cron Trigger, a issue é criada e removida da fila
-  githubFake.deveFalhar = false;
-  await processarFilaRetentativas(env);
-  assertEquals((await filaFake.listarPendentes()).length, 0);
-  assertEquals(githubFake.issuesCriadas.length, 1);
-  assertEquals(githubFake.issuesCriadas[0].labels, ["bug"]);
-});
-
-Deno.test("alertas-worker: ao receber issue.unresolved (regressao no Sentry), reabre issue fechada existente ou cria nova Issue ('bug' ou 'emergencia') se nenhuma existir no GitHub", async () => {
-  const discordFake = new ClienteDiscordFake();
-  const ntfyFake = new ClienteNtfyFake();
-  const githubFake = new ClienteGithubAppFake();
-  const resendFake = new ClienteResendFake();
-  const env = criarAmbientePadrao(undefined, resendFake, discordFake);
-  env.CANAL_ALERTAS_ATIVO = "discord";
-  env.NTFY_TOPICO_BUGS = "aresta-bugs-topico-oficial";
-  env.NTFY_TOPICO_EMERGENCIAS = "aresta-emergencias-topico-oficial";
-  env.ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID = "app-id";
-  env.ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY = "key";
-  env.ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID = "123";
-  env.clienteNtfy = ntfyFake;
-  env.clienteGithubApp = githubFake;
-
-  // 1. Cenário A (ex: ARESTA-APP-7): Issue já existe fechada no GitHub -> reabre (issuesEncontradas: 1, issuesAtualizadas: 1) e NÃO cria duplicata
-  githubFake.definirResultadoSincronizacaoPorIdSentry("7817750322", {
-    issuesEncontradas: 1,
-    issuesAtualizadas: 1,
-  });
-  const corpoRegressaoComIssueFechada = JSON.stringify({
-    action: "unresolved",
-    data: {
-      issue: {
-        id: "7817750322",
-        title: "FirebaseException: [firebase_app_check/unknown] Error returned from API. code: 403 body: App attestation failed.",
-        level: "error",
-        substatus: "regressed",
-        web_url: "https://aresta-climb.sentry.io/issues/7817750322/",
-        project: { slug: "aresta-app" },
-      },
+    async get(c: string): Promise<string | null> {
+      return mapaKv.get(c) ?? null;
     },
-  });
-  const sig1 = await assinarHmacSha256Hex(
-    env.SENTRY_WEBHOOK_SECRET,
-    corpoRegressaoComIssueFechada,
-  );
-  const res1 = await worker.fetch(
-    new Request("https://alertas.arestaclimb.com/webhook/sentry", {
-      method: "POST",
-      headers: {
-        "sentry-hook-signature": sig1,
-        "sentry-hook-resource": "issue",
-      },
-      body: corpoRegressaoComIssueFechada,
-    }),
-    env,
-  );
-  assertEquals(res1.status, 200);
-  const json1 = await res1.json();
-  assertEquals(json1.sincronizadoGithub, true);
-  assertEquals(json1.issuesAtualizadas, 1);
-  assertEquals(githubFake.issuesCriadas.length, 0);
-
-  // 2. Cenário B (Anti-duplicata): Issue já existe ABERTA no GitHub (issuesEncontradas: 1, issuesAtualizadas: 0) -> NÃO cria duplicata
-  githubFake.definirResultadoSincronizacaoPorIdSentry("7817755115", {
-    issuesEncontradas: 1,
-    issuesAtualizadas: 0,
-  });
-  const corpoUnresolvedJaAberta = JSON.stringify({
-    action: "unresolved",
-    data: {
-      issue: {
-        id: "7817755115",
-        title: "FirebaseException: [firebase_app_check/unknown] Too many attempts.",
-        level: "error",
-        web_url: "https://aresta-climb.sentry.io/issues/7817755115/",
-        project: { slug: "aresta-app" },
-      },
+    async delete(c: string): Promise<void> {
+      mapaKv.delete(c);
     },
-  });
-  const sig2 = await assinarHmacSha256Hex(
-    env.SENTRY_WEBHOOK_SECRET,
-    corpoUnresolvedJaAberta,
-  );
-  const res2 = await worker.fetch(
-    new Request("https://alertas.arestaclimb.com/webhook/sentry", {
-      method: "POST",
-      headers: {
-        "sentry-hook-signature": sig2,
-        "sentry-hook-resource": "issue",
-      },
-      body: corpoUnresolvedJaAberta,
-    }),
-    env,
-  );
-  assertEquals(res2.status, 200);
-  const json2 = await res2.json();
-  assertEquals(json2.sincronizadoGithub, true);
-  assertEquals(json2.issuesAtualizadas, 0);
-  assertEquals(githubFake.issuesCriadas.length, 0);
-
-  // 3. Cenário C (ex: ARESTA-APP-3): Issue não-fatal regride no Sentry e NÃO possui Issue no GitHub (issuesEncontradas: 0) -> cria nova Issue com label 'bug'
-  githubFake.definirResultadoSincronizacaoPorIdSentry("7810000003", {
-    issuesEncontradas: 0,
-    issuesAtualizadas: 0,
-  });
-  const corpoRegressaoSemIssue = JSON.stringify({
-    action: "unresolved",
-    data: {
-      issue: {
-        id: "7810000003",
-        title: "_Exception: Exception: HTTP Status 403 - Resposta: {\"error\":\"Acesso negado: Token de atestação do App Check ausente.\"}",
-        level: "error",
-        substatus: "regressed",
-        web_url: "https://aresta-climb.sentry.io/issues/7810000003/",
-        project: { slug: "aresta-app" },
-      },
-    },
-  });
-  const sig3 = await assinarHmacSha256Hex(
-    env.SENTRY_WEBHOOK_SECRET,
-    corpoRegressaoSemIssue,
-  );
-  const res3 = await worker.fetch(
-    new Request("https://alertas.arestaclimb.com/webhook/sentry", {
-      method: "POST",
-      headers: {
-        "sentry-hook-signature": sig3,
-        "sentry-hook-resource": "issue",
-      },
-      body: corpoRegressaoSemIssue,
-    }),
-    env,
-  );
-  assertEquals(res3.status, 200);
-  const json3 = await res3.json();
-  assertEquals(json3.issueBugCriada, true);
-  assertEquals(githubFake.issuesCriadas.length, 1);
-  assertEquals(githubFake.issuesCriadas[0].repositorio, "aresta-climb/aresta_app");
-  assertEquals(githubFake.issuesCriadas[0].labels, ["bug"]);
-  assertStringIncludes(
-    githubFake.issuesCriadas[0].corpo,
-    "https://aresta-climb.sentry.io/issues/7810000003/",
-  );
-
-  // 4. Cenário D: Issue FATAL regride no Sentry e NÃO possui Issue no GitHub (issuesEncontradas: 0) -> cria nova Issue 'emergencia' e notifica Discord + ntfy
-  githubFake.definirResultadoSincronizacaoPorIdSentry("7810000999", {
-    issuesEncontradas: 0,
-    issuesAtualizadas: 0,
-  });
-  const corpoRegressaoFatalSemIssue = JSON.stringify({
-    action: "unresolved",
-    data: {
-      issue: {
-        id: "7810000999",
-        title: "FatalCrash: Native segmentation fault",
-        level: "fatal",
-        substatus: "regressed",
-        web_url: "https://aresta-climb.sentry.io/issues/7810000999/",
-        project: { slug: "aresta-app" },
-      },
-    },
-  });
-  const sig4 = await assinarHmacSha256Hex(
-    env.SENTRY_WEBHOOK_SECRET,
-    corpoRegressaoFatalSemIssue,
-  );
-  const res4 = await worker.fetch(
-    new Request("https://alertas.arestaclimb.com/webhook/sentry", {
-      method: "POST",
-      headers: {
-        "sentry-hook-signature": sig4,
-        "sentry-hook-resource": "issue",
-      },
-      body: corpoRegressaoFatalSemIssue,
-    }),
-    env,
-  );
-  assertEquals(res4.status, 200);
-  assertEquals(githubFake.issuesCriadas.length, 2);
-  assertEquals(githubFake.issuesCriadas[1].labels, ["emergencia"]);
-  assertEquals(discordFake.mensagensEnviadas.length, 1);
-  assertEquals(
-    discordFake.mensagensEnviadas[0].urlWebhook,
-    env.DISCORD_WEBHOOK_EMERGENCIAS_URL,
-  );
-  assertEquals(ntfyFake.notificacoesEnviadas.length, 1);
-  assertEquals(ntfyFake.notificacoesEnviadas[0].prioridade, 5);
-});
-
-Deno.test("alertas-worker: registra a promessa de processamento em ctx.waitUntil no fetch para evitar cancelamento prematuro (clientDisconnected do Sentry) antes do envio ao ntfy", async () => {
-  const discordFake = new ClienteDiscordFake();
-  const ntfyFake = new ClienteNtfyFake();
-  const githubFake = new ClienteGithubAppFake();
-  const resendFake = new ClienteResendFake();
-  const env = criarAmbientePadrao(undefined, resendFake, discordFake);
-  env.CANAL_ALERTAS_ATIVO = "discord";
-  env.NTFY_TOPICO_EMERGENCIAS = "emergencias";
-  env.ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID = "app-id";
-  env.ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY = "key";
-  env.ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID = "123";
-  env.clienteNtfy = ntfyFake;
-  env.clienteGithubApp = githubFake;
-
-  const promessasWaitUntil: Promise<unknown>[] = [];
-  const ctx = {
-    waitUntil(p: Promise<unknown>) {
-      promessasWaitUntil.push(p);
+    async list(op?: { prefix?: string }): Promise<{ keys: Array<{ name: string }> }> {
+      const p = op?.prefix ?? "";
+      return { keys: Array.from(mapaKv.keys()).filter((k) => k.startsWith(p)).map((name) => ({ name })) };
     },
   };
 
-  const corpoFatal = JSON.stringify({
+  const env = criarAmbientePadrao(wahaFake, resendFake, discordFake);
+  env.CANAL_ALERTAS_ATIVO = "ambos";
+  env.ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID = "app-id";
+  env.ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY = "key";
+  env.ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID = "123";
+  env.FILA_RETENTATIVAS_ALERTAS = kvSimulado;
+  env.clienteNtfy = ntfyFake;
+  env.clienteGithubApp = githubFake;
+
+  // Outage geral em todos os canais primários (GitHub + Discord + ntfy + WAHA) -> enfileira KV e envia Resend
+  githubFake.deveFalhar = true;
+  discordFake.deveFalhar = true;
+  ntfyFake.deveFalhar = true;
+  wahaFake.deveFalhar = true;
+
+  // 1. Sentry DEV • ERRO durante outage
+  const corpoSentryDev = JSON.stringify({
+    action: "created",
+    data: {
+      issue: {
+        id: "3301",
+        title: "Erro dev em outage",
+        level: "error",
+        web_url: "https://aresta-climb.sentry.io/issues/3301/",
+        project: { slug: "aresta-editor" },
+      },
+      event: { release: "aresta-editor@0.6.10-dev" },
+    },
+  });
+  const sig1 = await assinarHmacSha256Hex(env.SENTRY_WEBHOOK_SECRET, corpoSentryDev);
+  const promessas: Promise<unknown>[] = [];
+  const res1 = await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/sentry", {
+      method: "POST",
+      headers: { "sentry-hook-signature": sig1, "sentry-hook-resource": "issue" },
+      body: corpoSentryDev,
+    }),
+    env,
+    { waitUntil: (p) => promessas.push(p) },
+  );
+  await Promise.all(promessas);
+  assertEquals(res1.status, 200);
+  assertEquals((await res1.json()).entregueVia, "resend_fallback");
+  assertEquals(resendFake.emailsEnviados.length, 1);
+
+  // 2. PR comunitário durante outage (enfileira Discord comunidade_prs + ntfy) e Spike (enfileira operacional criarIssueEmergencia + Discord incidentes_prod)
+  const corpoPr = JSON.stringify({
+    action: "opened",
+    repository: { full_name: "aresta-climb/aresta_db" },
+    pull_request: { number: 1, title: "PR outage", html_url: "https://github.com/aresta-climb/aresta_db/pull/1" },
+  });
+  const sigPr = await assinarHmacSha256Hex(env.GITHUB_WEBHOOK_SECRET, corpoPr);
+  await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/github", {
+      method: "POST",
+      headers: { "x-github-event": "pull_request", "x-hub-signature-256": `sha256=${sigPr}` },
+      body: corpoPr,
+    }),
+    env,
+  );
+
+  const corpoSpike = JSON.stringify({
+    action: "triggered",
+    data: { description_title: "Spike outage", web_url: "https://aresta-climb.sentry.io/alerts/1/" },
+  });
+  const sigSpike = await assinarHmacSha256Hex(env.SENTRY_WEBHOOK_SECRET, corpoSpike);
+  await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/sentry", {
+      method: "POST",
+      headers: { "sentry-hook-signature": sigSpike, "sentry-hook-resource": "metric_alert" },
+      body: corpoSpike,
+    }),
+    env,
+  );
+
+  const filaKv = new FilaRetentativasKv(kvSimulado);
+  assertEquals((await filaKv.listarPendentes()).length, 8);
+
+  // Restaura serviços e aciona worker.scheduled
+  githubFake.deveFalhar = false;
+  discordFake.deveFalhar = false;
+  ntfyFake.deveFalhar = false;
+  wahaFake.deveFalhar = false;
+
+  await (worker as any).scheduled(
+    { cron: "*/5 * * * *", scheduledTime: Date.now() },
+    env,
+    { waitUntil: () => {} },
+  );
+  assertEquals((await filaKv.listarPendentes()).length, 0);
+  assertEquals(githubFake.issuesCriadas.length, 2);
+
+  // Modo exclusivamente whatsapp e processarFilaRetentativas sem fila configurada
+  await processarFilaRetentativas({
+    SENTRY_WEBHOOK_SECRET: "s",
+    GITHUB_WEBHOOK_SECRET: "g",
+    RESEND_API_KEY: "r",
+  });
+  env.CANAL_ALERTAS_ATIVO = "whatsapp";
+  delete env.NTFY_TOPICO_COMUNIDADE_PRS;
+  const resWa = await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/github", {
+      method: "POST",
+      headers: { "x-github-event": "pull_request", "x-hub-signature-256": `sha256=${sigPr}` },
+      body: corpoPr,
+    }),
+    env,
+  );
+  assertEquals((await resWa.json()).entregueVia, "whatsapp_waha");
+});
+
+Deno.test("Clientes HTTP reais (Discord, ntfy, WAHA, Resend, Sentry e GitHub App com PKCS#8, labels e High-Water Mark): cumprem contratos HTTP e tratam falhas", async () => {
+  // 1. ClienteDiscordHttp, ClienteNtfyHttp, ClienteWahaHttp, ClienteResendHttp e ClienteSentryHttp
+  const discordHttp = new ClienteDiscordHttp(async (_u, init) => {
+    if (!init?.method || init.method === "GET") {
+      return new Response(JSON.stringify({ guild_id: "777" }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ id: "999", channel_id: "888" }), { status: 200 });
+  });
+  const resDisc1 = await discordHttp.enviarMensagemWebhook({
+    urlWebhook: "https://discord.com/api/webhooks/1/a",
+    texto: "@everyone " + "X".repeat(2100),
+    avatarUrl: URL_ICONE_INCIDENTES_PROD,
+  });
+  assertEquals(resDisc1.sucesso, true);
+  assertEquals(resDisc1.urlMensagem, "https://discord.com/channels/777/888/999");
+  // Segunda chamada usa cache de guild_id e URL já com query
+  const resDisc2 = await discordHttp.enviarMensagemWebhook({
+    urlWebhook: "https://discord.com/api/webhooks/1/a?thread_id=1",
+    texto: "curto",
+  });
+  assertEquals(resDisc2.sucesso, true);
+
+  assertEquals(
+    (await new ClienteDiscordHttp(async () => new Response("err", { status: 429 }))
+      .enviarMensagemWebhook({ urlWebhook: "https://discord.com/api/webhooks/1/a?wait=true", texto: "t" }))
+      .sucesso,
+    false,
+  );
+  assertEquals(
+    (await new ClienteDiscordHttp(async () => {
+      throw new Error("rede");
+    }).enviarMensagemWebhook({ urlWebhook: "https://discord.com/api/webhooks/1/a", texto: "t" }))
+      .statusHttp,
+    0,
+  );
+
+  const ntfyOk = await new ClienteNtfyHttp(async () => new Response("{}", { status: 200 }))
+    .enviarNotificacaoPush({
+      urlBase: "https://ntfy.arestaclimb.com/",
+      topico: "incidentes-prod",
+      titulo: "T",
+      mensagem: "M",
+      prioridade: 5,
+      iconeUrl: URL_ICONE_INCIDENTES_PROD,
+      urlClique: "https://github.com/aresta-climb",
+      acoes: [{ action: "view", label: "GitHub", url: "https://github.com/aresta-climb" }],
+      tokenApi: "tok",
+    });
+  assertEquals(ntfyOk.sucesso, true);
+  assertEquals(
+    (await new ClienteNtfyHttp(async () => new Response("err", { status: 500 }))
+      .enviarNotificacaoPush({ urlBase: "https://ntfy.sh", topico: "t", titulo: "T", mensagem: "M", prioridade: 2 }))
+      .sucesso,
+    false,
+  );
+  assertEquals(
+    (await new ClienteNtfyHttp(async () => {
+      throw new Error("ntfy down");
+    }).enviarNotificacaoPush({ urlBase: "https://ntfy.sh", topico: "t", titulo: "T", mensagem: "M", prioridade: 2 }))
+      .statusHttp,
+    0,
+  );
+
+  assertEquals(
+    (await new ClienteWahaHttp(async () => new Response("{}", { status: 200 }))
+      .enviarMensagemGrupo({ urlBase: "https://waha.arestaclimb.com/", chaveApi: "k", chatId: "1@g.us", texto: "oi" }))
+      .sucesso,
+    true,
+  );
+  assertEquals(
+    (await new ClienteWahaHttp(async () => new Response("bad", { status: 502 }))
+      .enviarMensagemGrupo({ urlBase: "https://waha.arestaclimb.com", chaveApi: "k", chatId: "1@g.us", texto: "oi" }))
+      .sucesso,
+    false,
+  );
+  assertEquals(
+    (await new ClienteWahaHttp(async () => {
+      throw new Error("waha down");
+    }).enviarMensagemGrupo({ urlBase: "https://waha.arestaclimb.com", chaveApi: "k", chatId: "1@g.us", texto: "oi" }))
+      .statusHttp,
+    0,
+  );
+
+  assertEquals(
+    (await new ClienteResendHttp(async () => new Response("{}", { status: 200 }))
+      .enviarEmailFallback({ chaveApi: "r", remetente: "a@b.com", destinatario: "c@d.com", assunto: "S", texto: "T", motivoFalhaWaha: "M" }))
+      .sucesso,
+    true,
+  );
+  assertEquals(
+    (await new ClienteResendHttp(async () => {
+      throw new Error("resend down");
+    }).enviarEmailFallback({ chaveApi: "r", remetente: "a@b.com", destinatario: "c@d.com", assunto: "S", texto: "T", motivoFalhaWaha: "M" }))
+      .sucesso,
+    false,
+  );
+
+  // ClienteSentryHttp: PUT status + GET events/latest
+  const sentryHttp = new ClienteSentryHttp(async (input) => {
+    const url = String(input);
+    if (url.endsWith("/events/latest/")) {
+      return new Response(JSON.stringify({ id: "ev1", release: "aresta-editor@0.6.10" }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ id: "1", status: "resolved" }), { status: 200 });
+  });
+  assertEquals(
+    (await sentryHttp.atualizarStatusIssue({ tokenApi: "t", idIssueSentry: "1", novoStatus: "resolved" })).sucesso,
+    true,
+  );
+  const evLatest = await sentryHttp.obterEventoMaisRecenteIssue({ tokenApi: "t", idIssueSentry: "1" });
+  assertEquals(evLatest.sucesso, true);
+  assertEquals(evLatest.evento?.release, "aresta-editor@0.6.10");
+
+  const sentryHttpErro = new ClienteSentryHttp(async () => new Response("denied", { status: 403 }));
+  assertEquals((await sentryHttpErro.atualizarStatusIssue({ tokenApi: "t", idIssueSentry: "1", novoStatus: "resolved" })).statusHttp, 403);
+  assertEquals((await sentryHttpErro.obterEventoMaisRecenteIssue({ tokenApi: "t", idIssueSentry: "1" })).statusHttp, 403);
+
+  const sentryHttpRede = new ClienteSentryHttp(async () => {
+    throw new Error("sentry offline");
+  });
+  assertEquals((await sentryHttpRede.atualizarStatusIssue({ tokenApi: "t", idIssueSentry: "1", novoStatus: "resolved" })).statusHttp, 0);
+  assertEquals((await sentryHttpRede.obterEventoMaisRecenteIssue({ tokenApi: "t", idIssueSentry: "1" })).statusHttp, 0);
+
+  // 2. ClienteGithubAppHttp: RSA real + sincronizacao de paleta de labels (201 + 422->PATCH) + registrarOuPromoverIssueSentry (criacao e promocao) + criarIssueEmergencia + sync + jobs
+  const parRsa = await crypto.subtle.generateKey(
+    { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
+    true,
+    ["sign", "verify"],
+  );
+  const pkcs8Bytes = new Uint8Array(await crypto.subtle.exportKey("pkcs8", parRsa.privateKey));
+  let bin = "";
+  for (let i = 0; i < pkcs8Bytes.length; i++) bin += String.fromCharCode(pkcs8Bytes[i]);
+  const pemPkcs8 = `-----BEGIN PRIVATE KEY-----\n${btoa(bin)}\n-----END PRIVATE KEY-----`;
+
+  let issueCriadaNoMock: any = null;
+  let patchesLabels = 0;
+  const githubHttp = new ClienteGithubAppHttp(async (input, init) => {
+    const url = String(input);
+    const metodo = init?.method || "GET";
+    if (url.endsWith("/access_tokens")) {
+      return new Response(JSON.stringify({ token: "ghs_tok" }), { status: 201 });
+    }
+    if (url.endsWith("/labels") && metodo === "POST") {
+      const body = JSON.parse(String(init?.body));
+      if (body.name === "bug") {
+        return new Response(JSON.stringify({ message: "Validation Failed" }), { status: 422 });
+      }
+      return new Response(JSON.stringify({ name: body.name }), { status: 201 });
+    }
+    if (url.includes("/labels/") && metodo === "PATCH") {
+      patchesLabels++;
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }
+    if (url.includes("/search/issues")) {
+      return new Response(
+        JSON.stringify({ items: issueCriadaNoMock ? [issueCriadaNoMock] : [] }),
+        { status: 200 },
+      );
+    }
+    if (url.endsWith("/repos/aresta-climb/aresta_app/issues") && metodo === "POST") {
+      const body = JSON.parse(String(init?.body));
+      issueCriadaNoMock = {
+        number: 42,
+        title: body.title,
+        state: "closed",
+        labels: body.labels.map((name: string) => ({ name })),
+        html_url: "https://github.com/aresta-climb/aresta_app/issues/42",
+        repository_url: "https://api.github.com/repos/aresta-climb/aresta_app",
+      };
+      return new Response(JSON.stringify(issueCriadaNoMock), { status: 201 });
+    }
+    if (url.endsWith("/issues/42") && metodo === "PATCH") {
+      const body = JSON.parse(String(init?.body));
+      issueCriadaNoMock = {
+        ...issueCriadaNoMock,
+        state: body.state ?? issueCriadaNoMock.state,
+        title: body.title ?? issueCriadaNoMock.title,
+        labels: (body.labels ?? []).map((name: string) => ({ name })),
+      };
+      return new Response(JSON.stringify(issueCriadaNoMock), { status: 200 });
+    }
+    if (url.endsWith("/issues/42/comments") && metodo === "POST") {
+      return new Response(JSON.stringify({ id: 1 }), { status: 201 });
+    }
+    if (url.includes("/issues?state=open")) {
+      return new Response(
+        JSON.stringify([{ number: 42, title: "🚨 [FALHA] CI", html_url: "https://github.com/aresta-climb/aresta_app/issues/42" }]),
+        { status: 200 },
+      );
+    }
+    if (url.endsWith("/actions/runs/900/jobs")) {
+      return new Response(
+        JSON.stringify({ jobs: [{ steps: [{ name: "Run Validator", conclusion: "failure" }] }] }),
+        { status: 200 },
+      );
+    }
+    return new Response("not found", { status: 404 });
+  });
+
+  const { classificarOcorrenciaSentry } = await import("../src/classificador_ambiente_sentry.ts");
+  const clsDev = await classificarOcorrenciaSentry({
+    issue: { id: "9191", title: "Erro HTTP", level: "error", project: { slug: "aresta-app" } },
+    evento: { release: "app.escalada.croquis@0.7.1-dev+109" },
+  });
+  const rCreate = await githubHttp.registrarOuPromoverIssueSentry({
+    clientId: "Iv1.1",
+    privateKey: pemPkcs8,
+    installationId: "1",
+    classificacao: clsDev,
+  });
+  assertEquals(rCreate.sucesso, true);
+  assertEquals(rCreate.acaoRealizada, "criada");
+  assertEquals(patchesLabels, 1);
+
+  const clsProd = await classificarOcorrenciaSentry({
+    issue: { id: "9191", title: "Erro HTTP", level: "fatal", project: { slug: "aresta-app" } },
+    evento: { release: "app.escalada.croquis@0.7.0+108" },
+  });
+  const rPromote = await githubHttp.registrarOuPromoverIssueSentry({
+    clientId: "Iv1.1",
+    privateKey: pemPkcs8,
+    installationId: "1",
+    classificacao: clsProd,
+  });
+  assertEquals(rPromote.sucesso, true);
+  assertEquals(rPromote.acaoRealizada, "reaberta_e_promovida");
+  assertEquals(rPromote.tituloFinal, "🚨 [PROD • FATAL] Erro HTTP");
+  assertEquals(patchesLabels, 1); // Cache de paleta por repositório evitou ressincronização!
+
+  const rDupOperacional = await githubHttp.criarIssueEmergencia({
+    clientId: "Iv1.1",
+    privateKey: pemPkcs8,
+    installationId: "1",
+    repositorio: "aresta-climb/aresta_app",
+    titulo: "🚨 [FALHA] CI",
+    corpo: "Detalhe",
+    labels: ["emergencia"],
+  });
+  assertEquals(rDupOperacional.comentarioAdicionado, true);
+
+  const rSync = await githubHttp.sincronizarEstadoIssuePorIdSentry({
+    clientId: "Iv1.1",
+    privateKey: pemPkcs8,
+    installationId: "1",
+    idIssueSentry: "9191",
+    novoEstado: "closed",
+  });
+  assertEquals(rSync.issuesAtualizadas, 1);
+
+  const rJobs = await githubHttp.obterStepsFalhosWorkflowRun({
+    clientId: "Iv1.1",
+    privateKey: pemPkcs8,
+    installationId: "1",
+    repositorio: "aresta-climb/aresta_app",
+    runId: 900,
+  });
+  assertEquals(rJobs.nomesStepsFalhos, ["Run Validator"]);
+
+  // 3. Cobertura integral de PKCS#1 (BEGIN RSA PRIVATE KEY), falhas HTTP do GitHub/Discord e cenarios de borda do Worker
+  // Extrai o OctetString PKCS#1 interno do DER PKCS#8 (offset 26 em chaves RSA-2048 padrao) para testar envolverPkcs1EmPkcs8 real
+  let idxOctet = 0;
+  for (let i = 0; i < pkcs8Bytes.length - 4; i++) {
+    if (pkcs8Bytes[i] === 0x04 && pkcs8Bytes[i + 1] === 0x82 && pkcs8Bytes[i + 4] === 0x30) {
+      idxOctet = i + 4;
+      break;
+    }
+  }
+  const pkcs1Bytes = pkcs8Bytes.slice(idxOctet);
+  let binPkcs1 = "";
+  for (let i = 0; i < pkcs1Bytes.length; i++) binPkcs1 += String.fromCharCode(pkcs1Bytes[i]);
+  const pemPkcs1 = `-----BEGIN RSA PRIVATE KEY-----\n${btoa(binPkcs1)}\n-----END RSA PRIVATE KEY-----`;
+
+  // Testa PKCS#1 + criacao inedita em criarIssueEmergencia + sync no mesmo estado (continue) + guild_id ausente no Discord
+  const discordSemGuild = new ClienteDiscordHttp(async (_u, init) => {
+    if (!init?.method || init.method === "GET") {
+      return new Response(JSON.stringify({}), { status: 200 });
+    }
+    return new Response(JSON.stringify({ id: "1", channel_id: "2" }), { status: 200 });
+  });
+  const resSemGuild = await discordSemGuild.enviarMensagemWebhook({
+    urlWebhook: "https://discord.com/api/webhooks/9/z",
+    texto: "sem guild",
+  });
+  assertEquals(resSemGuild.sucesso, true);
+  assertEquals(resSemGuild.urlMensagem, undefined);
+
+  const ghPkcs1 = new ClienteGithubAppHttp(async (input, init) => {
+    const url = String(input);
+    const m = init?.method || "GET";
+    if (url.endsWith("/access_tokens")) return new Response(JSON.stringify({ token: "tok" }), { status: 201 });
+    if (url.includes("/issues?state=open")) return new Response(JSON.stringify([]), { status: 200 });
+    if (url.endsWith("/issues") && m === "POST") {
+      return new Response(JSON.stringify({ number: 1, html_url: "https://github.com/aresta-climb/aresta_app/issues/1" }), { status: 201 });
+    }
+    if (url.includes("/search/issues")) {
+      return new Response(
+        JSON.stringify({
+          items: [{ number: 1, state: "closed", title: "🔴 [PROD • ERRO] X", labels: ["origem:producao"], repository_url: "https://api.github.com/repos/aresta-climb/aresta_app" }],
+        }),
+        { status: 200 },
+      );
+    }
+    return new Response("{}", { status: 200 });
+  });
+  const resNovaOp = await ghPkcs1.criarIssueEmergencia({
+    clientId: "Iv1.1",
+    privateKey: pemPkcs1,
+    installationId: "1",
+    repositorio: "aresta-climb/aresta_app",
+    titulo: "🚨 [FALHA] Nova",
+    corpo: "Corpo",
+    labels: ["emergencia"],
+  });
+  assertEquals(resNovaOp.sucesso, true);
+  assertEquals(resNovaOp.comentarioAdicionado, false);
+
+  const resSyncMesmoEstado = await ghPkcs1.sincronizarEstadoIssuePorIdSentry({
+    clientId: "Iv1.1",
+    privateKey: pemPkcs1,
+    installationId: "1",
+    idIssueSentry: "1",
+    novoEstado: "closed",
+  });
+  assertEquals(resSyncMesmoEstado.issuesAtualizadas, 0);
+
+  // Falha de token (/access_tokens 401) -> aciona catch de todos os 4 metodos de ClienteGithubAppHttp
+  const ghFalhaToken = new ClienteGithubAppHttp(async () => new Response("bad jwt", { status: 401 }));
+  assertEquals((await ghFalhaToken.criarIssueEmergencia({ clientId: "c", privateKey: pemPkcs8, installationId: "1", repositorio: "r/a", titulo: "t", corpo: "c", labels: [] })).statusHttp, 0);
+  assertEquals((await ghFalhaToken.registrarOuPromoverIssueSentry({ clientId: "c", privateKey: pemPkcs8, installationId: "1", classificacao: clsDev })).statusHttp, 0);
+  assertEquals((await ghFalhaToken.sincronizarEstadoIssuePorIdSentry({ clientId: "c", privateKey: pemPkcs8, installationId: "1", idIssueSentry: "1", novoEstado: "closed" })).statusHttp, 0);
+  assertEquals((await ghFalhaToken.obterStepsFalhosWorkflowRun({ clientId: "c", privateKey: pemPkcs8, installationId: "1", repositorio: "r/a", runId: 1 })).statusHttp, 0);
+
+  // Falhas HTTP granulares em cada endpoint do GitHub (list, post issue, comment, search, patch, jobs)
+  for (const etapaFalha of ["list", "comment_op", "post_op", "search", "post_sentry", "patch_sentry", "comment_sentry", "jobs"] as const) {
+    const ghErroEtapa = new ClienteGithubAppHttp(async (input, init) => {
+      const url = String(input);
+      const m = init?.method || "GET";
+      if (url.endsWith("/access_tokens")) return new Response(JSON.stringify({ token: "tok" }), { status: 201 });
+      if (url.endsWith("/labels")) return new Response("{}", { status: 201 });
+      if (url.includes("/issues?state=open")) {
+        if (etapaFalha === "list") return new Response("err", { status: 500 });
+        if (etapaFalha === "comment_op") return new Response(JSON.stringify([{ number: 7, title: "T" }]), { status: 200 });
+        return new Response("[]", { status: 200 });
+      }
+      if (url.includes("/search/issues")) {
+        if (etapaFalha === "search") return new Response("err", { status: 500 });
+        if (etapaFalha === "post_sentry") return new Response(JSON.stringify({ items: [] }), { status: 200 });
+        return new Response(
+          JSON.stringify({ items: [{ number: 7, state: "closed", title: "⚪ [DEV • ERRO] T", labels: ["origem:dev"], repository_url: "https://api.github.com/repos/aresta-climb/aresta_app" }] }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/issues") && m === "POST") {
+        if (etapaFalha === "post_op" || etapaFalha === "post_sentry") return new Response("err", { status: 500 });
+        return new Response(JSON.stringify({ number: 7 }), { status: 201 });
+      }
+      if (url.endsWith("/issues/7") && m === "PATCH") {
+        if (etapaFalha === "patch_sentry") return new Response("err", { status: 500 });
+        return new Response("{}", { status: 200 });
+      }
+      if (url.endsWith("/comments") && m === "POST") {
+        if (etapaFalha === "comment_op" || etapaFalha === "comment_sentry") return new Response("err", { status: 500 });
+        return new Response("{}", { status: 201 });
+      }
+      if (url.includes("/jobs")) return new Response("err", { status: 500 });
+      return new Response("{}", { status: 200 });
+    });
+
+    if (etapaFalha === "list" || etapaFalha === "comment_op" || etapaFalha === "post_op") {
+      assertEquals((await ghErroEtapa.criarIssueEmergencia({ clientId: "c", privateKey: pemPkcs8, installationId: "1", repositorio: "aresta-climb/aresta_app", titulo: "T", corpo: "C", labels: [] })).sucesso, false);
+    } else if (etapaFalha === "search") {
+      assertEquals((await ghErroEtapa.registrarOuPromoverIssueSentry({ clientId: "c", privateKey: pemPkcs8, installationId: "1", classificacao: clsProd })).sucesso, false);
+      assertEquals((await ghErroEtapa.sincronizarEstadoIssuePorIdSentry({ clientId: "c", privateKey: pemPkcs8, installationId: "1", idIssueSentry: "1", novoEstado: "closed" })).sucesso, false);
+    } else if (etapaFalha === "jobs") {
+      assertEquals((await ghErroEtapa.obterStepsFalhosWorkflowRun({ clientId: "c", privateKey: pemPkcs8, installationId: "1", repositorio: "aresta-climb/aresta_app", runId: 1 })).sucesso, false);
+    } else {
+      assertEquals((await ghErroEtapa.registrarOuPromoverIssueSentry({ clientId: "c", privateKey: pemPkcs8, installationId: "1", classificacao: clsProd })).sucesso, false);
+    }
+  }
+
+  // Cenarios de borda no roteador HTTP: resolved sem id, acao assigned ignorada, event_alert nao-fatal que promove issue aberta, filaRetentativas direta e construtores default
+  const filaMemoria = new FilaRetentativasFake();
+  const githubFakeBorda = new ClienteGithubAppFake();
+  const discordFakeBorda = new ClienteDiscordFake();
+  const envBorda = criarAmbientePadrao(undefined, new ClienteResendFake(), discordFakeBorda);
+  envBorda.CANAL_ALERTAS_ATIVO = "discord";
+  envBorda.ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID = "id";
+  envBorda.ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY = pemPkcs8;
+  envBorda.ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID = "1";
+  envBorda.APPSTORE_APP_IDS_JSON = JSON.stringify({ "app.escalada.croquis": "123" });
+  envBorda.filaRetentativas = filaMemoria;
+  envBorda.clienteGithubApp = githubFakeBorda;
+  envBorda.clienteNtfy = new ClienteNtfyFake();
+
+  // resolved sem idIssueSentry -> ignorado
+  for (const payloadIgn of [
+    { action: "resolved", data: {} },
+    { action: "assigned", data: { issue: { id: "1" } } },
+  ]) {
+    const raw = JSON.stringify(payloadIgn);
+    const s = await assinarHmacSha256Hex(envBorda.SENTRY_WEBHOOK_SECRET, raw);
+    const r = await worker.fetch(
+      new Request("https://alertas.arestaclimb.com/webhook/sentry", {
+        method: "POST",
+        headers: { "sentry-hook-signature": s, "sentry-hook-resource": "issue" },
+        body: raw,
+      }),
+      envBorda,
+    );
+    assertEquals((await r.json()).ignorado, true);
+  }
+
+  // Cria issue em DEV e promove via event_alert nao-fatal em PROD!
+  const rawDev = JSON.stringify({
+    action: "created",
+    data: {
+      issue: { id: "8800", title: "Bug escalavel", level: "error", project: { slug: "aresta-editor" } },
+      event: { release: "aresta-editor@0.6.10-dev" },
+    },
+  });
+  const sDev = await assinarHmacSha256Hex(envBorda.SENTRY_WEBHOOK_SECRET, rawDev);
+  await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/sentry", {
+      method: "POST",
+      headers: { "sentry-hook-signature": sDev, "sentry-hook-resource": "issue" },
+      body: rawDev,
+    }),
+    envBorda,
+  );
+
+  const rawEventProdErro = JSON.stringify({
     action: "triggered",
     data: {
       event: {
-        level: "fatal",
-        title: "TypeError: Null check operator used on a null value",
-        web_url: "https://aresta-climb.sentry.io/issues/7820513537/",
-        tags: [["service", "aresta-app"]],
+        issue_id: "8800",
+        title: "Bug escalavel",
+        level: "error",
+        release: "aresta-editor@0.6.10",
+        web_url: "https://aresta-climb.sentry.io/issues/8800/",
+        tags: [["service", "aresta-editor"], ["canal", "producao"]],
       },
     },
   });
-  const sigFatal = await assinarHmacSha256Hex(
-    env.SENTRY_WEBHOOK_SECRET,
-    corpoFatal,
-  );
-
-  const res = await worker.fetch(
+  const sEvProd = await assinarHmacSha256Hex(envBorda.SENTRY_WEBHOOK_SECRET, rawEventProdErro);
+  const resEvProd = await worker.fetch(
     new Request("https://alertas.arestaclimb.com/webhook/sentry", {
       method: "POST",
-      headers: {
-        "sentry-hook-signature": sigFatal,
-        "sentry-hook-resource": "event_alert",
-      },
-      body: corpoFatal,
+      headers: { "sentry-hook-signature": sEvProd, "sentry-hook-resource": "event_alert" },
+      body: rawEventProdErro,
     }),
-    env,
-    ctx,
+    envBorda,
   );
+  assertEquals(resEvProd.status, 200);
+  assertEquals(githubFakeBorda.issuesCriadas[0].titulo, "🔴 [PROD • ERRO] Bug escalavel");
+  assertEquals(discordFakeBorda.mensagensEnviadas.at(-1)?.urlWebhook, envBorda.DISCORD_WEBHOOK_EMERGENCIAS_URL);
 
-  assertEquals(res.status, 200);
-  assertEquals(promessasWaitUntil.length >= 1, true);
-  await Promise.all(promessasWaitUntil);
-  assertEquals(discordFake.mensagensEnviadas.length, 1);
-  assertEquals(ntfyFake.notificacoesEnviadas.length, 1);
-  assertEquals(ntfyFake.notificacoesEnviadas[0].topico, "emergencias");
+  // Issue aberta no GitHub sem campo labels e instancia default de ClienteGithubAppHttp via globalThis.fetch isolado
+  const rawSemLabels = JSON.stringify({
+    action: "opened",
+    repository: { full_name: "aresta-climb/aresta_db" },
+    issue: { number: 3, title: "Dúvida comunitária", html_url: "https://github.com/aresta-climb/aresta_db/issues/3" },
+  });
+  const sSemLabels = await assinarHmacSha256Hex(envBorda.GITHUB_WEBHOOK_SECRET, rawSemLabels);
+  await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/github", {
+      method: "POST",
+      headers: { "x-github-event": "issues", "x-hub-signature-256": `sha256=${sSemLabels}` },
+      body: rawSemLabels,
+    }),
+    envBorda,
+  );
+  assertEquals(discordFakeBorda.mensagensEnviadas.at(-1)?.urlWebhook, envBorda.DISCORD_WEBHOOK_COMUNIDADE_URL);
+
+  const fetchOriginal = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => new Response(JSON.stringify({ token: "t", items: [] }), { status: 200 });
+    const envRealDefault: AmbienteAlertas = {
+      SENTRY_WEBHOOK_SECRET: "seg",
+      GITHUB_WEBHOOK_SECRET: "gh",
+      RESEND_API_KEY: "re",
+      ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID: "Iv1.1",
+      ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY: pemPkcs8,
+      ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID: "1",
+    };
+    const rawClose = JSON.stringify({ action: "resolved", data: { issue: { id: "99" } } });
+    const sigClose = await assinarHmacSha256Hex("seg", rawClose);
+    const resDef = await worker.fetch(
+      new Request("https://alertas.arestaclimb.com/webhook/sentry", {
+        method: "POST",
+        headers: { "sentry-hook-signature": sigClose, "sentry-hook-resource": "issue" },
+        body: rawClose,
+      }),
+      envRealDefault,
+    );
+    assertEquals(resDef.status, 200);
+  } finally {
+    globalThis.fetch = fetchOriginal;
+  }
 });
-

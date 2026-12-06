@@ -288,6 +288,157 @@ Deno.test("ClienteSentryFake: registra atualizacoes de status resolved/unresolve
   sentryFake.limpar();
   assertEquals(sentryFake.atualizacoesStatus.length, 0);
   assertEquals(sentryFake.deveFalhar, false);
+
+  sentryFake.registrarEventoMaisRecenteIssue("777", {
+    release: "app.escalada.croquis@0.7.0+108",
+    level: "fatal",
+  });
+  const resEvento = await sentryFake.obterEventoMaisRecenteIssue({
+    tokenApi: "sntrys_token",
+    idIssueSentry: "777",
+  });
+  assertEquals(resEvento.sucesso, true);
+  assertEquals(resEvento.evento?.release, "app.escalada.croquis@0.7.0+108");
+
+  const resSemEvento = await sentryFake.obterEventoMaisRecenteIssue({
+    tokenApi: "sntrys_token",
+    idIssueSentry: "inexistente",
+  });
+  assertEquals(resSemEvento.sucesso, true);
+  assertEquals(resSemEvento.evento, undefined);
+
+  sentryFake.deveFalhar = true;
+  const resFalhaEvento = await sentryFake.obterEventoMaisRecenteIssue({
+    tokenApi: "sntrys_token",
+    idIssueSentry: "777",
+  });
+  assertEquals(resFalhaEvento.sucesso, false);
+  sentryFake.limpar();
+  assertEquals(sentryFake.consultasEventoRecente.length, 0);
+});
+
+Deno.test("ClienteGithubAppFake: sincroniza paleta de labels e executa ciclo completo de criacao, fechamento, reabertura com promocao e anti-rebaixamento por ID Sentry", async () => {
+  const { classificarOcorrenciaSentry } = await import("../src/classificador_ambiente_sentry.ts");
+  const githubFake = new ClienteGithubAppFake();
+
+  const clsDev = await classificarOcorrenciaSentry({
+    issue: { id: "4242", title: "Falha SQLite", level: "error", project: { slug: "aresta-app" } },
+    evento: { release: "app.escalada.croquis@0.7.1-dev+109" },
+  });
+
+  // 1. Criacao inedita em DEV
+  const r1 = await githubFake.registrarOuPromoverIssueSentry({
+    clientId: "cid",
+    privateKey: "pk",
+    installationId: "inst",
+    classificacao: clsDev,
+  });
+  assertEquals(r1.sucesso, true);
+  assertEquals(r1.acaoRealizada, "criada");
+  assertEquals(r1.houvePromocao, false);
+  assertEquals(r1.tituloFinal, "⚪ [DEV • ERRO] Falha SQLite");
+  assertEquals(githubFake.paletasSincronizadasPorRepo.has("aresta-climb/aresta_app"), true);
+
+  // 2. Nova ocorrencia igual com issue aberta -> apenas comenta sem promover
+  const r2 = await githubFake.registrarOuPromoverIssueSentry({
+    clientId: "cid",
+    privateKey: "pk",
+    installationId: "inst",
+    classificacao: clsDev,
+  });
+  assertEquals(r2.acaoRealizada, "comentada_aberta");
+  assertEquals(r2.houvePromocao, false);
+
+  // 3. Promocao com issue ainda aberta (DEV • ERRO -> TESTE • FATAL)
+  const clsTesteFatal = await classificarOcorrenciaSentry({
+    issue: { id: "4242", title: "Falha SQLite", level: "fatal", project: { slug: "aresta-app" } },
+    evento: { release: "app.escalada.croquis@0.7.0+108", environment: "beta" },
+  });
+  const r3 = await githubFake.registrarOuPromoverIssueSentry({
+    clientId: "cid",
+    privateKey: "pk",
+    installationId: "inst",
+    classificacao: clsTesteFatal,
+  });
+  assertEquals(r3.acaoRealizada, "promovida_aberta");
+  assertEquals(r3.houvePromocao, true);
+  assertEquals(r3.tituloFinal, "🟠 [TESTE • FATAL] Falha SQLite");
+
+  // 4. Fechamento da issue via sync resolved do Sentry
+  const resClose = await githubFake.sincronizarEstadoIssuePorIdSentry({
+    clientId: "cid",
+    privateKey: "pk",
+    installationId: "inst",
+    idIssueSentry: "4242",
+    novoEstado: "closed",
+  });
+  assertEquals(resClose.issuesAtualizadas, 1);
+
+  // 5. Reabertura sem promocao (evento em DEV nao rebaixa TESTE • FATAL)
+  const r4 = await githubFake.registrarOuPromoverIssueSentry({
+    clientId: "cid",
+    privateKey: "pk",
+    installationId: "inst",
+    classificacao: clsDev,
+  });
+  assertEquals(r4.acaoRealizada, "reaberta_mantida");
+  assertEquals(r4.houvePromocao, false);
+  assertEquals(r4.tituloFinal, "🟠 [TESTE • FATAL] Falha SQLite");
+
+  // 6. Fecha novamente e reabre com promocao para PROD • ERRO
+  await githubFake.sincronizarEstadoIssuePorIdSentry({
+    clientId: "cid",
+    privateKey: "pk",
+    installationId: "inst",
+    idIssueSentry: "4242",
+    novoEstado: "closed",
+  });
+  const clsProdErro = await classificarOcorrenciaSentry({
+    issue: { id: "4242", title: "Falha SQLite", level: "error", project: { slug: "aresta-app" } },
+    evento: { release: "app.escalada.croquis@0.7.0+108", environment: "production" },
+  });
+  const r5 = await githubFake.registrarOuPromoverIssueSentry({
+    clientId: "cid",
+    privateKey: "pk",
+    installationId: "inst",
+    classificacao: clsProdErro,
+  });
+  assertEquals(r5.acaoRealizada, "reaberta_e_promovida");
+  assertEquals(r5.houvePromocao, true);
+  assertEquals(r5.tituloFinal, "🔴 [PROD • ERRO] Falha SQLite");
+  assertEquals(r5.canalAlertaEfetivo, "incidentes_prod");
+
+  // 7. Upsert sem idIssueSentry (ex: event_alert sem URL numerica) deduplica por titulo e sync padrao em fake limpo
+  const clsSemId = await classificarOcorrenciaSentry({
+    evento: { title: "Evento sem ID", level: "fatal", web_url: "https://aresta-climb.sentry.io/issues/" },
+  });
+  const rSemId = await githubFake.registrarOuPromoverIssueSentry({
+    clientId: "cid",
+    privateKey: "pk",
+    installationId: "inst",
+    classificacao: clsSemId,
+  });
+  assertEquals(rSemId.acaoRealizada, "criada");
+
+  const fakeLimpo = new ClienteGithubAppFake();
+  const syncPadrao = await fakeLimpo.sincronizarEstadoIssuePorIdSentry({
+    clientId: "cid",
+    privateKey: "pk",
+    installationId: "inst",
+    idIssueSentry: "123",
+    novoEstado: "closed",
+  });
+  assertEquals(syncPadrao.issuesAtualizadas, 1);
+
+  // 8. Falha simulada
+  githubFake.deveFalhar = true;
+  const rFalha = await githubFake.registrarOuPromoverIssueSentry({
+    clientId: "cid",
+    privateKey: "pk",
+    installationId: "inst",
+    classificacao: clsProdErro,
+  });
+  assertEquals(rFalha.sucesso, false);
 });
 
 Deno.test("FilaRetentativasFake: enfileira, lista e remove itens pendentes em memoria", async () => {
@@ -320,7 +471,7 @@ Deno.test("FilaRetentativasFake: enfileira, lista e remove itens pendentes em me
     criadoEmIso: "2026-10-25T12:01:00.000Z",
     tentativas: 1,
     dadosDiscord: {
-      categoria: "emergencias",
+      categoria: "incidentes_prod",
       texto: "🚨 Alerta pendente",
     },
   });

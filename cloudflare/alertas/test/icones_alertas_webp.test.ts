@@ -3,23 +3,45 @@
 
 import { assertEquals } from "https://deno.land/std@0.224.0/assert/mod.ts";
 import {
-  ICONE_EMERGENCIA_WEBP_BASE64,
-  ICONE_FEEDBACK_BUGS_WEBP_BASE64,
-  URL_ICONE_EMERGENCIA,
-  URL_ICONE_FEEDBACK_BUGS,
+  ICONE_BUGS_PRE_PROD_WEBP_BASE64,
+  ICONE_COMUNIDADE_PRS_WEBP_BASE64,
+  ICONE_INCIDENTES_PROD_WEBP_BASE64,
+  URL_ICONE_BUGS_PRE_PROD,
+  URL_ICONE_COMUNIDADE_PRS,
+  URL_ICONE_INCIDENTES_PROD,
 } from "../src/icones_alertas_webp.ts";
 
-Deno.test("icones_alertas_webp: exporta URLs publicas e binarios WebP 256x256 validos em Base64", () => {
-  assertEquals(URL_ICONE_EMERGENCIA, "https://alertas.arestaclimb.com/icones/emergencia.webp");
-  assertEquals(URL_ICONE_FEEDBACK_BUGS, "https://alertas.arestaclimb.com/icones/feedback_bugs.webp");
+Deno.test("icones_alertas_webp: exporta URLs publicas e 3 binarios WebP 256x256 distintos e validos em Base64", () => {
+  assertEquals(
+    URL_ICONE_INCIDENTES_PROD,
+    "https://alertas.arestaclimb.com/icones/incidentes_prod.webp",
+  );
+  assertEquals(
+    URL_ICONE_BUGS_PRE_PROD,
+    "https://alertas.arestaclimb.com/icones/bugs_pre_prod.webp",
+  );
+  assertEquals(
+    URL_ICONE_COMUNIDADE_PRS,
+    "https://alertas.arestaclimb.com/icones/comunidade_prs.webp",
+  );
 
-  const binEmergencia = atob(ICONE_EMERGENCIA_WEBP_BASE64);
-  assertEquals(binEmergencia.slice(0, 4), "RIFF");
-  assertEquals(binEmergencia.slice(8, 12), "WEBP");
-  assertEquals(binEmergencia.length > 5000 && binEmergencia.length < 20000, true);
+  for (const base64 of [
+    ICONE_INCIDENTES_PROD_WEBP_BASE64,
+    ICONE_BUGS_PRE_PROD_WEBP_BASE64,
+    ICONE_COMUNIDADE_PRS_WEBP_BASE64,
+  ]) {
+    const bin = atob(base64);
+    assertEquals(bin.slice(0, 4), "RIFF");
+    assertEquals(bin.slice(8, 12), "WEBP");
+    assertEquals(bin.length > 4000 && bin.length < 25000, true);
+  }
 
-  const binBugs = atob(ICONE_FEEDBACK_BUGS_WEBP_BASE64);
-  assertEquals(binBugs.slice(0, 4), "RIFF");
-  assertEquals(binBugs.slice(8, 12), "WEBP");
-  assertEquals(binBugs.length > 4000 && binBugs.length < 15000, true);
+  assertEquals(
+    new Set([
+      ICONE_INCIDENTES_PROD_WEBP_BASE64,
+      ICONE_BUGS_PRE_PROD_WEBP_BASE64,
+      ICONE_COMUNIDADE_PRS_WEBP_BASE64,
+    ]).size,
+    3,
+  );
 });

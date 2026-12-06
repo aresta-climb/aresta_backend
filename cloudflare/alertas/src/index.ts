@@ -7,23 +7,30 @@
  * Responsabilidades:
  * 1. Receber e validar criptograficamente (HMAC-SHA256) webhooks do Sentry (`/webhook/sentry`)
  *    e da organização GitHub `aresta-climb` (`/webhook/github`).
- * 2. Classificar a severidade operacional em dois canais/grupos:
- *    - 🚨 Emergências: Crashes fatais (`level: fatal`), Spikes de erro (`metric_alert`),
- *      quedas de Uptime, falhas de GitHub Actions (`workflow_run` com `conclusion === "failure"`
- *      na branch `main` ou tags `v*`) e reabertura de issues com a label `emergencia`.
- *    - 🛠️ Bugs & Feedbacks: Abertura e reabertura de GitHub Issues (sem a label `emergencia`)
- *      e Pull Requests (`opened` e `reopened`).
- * 3. Para toda emergência sem GitHub Issue prévia (Sentry ou falha de GitHub Actions), criar
- *    automaticamente uma Issue com a label `emergencia` usando o GitHub App `Aresta Climb Bot`
- *    e incluir o link na notificação enviada ao canal `#🚨-emergencias` (ignorando o webhook
- *    subsequente `issues.opened` com label `emergencia` para evitar duplicidade).
- * 4. Sincronizar bidirecionalmente o fechamento/resolução e reabertura de issues entre Sentry e GitHub.
- * 5. Entregar notificações via Discord Webhooks (com gist na primeira linha e `@everyone` no rodapé)
- *    e/ou gateway WAHA em standby, acionando fallback por e-mail via Resend e fila de retentativas
- *    no Cloudflare KV + Cron Trigger (`scheduled`).
+ * 2. Enriquecer ocorrências do Sentry com o último evento (`/issues/{id}/events/latest/`),
+ *    classificando origem (`dev`, `teste`, `producao`) e severidade (`erro`, `fatal`),
+ *    incluindo detecção de simuladores/Firebase Test Lab e consulta de publicação nas lojas mobile
+ *    (Google Play + App Store Connect com cache KV de 15 min).
+ * 3. Criar, deduplicar por `ID_SENTRY` e promover monotonicamente (*High-Water Mark*) Issues no
+ *    GitHub com paleta padronizada de cores de labels.
+ * 4. Rotear notificações operacionais para 3 canais independentes (Discord + `ntfy` + WAHA):
+ *    - `incidentes_prod` (`#🚨-incidentes-prod` / `incidentes-prod`)
+ *    - `bugs_pre_prod` (`#🧪-bugs-pre-prod` / `bugs-pre-prod`)
+ *    - `comunidade_prs` (`#💬-comunidade-e-prs` / `comunidade-e-prs`)
+ * 5. Sincronizar bidirecionalmente fechamento e reabertura entre Sentry e GitHub e garantir
+ *    contingência via Resend + fila persistente no Cloudflare KV (`scheduled`).
  */
 
 import {
+  avaliarPromocaoMonotonicaIssue,
+  CategoriaCanalAlerta,
+  ClassificacaoSentryCompleta,
+  classificarOcorrenciaSentry,
+  PALETA_LABELS_GITHUB,
+  resolverRepositorioPorServicoSentry,
+} from "./classificador_ambiente_sentry.ts";
+import {
+  AcaoIssueSentryGithub,
   AcaoNtfy,
   InterfaceClienteDiscord,
   InterfaceClienteGithubApp,
@@ -39,7 +46,9 @@ import {
   OpcoesEnvioNtfy,
   OpcoesEnvioResend,
   OpcoesEnvioWaha,
+  OpcoesObterEventoRecenteSentry,
   OpcoesObterStepsWorkflowGithub,
+  OpcoesRegistrarOuPromoverIssueSentry,
   OpcoesSincronizarEstadoIssueGithub,
   ResultadoAtualizarStatusSentry,
   ResultadoCriarIssueGithub,
@@ -47,15 +56,21 @@ import {
   ResultadoEnvioNtfy,
   ResultadoEnvioResend,
   ResultadoEnvioWaha,
+  ResultadoObterEventoRecenteSentry,
   ResultadoObterStepsWorkflowGithub,
+  ResultadoRegistrarOuPromoverIssueSentry,
   ResultadoSincronizarEstadoIssueGithub,
 } from "./cliente_notificacao_fake.ts";
 import {
-  ICONE_EMERGENCIA_WEBP_BASE64,
-  ICONE_FEEDBACK_BUGS_WEBP_BASE64,
-  URL_ICONE_EMERGENCIA,
-  URL_ICONE_FEEDBACK_BUGS,
+  ICONE_BUGS_PRE_PROD_WEBP_BASE64,
+  ICONE_COMUNIDADE_PRS_WEBP_BASE64,
+  ICONE_INCIDENTES_PROD_WEBP_BASE64,
+  URL_ICONE_BUGS_PRE_PROD,
+  URL_ICONE_COMUNIDADE_PRS,
+  URL_ICONE_INCIDENTES_PROD,
 } from "./icones_alertas_webp.ts";
+import { VerificadorLojasPublicacaoHttp } from "./verificador_lojas_publicacao.ts";
+import { InterfaceVerificadorLojasPublicacao } from "./verificador_lojas_publicacao_fake.ts";
 import * as Sentry from "@sentry/cloudflare";
 
 export interface KvNamespaceCompativel {
@@ -69,21 +84,29 @@ export interface AmbienteAlertas {
   CANAL_ALERTAS_ATIVO?: "discord" | "whatsapp" | "ambos";
   DISCORD_WEBHOOK_EMERGENCIAS_URL?: string;
   DISCORD_WEBHOOK_BUGS_URL?: string;
+  DISCORD_WEBHOOK_COMUNIDADE_URL?: string;
   NTFY_BASE_URL?: string;
-  NTFY_TOPICO_EMERGENCIAS?: string;
-  NTFY_TOPICO_BUGS?: string;
+  NTFY_TOPICO_INCIDENTES_PROD?: string;
+  NTFY_TOPICO_BUGS_PRE_PROD?: string;
+  NTFY_TOPICO_COMUNIDADE_PRS?: string;
   NTFY_API_TOKEN?: string;
   WAHA_BASE_URL?: string;
   WAHA_API_KEY?: string;
   WAHA_SESSION?: string;
   WHATSAPP_GRUPO_EMERGENCIAS_ID?: string;
   WHATSAPP_GRUPO_BUGS_ID?: string;
+  WHATSAPP_GRUPO_COMUNIDADE_ID?: string;
   SENTRY_WEBHOOK_SECRET: string;
   SENTRY_API_TOKEN?: string;
   GITHUB_WEBHOOK_SECRET: string;
   ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID?: string;
   ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY?: string;
   ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID?: string;
+  ANDROID_PLAY_STORE_CONFIG_JSON?: string;
+  APPSTORE_KEY_ID?: string;
+  APPSTORE_ISSUER_ID?: string;
+  APPSTORE_PRIVATE_KEY?: string;
+  APPSTORE_APP_IDS_JSON?: string;
   RESEND_API_KEY: string;
   EMAIL_REMETENTE_ALERTA?: string;
   EMAIL_DESTINATARIO_FALLBACK?: string;
@@ -95,6 +118,7 @@ export interface AmbienteAlertas {
   clienteResend?: InterfaceClienteResend;
   clienteGithubApp?: InterfaceClienteGithubApp;
   clienteSentry?: InterfaceClienteSentry;
+  verificadorLojas?: InterfaceVerificadorLojasPublicacao;
   filaRetentativas?: InterfaceFilaRetentativas;
 }
 
@@ -104,6 +128,45 @@ const CABECALHOS_PADRAO: Record<string, string> = {
   "Access-Control-Allow-Headers":
     "Content-Type, sentry-hook-signature, sentry-hook-resource, x-hub-signature-256, x-github-event",
 };
+
+interface ConfiguracaoCanalDestino {
+  urlDiscord?: string;
+  topicoNtfy?: string;
+  chatIdWaha?: string;
+  iconeUrl: string;
+  tagsNtfy: string[];
+}
+
+function obterConfiguracaoCanal(
+  categoria: CategoriaCanalAlerta,
+  env: AmbienteAlertas,
+): ConfiguracaoCanalDestino {
+  if (categoria === "incidentes_prod") {
+    return {
+      urlDiscord: env.DISCORD_WEBHOOK_EMERGENCIAS_URL,
+      topicoNtfy: env.NTFY_TOPICO_INCIDENTES_PROD,
+      chatIdWaha: env.WHATSAPP_GRUPO_EMERGENCIAS_ID,
+      iconeUrl: URL_ICONE_INCIDENTES_PROD,
+      tagsNtfy: ["rotating_light", "aresta-incidentes-prod"],
+    };
+  }
+  if (categoria === "bugs_pre_prod") {
+    return {
+      urlDiscord: env.DISCORD_WEBHOOK_BUGS_URL,
+      topicoNtfy: env.NTFY_TOPICO_BUGS_PRE_PROD,
+      chatIdWaha: env.WHATSAPP_GRUPO_BUGS_ID,
+      iconeUrl: URL_ICONE_BUGS_PRE_PROD,
+      tagsNtfy: ["test_tube", "aresta-bugs-pre-prod"],
+    };
+  }
+  return {
+    urlDiscord: env.DISCORD_WEBHOOK_COMUNIDADE_URL,
+    topicoNtfy: env.NTFY_TOPICO_COMUNIDADE_PRS,
+    chatIdWaha: env.WHATSAPP_GRUPO_COMUNIDADE_ID,
+    iconeUrl: URL_ICONE_COMUNIDADE_PRS,
+    tagsNtfy: ["speech_balloon", "aresta-comunidade-prs"],
+  };
+}
 
 /**
  * Formata o texto para envio ao mural do Discord sem menções sonoras (`@everyone`),
@@ -119,8 +182,6 @@ export function formatarTextoMuralDiscord(texto: string): string {
 
 /**
  * Implementação HTTP real do cliente Discord Incoming Webhook (`POST <webhook_url>?wait=true`).
- * Opera como mural silencioso (`allowed_mentions: { parse: [] }`), aplica `avatar_url` por categoria
- * e resolve o link direto da mensagem criada no Discord (`https://discord.com/channels/<guild>/<channel>/<msg>`).
  */
 export class ClienteDiscordHttp implements InterfaceClienteDiscord {
   private readonly fetchImpl: typeof fetch;
@@ -135,17 +196,13 @@ export class ClienteDiscordHttp implements InterfaceClienteDiscord {
     if (emCache) {
       return emCache;
     }
-    try {
-      const resInfo = await this.fetchImpl(urlWebhookBase, { method: "GET" });
-      if (resInfo.ok) {
-        const dadosInfo = (await resInfo.json()) as { guild_id?: string };
-        if (dadosInfo?.guild_id) {
-          this.cacheGuildIdPorWebhook.set(urlWebhookBase, dadosInfo.guild_id);
-          return dadosInfo.guild_id;
-        }
+    const resInfo = await this.fetchImpl(urlWebhookBase, { method: "GET" });
+    if (resInfo.ok) {
+      const dadosInfo = (await resInfo.json()) as { guild_id?: string };
+      if (dadosInfo.guild_id) {
+        this.cacheGuildIdPorWebhook.set(urlWebhookBase, dadosInfo.guild_id);
+        return dadosInfo.guild_id;
       }
-    } catch {
-      // Se não for possível obter metadados do webhook, prossegue sem urlMensagem
     }
     return null;
   }
@@ -161,9 +218,7 @@ export class ClienteDiscordHttp implements InterfaceClienteDiscord {
 
       const resposta = await this.fetchImpl(urlComWait, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           content: conteudoAjustado,
           allowed_mentions: { parse: [] },
@@ -181,21 +236,15 @@ export class ClienteDiscordHttp implements InterfaceClienteDiscord {
       }
 
       let urlMensagem: string | undefined;
-      if (resposta.status === 200) {
-        try {
-          const dadosMsg = (await resposta.json()) as {
-            id?: string;
-            channel_id?: string;
-            guild_id?: string;
-          };
-          if (dadosMsg?.id && dadosMsg?.channel_id) {
-            const guildId = dadosMsg.guild_id || (await this.obterGuildIdWebhook(urlBaseSemQuery));
-            if (guildId) {
-              urlMensagem = `https://discord.com/channels/${guildId}/${dadosMsg.channel_id}/${dadosMsg.id}`;
-            }
-          }
-        } catch {
-          // Caso a resposta 200 não possua corpo JSON
+      const dadosMsg = (await resposta.json()) as {
+        id?: string;
+        channel_id?: string;
+        guild_id?: string;
+      };
+      if (dadosMsg.id && dadosMsg.channel_id) {
+        const guildId = dadosMsg.guild_id || (await this.obterGuildIdWebhook(urlBaseSemQuery));
+        if (guildId) {
+          urlMensagem = `https://discord.com/channels/${guildId}/${dadosMsg.channel_id}/${dadosMsg.id}`;
         }
       }
 
@@ -216,8 +265,7 @@ export class ClienteDiscordHttp implements InterfaceClienteDiscord {
 }
 
 /**
- * Implementação HTTP real do cliente `ntfy` (`POST <urlBase>`) para notificações push móveis
- * dedicadas com prioridade por categoria, ícone WebP customizado e botões de ação clicáveis.
+ * Implementação HTTP real do cliente `ntfy` (`POST <urlBase>`).
  */
 export class ClienteNtfyHttp implements InterfaceClienteNtfy {
   private readonly fetchImpl: typeof fetch;
@@ -382,7 +430,7 @@ export class ClienteResendHttp implements InterfaceClienteResend {
 }
 
 /**
- * Implementação HTTP real do cliente da API do Sentry (`PUT https://sentry.io/api/0/issues/{id}/`).
+ * Implementação HTTP real do cliente da API do Sentry (`PUT /issues/{id}/` e `GET /issues/{id}/events/latest/`).
  */
 export class ClienteSentryHttp implements InterfaceClienteSentry {
   private readonly fetchImpl: typeof fetch;
@@ -403,9 +451,7 @@ export class ClienteSentryHttp implements InterfaceClienteSentry {
             "Authorization": `Bearer ${opcoes.tokenApi}`,
             "Content-Type": "application/json",
           },
-          body: JSON.stringify({
-            status: opcoes.novoStatus,
-          }),
+          body: JSON.stringify({ status: opcoes.novoStatus }),
         },
       );
 
@@ -431,24 +477,52 @@ export class ClienteSentryHttp implements InterfaceClienteSentry {
       };
     }
   }
+
+  async obterEventoMaisRecenteIssue(
+    opcoes: OpcoesObterEventoRecenteSentry,
+  ): Promise<ResultadoObterEventoRecenteSentry> {
+    try {
+      const resposta = await this.fetchImpl(
+        `https://sentry.io/api/0/issues/${opcoes.idIssueSentry}/events/latest/`,
+        {
+          method: "GET",
+          headers: {
+            "Authorization": `Bearer ${opcoes.tokenApi}`,
+            "Accept": "application/json",
+          },
+        },
+      );
+
+      if (!resposta.ok) {
+        const detalhe = await resposta.text();
+        return {
+          sucesso: false,
+          statusHttp: resposta.status,
+          erro: `HTTP ${resposta.status}: ${detalhe}`,
+        };
+      }
+
+      const evento = (await resposta.json()) as Record<string, any>;
+      return {
+        sucesso: true,
+        statusHttp: resposta.status,
+        evento,
+      };
+    } catch (erro: unknown) {
+      const msg = erro instanceof Error ? erro.message : String(erro);
+      return {
+        sucesso: false,
+        statusHttp: 0,
+        erro: msg,
+      };
+    }
+  }
 }
 
-/**
- * Codifica um tamanho ASN.1 DER para construção de cabeçalhos PKCS#8.
- */
-function codificarTamanhoDer(tamanho: number): number[] {
-  if (tamanho < 128) {
-    return [tamanho];
-  }
-  if (tamanho < 256) {
-    return [0x81, tamanho];
-  }
+function codificarTamanhoDerRsa(tamanho: number): number[] {
   return [0x82, (tamanho >> 8) & 0xff, tamanho & 0xff];
 }
 
-/**
- * Envolve uma chave privada RSA PKCS#1 (DER) no envelope ASN.1 PKCS#8 exigido pelo `crypto.subtle`.
- */
 function envolverPkcs1EmPkcs8(pkcs1Bytes: Uint8Array): Uint8Array {
   const versao = [0x02, 0x01, 0x00];
   const oidRsa = [
@@ -456,10 +530,10 @@ function envolverPkcs1EmPkcs8(pkcs1Bytes: Uint8Array): Uint8Array {
     0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01,
     0x05, 0x00,
   ];
-  const cabecalhoOctetString = [0x04, ...codificarTamanhoDer(pkcs1Bytes.length)];
+  const cabecalhoOctetString = [0x04, ...codificarTamanhoDerRsa(pkcs1Bytes.length)];
   const tamanhoInterno =
     versao.length + oidRsa.length + cabecalhoOctetString.length + pkcs1Bytes.length;
-  const cabecalhoSequencia = [0x30, ...codificarTamanhoDer(tamanhoInterno)];
+  const cabecalhoSequencia = [0x30, ...codificarTamanhoDerRsa(tamanhoInterno)];
 
   const resultado = new Uint8Array(cabecalhoSequencia.length + tamanhoInterno);
   let offset = 0;
@@ -475,9 +549,6 @@ function envolverPkcs1EmPkcs8(pkcs1Bytes: Uint8Array): Uint8Array {
   return resultado;
 }
 
-/**
- * Codifica bytes ou string em Base64URL (RFC 7515) para tokens JWT.
- */
 function codificarBase64Url(entrada: Uint8Array | string): string {
   const bytes = typeof entrada === "string" ? new TextEncoder().encode(entrada) : entrada;
   let binario = "";
@@ -538,13 +609,24 @@ export async function gerarJwtGithubApp(
 }
 
 /**
- * Implementação HTTP real do cliente GitHub App (`Aresta Climb Bot`) para criação e sincronização de Issues.
+ * Implementação HTTP real do cliente GitHub App (`Aresta Climb Bot`) para criação,
+ * sincronização de paleta de labels e promoção monotônica de Issues.
  */
 export class ClienteGithubAppHttp implements InterfaceClienteGithubApp {
   private readonly fetchImpl: typeof fetch;
+  private readonly repositoriosComPaletaSincronizada = new Set<string>();
 
   constructor(fetchImpl: typeof fetch = globalThis.fetch.bind(globalThis)) {
     this.fetchImpl = fetchImpl;
+  }
+
+  private montarHeadersGithub(token: string): Record<string, string> {
+    return {
+      "Authorization": `Bearer ${token}`,
+      "Accept": "application/vnd.github+json",
+      "User-Agent": "aresta-alertas-worker",
+      "X-GitHub-Api-Version": "2022-11-28",
+    };
   }
 
   private async obterTokenInstalacao(
@@ -557,12 +639,7 @@ export class ClienteGithubAppHttp implements InterfaceClienteGithubApp {
       `https://api.github.com/app/installations/${installationId}/access_tokens`,
       {
         method: "POST",
-        headers: {
-          "Authorization": `Bearer ${jwt}`,
-          "Accept": "application/vnd.github+json",
-          "User-Agent": "aresta-alertas-worker",
-          "X-GitHub-Api-Version": "2022-11-28",
-        },
+        headers: this.montarHeadersGithub(jwt),
       },
     );
 
@@ -575,6 +652,51 @@ export class ClienteGithubAppHttp implements InterfaceClienteGithubApp {
     return dados.token || "";
   }
 
+  private async sincronizarPaletaLabelsRepositorio(
+    token: string,
+    repositorio: string,
+  ): Promise<void> {
+    if (this.repositoriosComPaletaSincronizada.has(repositorio)) {
+      return;
+    }
+
+    const headersJson = {
+      ...this.montarHeadersGithub(token),
+      "Content-Type": "application/json",
+    };
+
+    for (const def of PALETA_LABELS_GITHUB) {
+      const resPost = await this.fetchImpl(
+        `https://api.github.com/repos/${repositorio}/labels`,
+        {
+          method: "POST",
+          headers: headersJson,
+          body: JSON.stringify({
+            name: def.nome,
+            color: def.corHex,
+            description: def.descricao,
+          }),
+        },
+      );
+
+      if (resPost.status === 422) {
+        await this.fetchImpl(
+          `https://api.github.com/repos/${repositorio}/labels/${encodeURIComponent(def.nome)}`,
+          {
+            method: "PATCH",
+            headers: headersJson,
+            body: JSON.stringify({
+              color: def.corHex,
+              description: def.descricao,
+            }),
+          },
+        );
+      }
+    }
+
+    this.repositoriosComPaletaSincronizada.add(repositorio);
+  }
+
   async criarIssueEmergencia(opcoes: OpcoesCriarIssueGithub): Promise<ResultadoCriarIssueGithub> {
     try {
       const token = await this.obterTokenInstalacao(
@@ -582,20 +704,11 @@ export class ClienteGithubAppHttp implements InterfaceClienteGithubApp {
         opcoes.privateKey,
         opcoes.installationId,
       );
-
-      const headersPadrao = {
-        "Authorization": `Bearer ${token}`,
-        "Accept": "application/vnd.github+json",
-        "User-Agent": "aresta-alertas-worker",
-        "X-GitHub-Api-Version": "2022-11-28",
-      };
+      const headersPadrao = this.montarHeadersGithub(token);
 
       const resLista = await this.fetchImpl(
         `https://api.github.com/repos/${opcoes.repositorio}/issues?state=open&per_page=100`,
-        {
-          method: "GET",
-          headers: headersPadrao,
-        },
+        { method: "GET", headers: headersPadrao },
       );
 
       if (!resLista.ok) {
@@ -613,24 +726,19 @@ export class ClienteGithubAppHttp implements InterfaceClienteGithubApp {
         html_url?: string;
         pull_request?: unknown;
       }>;
-      const issueExistente = Array.isArray(itensAbertos)
-        ? itensAbertos.find(
-          (item) =>
-            !item?.pull_request &&
-            item?.title === opcoes.titulo &&
-            typeof item?.number === "number",
-        )
-        : undefined;
+      const issueExistente = itensAbertos.find(
+        (item) =>
+          !item.pull_request &&
+          item.title === opcoes.titulo &&
+          typeof item.number === "number",
+      );
 
       if (issueExistente && typeof issueExistente.number === "number") {
         const resComentario = await this.fetchImpl(
           `https://api.github.com/repos/${opcoes.repositorio}/issues/${issueExistente.number}/comments`,
           {
             method: "POST",
-            headers: {
-              ...headersPadrao,
-              "Content-Type": "application/json",
-            },
+            headers: { ...headersPadrao, "Content-Type": "application/json" },
             body: JSON.stringify({
               body: `### 🔄 Nova Ocorrência Detectada\n\n${opcoes.corpo}`,
             }),
@@ -661,10 +769,7 @@ export class ClienteGithubAppHttp implements InterfaceClienteGithubApp {
         `https://api.github.com/repos/${opcoes.repositorio}/issues`,
         {
           method: "POST",
-          headers: {
-            ...headersPadrao,
-            "Content-Type": "application/json",
-          },
+          headers: { ...headersPadrao, "Content-Type": "application/json" },
           body: JSON.stringify({
             title: opcoes.titulo,
             body: opcoes.corpo,
@@ -700,6 +805,172 @@ export class ClienteGithubAppHttp implements InterfaceClienteGithubApp {
     }
   }
 
+  async registrarOuPromoverIssueSentry(
+    opcoes: OpcoesRegistrarOuPromoverIssueSentry,
+  ): Promise<ResultadoRegistrarOuPromoverIssueSentry> {
+    try {
+      const cls = opcoes.classificacao;
+      const token = await this.obterTokenInstalacao(
+        opcoes.clientId,
+        opcoes.privateKey,
+        opcoes.installationId,
+      );
+      const headersPadrao = this.montarHeadersGithub(token);
+      const headersJson = { ...headersPadrao, "Content-Type": "application/json" };
+
+      await this.sincronizarPaletaLabelsRepositorio(token, cls.repositorio);
+
+      let issueEncontrada: {
+        number: number;
+        title?: string;
+        state?: string;
+        html_url?: string;
+        labels?: Array<{ name?: string } | string>;
+      } | undefined;
+
+      if (cls.idIssueSentry) {
+        const query = encodeURIComponent(
+          `repo:${cls.repositorio} is:issue in:body "issues/${cls.idIssueSentry}"`,
+        );
+        const resBusca = await this.fetchImpl(
+          `https://api.github.com/search/issues?q=${query}`,
+          { method: "GET", headers: headersPadrao },
+        );
+        if (!resBusca.ok) {
+          const detalhe = await resBusca.text();
+          return {
+            sucesso: false,
+            statusHttp: resBusca.status,
+            erro: `HTTP ${resBusca.status} ao buscar issue por ID Sentry: ${detalhe}`,
+          };
+        }
+        const dadosBusca = (await resBusca.json()) as {
+          items?: Array<{
+            number: number;
+            title?: string;
+            state?: string;
+            html_url?: string;
+            labels?: Array<{ name?: string } | string>;
+          }>;
+        };
+        issueEncontrada = (dadosBusca.items ?? [])[0];
+      }
+
+      if (!issueEncontrada) {
+        const resCriacao = await this.fetchImpl(
+          `https://api.github.com/repos/${cls.repositorio}/issues`,
+          {
+            method: "POST",
+            headers: headersJson,
+            body: JSON.stringify({
+              title: cls.tituloIssue,
+              body: cls.corpoIssueMarkdown,
+              labels: cls.labels,
+            }),
+          },
+        );
+        if (!resCriacao.ok) {
+          const detalhe = await resCriacao.text();
+          return {
+            sucesso: false,
+            statusHttp: resCriacao.status,
+            erro: `HTTP ${resCriacao.status}: ${detalhe}`,
+          };
+        }
+        const criada = (await resCriacao.json()) as { number?: number; html_url?: string };
+        return {
+          sucesso: true,
+          statusHttp: resCriacao.status,
+          numeroIssue: criada.number,
+          urlIssue: criada.html_url,
+          acaoRealizada: "criada",
+          houvePromocao: false,
+          tituloFinal: cls.tituloIssue,
+          labelsFinais: [...cls.labels],
+          canalAlertaEfetivo: cls.canalDestino,
+          prioridadeNtfyEfetiva: cls.prioridadeNtfy,
+        };
+      }
+
+      const labelsAtuais = (issueEncontrada.labels ?? [])
+        .map((l) => String(typeof l === "string" ? l : l.name ?? "").trim())
+        .filter(Boolean);
+      const tituloAtual = String(issueEncontrada.title ?? "");
+      const estavaFechada = issueEncontrada.state === "closed";
+
+      const avaliacao = avaliarPromocaoMonotonicaIssue(
+        { tituloAtual, labelsAtuais },
+        cls,
+      );
+
+      if (estavaFechada || avaliacao.houvePromocao) {
+        const resPatch = await this.fetchImpl(
+          `https://api.github.com/repos/${cls.repositorio}/issues/${issueEncontrada.number}`,
+          {
+            method: "PATCH",
+            headers: headersJson,
+            body: JSON.stringify({
+              state: "open",
+              title: avaliacao.tituloFinal,
+              labels: avaliacao.labelsFinais,
+            }),
+          },
+        );
+        if (!resPatch.ok) {
+          const detalhe = await resPatch.text();
+          return {
+            sucesso: false,
+            statusHttp: resPatch.status,
+            erro: `HTTP ${resPatch.status} ao atualizar issue #${issueEncontrada.number}: ${detalhe}`,
+          };
+        }
+      }
+
+      const resComentario = await this.fetchImpl(
+        `https://api.github.com/repos/${cls.repositorio}/issues/${issueEncontrada.number}/comments`,
+        {
+          method: "POST",
+          headers: headersJson,
+          body: JSON.stringify({ body: avaliacao.comentarioMarkdown }),
+        },
+      );
+      if (!resComentario.ok) {
+        const detalhe = await resComentario.text();
+        return {
+          sucesso: false,
+          statusHttp: resComentario.status,
+          erro: `HTTP ${resComentario.status} ao comentar issue #${issueEncontrada.number}: ${detalhe}`,
+        };
+      }
+
+      const acaoRealizada: AcaoIssueSentryGithub = estavaFechada
+        ? (avaliacao.houvePromocao ? "reaberta_e_promovida" : "reaberta_mantida")
+        : (avaliacao.houvePromocao ? "promovida_aberta" : "comentada_aberta");
+
+      return {
+        sucesso: true,
+        statusHttp: 200,
+        numeroIssue: issueEncontrada.number,
+        urlIssue:
+          issueEncontrada.html_url ||
+          `https://github.com/${cls.repositorio}/issues/${issueEncontrada.number}`,
+        acaoRealizada,
+        houvePromocao: avaliacao.houvePromocao,
+        tituloFinal: avaliacao.tituloFinal,
+        labelsFinais: avaliacao.labelsFinais,
+        canalAlertaEfetivo: avaliacao.canalAlertaEfetivo,
+        prioridadeNtfyEfetiva: avaliacao.prioridadeNtfyEfetiva,
+      };
+    } catch (erro: unknown) {
+      const msg = erro instanceof Error ? erro.message : String(erro);
+      return {
+        sucesso: false,
+        statusHttp: 0,
+        erro: msg,
+      };
+    }
+  }
+
   async sincronizarEstadoIssuePorIdSentry(
     opcoes: OpcoesSincronizarEstadoIssueGithub,
   ): Promise<ResultadoSincronizarEstadoIssueGithub> {
@@ -709,21 +980,14 @@ export class ClienteGithubAppHttp implements InterfaceClienteGithubApp {
         opcoes.privateKey,
         opcoes.installationId,
       );
+      const headersPadrao = this.montarHeadersGithub(token);
 
       const query = encodeURIComponent(
         `org:aresta-climb is:issue in:body "issues/${opcoes.idIssueSentry}"`,
       );
       const resBusca = await this.fetchImpl(
         `https://api.github.com/search/issues?q=${query}`,
-        {
-          method: "GET",
-          headers: {
-            "Authorization": `Bearer ${token}`,
-            "Accept": "application/vnd.github+json",
-            "User-Agent": "aresta-alertas-worker",
-            "X-GitHub-Api-Version": "2022-11-28",
-          },
-        },
+        { method: "GET", headers: headersPadrao },
       );
 
       if (!resBusca.ok) {
@@ -740,26 +1004,17 @@ export class ClienteGithubAppHttp implements InterfaceClienteGithubApp {
       const dadosBusca = (await resBusca.json()) as {
         items?: Array<{ number: number; repository_url: string; state?: string }>;
       };
-      const itens = Array.isArray(dadosBusca.items) ? dadosBusca.items : [];
+      const itens = dadosBusca.items ?? [];
       let atualizadas = 0;
 
       for (const item of itens) {
-        if (item.state && item.state === opcoes.novoEstado) {
+        if (item.state === opcoes.novoEstado) {
           continue;
         }
-        const urlIssueApi = `${item.repository_url}/issues/${item.number}`;
-        const resPatch = await this.fetchImpl(urlIssueApi, {
+        const resPatch = await this.fetchImpl(`${item.repository_url}/issues/${item.number}`, {
           method: "PATCH",
-          headers: {
-            "Authorization": `Bearer ${token}`,
-            "Accept": "application/vnd.github+json",
-            "Content-Type": "application/json",
-            "User-Agent": "aresta-alertas-worker",
-            "X-GitHub-Api-Version": "2022-11-28",
-          },
-          body: JSON.stringify({
-            state: opcoes.novoEstado,
-          }),
+          headers: { ...headersPadrao, "Content-Type": "application/json" },
+          body: JSON.stringify({ state: opcoes.novoEstado }),
         });
         if (resPatch.ok) {
           atualizadas++;
@@ -796,15 +1051,7 @@ export class ClienteGithubAppHttp implements InterfaceClienteGithubApp {
 
       const resJobs = await this.fetchImpl(
         `https://api.github.com/repos/${opcoes.repositorio}/actions/runs/${opcoes.runId}/jobs`,
-        {
-          method: "GET",
-          headers: {
-            "Authorization": `Bearer ${token}`,
-            "Accept": "application/vnd.github+json",
-            "User-Agent": "aresta-alertas-worker",
-            "X-GitHub-Api-Version": "2022-11-28",
-          },
-        },
+        { method: "GET", headers: this.montarHeadersGithub(token) },
       );
 
       if (!resJobs.ok) {
@@ -818,21 +1065,18 @@ export class ClienteGithubAppHttp implements InterfaceClienteGithubApp {
       }
 
       const dadosJobs = (await resJobs.json()) as {
-        jobs?: Array<{
-          steps?: Array<{ name?: string; conclusion?: string }>;
-        }>;
+        jobs?: Array<{ steps?: Array<{ name?: string; conclusion?: string }> }>;
       };
       const nomesStepsFalhos: string[] = [];
-      for (const job of dadosJobs.jobs || []) {
-        for (const step of job.steps || []) {
+      for (const job of dadosJobs.jobs ?? []) {
+        for (const step of job.steps ?? []) {
           if (
-            step.conclusion === "failure" ||
-            step.conclusion === "timed_out" ||
-            step.conclusion === "cancelled"
+            (step.conclusion === "failure" ||
+              step.conclusion === "timed_out" ||
+              step.conclusion === "cancelled") &&
+            step.name
           ) {
-            if (step.name) {
-              nomesStepsFalhos.push(step.name);
-            }
+            nomesStepsFalhos.push(step.name);
           }
         }
       }
@@ -860,7 +1104,7 @@ export class ClienteGithubAppHttp implements InterfaceClienteGithubApp {
 export class FilaRetentativasKv implements InterfaceFilaRetentativas {
   private readonly kv: KvNamespaceCompativel;
   private static readonly PREFIXO = "retentativa:";
-  private static readonly TTL_SEGUNDOS = 86400; // 24 horas
+  private static readonly TTL_SEGUNDOS = 86400;
 
   constructor(kv: KvNamespaceCompativel) {
     this.kv = kv;
@@ -916,9 +1160,6 @@ export async function assinarHmacSha256Hex(
     .join("");
 }
 
-/**
- * Compara duas strings em tempo constante para mitigar ataques de timing.
- */
 function compararTempoConstante(a: string, b: string): boolean {
   if (a.length !== b.length) {
     return false;
@@ -931,231 +1172,49 @@ function compararTempoConstante(a: string, b: string): boolean {
 }
 
 interface NotificacaoClassificada {
-  categoria: "emergencias" | "bugs";
-  grupoId?: string;
+  categoria: CategoriaCanalAlerta;
+  prioridadeNtfy: 1 | 2 | 3 | 4 | 5;
   assuntoFallback: string;
   texto: string;
   urlOrigem?: string;
   urlDiscussaoGithub?: string;
-  dadosIssueEmergencia?: {
+  dadosIssueOperacional?: {
     repositorio: string;
     titulo: string;
     corpo: string;
     labels: string[];
   };
+  classificacaoSentry?: ClassificacaoSentryCompleta;
 }
 
-/**
- * Resolve o repositório da organização `aresta-climb` correspondente a um serviço/projeto do Sentry.
- */
-function resolverRepositorioPorServicoSentry(servicoTag: string): string {
-  const tagNormalizada = servicoTag.toLowerCase();
-  if (
-    tagNormalizada.includes("backend") ||
-    tagNormalizada.includes("worker") ||
-    tagNormalizada.includes("alertas") ||
-    tagNormalizada.includes("supabase") ||
-    tagNormalizada === "4512313384239104"
-  ) {
-    return "aresta-climb/aresta_backend";
-  }
-  if (
-    tagNormalizada.includes("arestaclimb-com") ||
-    tagNormalizada.includes("arestaclimb.com") ||
-    tagNormalizada.includes("aresta-web") ||
-    tagNormalizada.includes("site") ||
-    tagNormalizada === "4512313437913088"
-  ) {
-    return "aresta-climb/arestaclimb.com";
-  }
-  if (tagNormalizada.includes("db") || tagNormalizada.includes("editor")) {
-    return "aresta-climb/aresta_db";
-  }
-  if (tagNormalizada.includes("fixalog") || tagNormalizada.includes("fixlog")) {
-    return "aresta-climb/fixalog";
-  }
-  return "aresta-climb/aresta_app";
-}
-
-/**
- * Classifica e formata um webhook do Sentry para envio apenas se for Emergência
- * (Crash Fatal, Spike de Metric Alert ou Queda de Uptime).
- */
-function classificarWebhookSentry(
-  recurso: string,
-  payload: Record<string, any>,
-  env: AmbienteAlertas,
-): NotificacaoClassificada | null {
-  const acao = String(payload?.action || "");
-
-  // 1. Spike ou Alerta de Métrica / Uptime
-  if (
-    recurso === "metric_alert" &&
-    (acao === "critical" || acao === "warning" || acao === "triggered")
-  ) {
-    const dados = payload?.data || {};
-    const titulo = dados.description_title || "Alerta Crítico de Métrica / Spike";
-    const detalhe = dados.description_text || "Anomalia de volume de erros ou latência detectada.";
-    const url = dados.web_url || "https://aresta-climb.sentry.io/alerts/";
-    const repositorio = resolverRepositorioPorServicoSentry(titulo);
-
-    return {
-      categoria: "emergencias",
-      grupoId: env.WHATSAPP_GRUPO_EMERGENCIAS_ID,
-      assuntoFallback: `[CONTINGÊNCIA ALERTA] 🚨 ${titulo}`,
-      urlOrigem: url,
-      texto: [
-        `🚨 *[EMERGÊNCIA] ${titulo}*`,
-        `• *Detalhe:* ${detalhe}`,
-        `• *Painel Sentry:* ${url}`,
-      ].join("\n"),
-      dadosIssueEmergencia: {
-        repositorio,
-        titulo: `🚨 [EMERGÊNCIA] ${titulo}`,
-        corpo: [
-          "### 🚨 Alerta de Métrica / Spike Detectado no Sentry",
-          "",
-          `- **Alerta:** ${titulo}`,
-          `- **Detalhe:** ${detalhe}`,
-          `- **Painel Sentry:** ${url}`,
-        ].join("\n"),
-        labels: ["emergencia"],
-      },
-    };
-  }
-
-  // 2a. Issue Fatal no Sentry (recurso === "issue" && (acao === "created" || acao === "unresolved") && level === "fatal")
-  const issueSentry = payload?.data?.issue;
-  if (
-    recurso === "issue" &&
-    (acao === "created" || acao === "unresolved") &&
-    issueSentry &&
-    String(issueSentry.level || "").toLowerCase() === "fatal"
-  ) {
-    const idIssueSentry = String(issueSentry.id || "");
-    const titulo = String(issueSentry.title || "Exceção Fatal em Produção");
-    const url = String(
-      issueSentry.web_url ||
-        (idIssueSentry
-          ? `https://aresta-climb.sentry.io/issues/${idIssueSentry}/`
-          : "https://aresta-climb.sentry.io/issues/"),
-    );
-    const servicoTag = String(
-      issueSentry.project?.slug ||
-        issueSentry.project?.name ||
-        issueSentry.project?.id ||
-        payload?.project_slug ||
-        payload?.project ||
-        "ecossistema-aresta",
-    );
-    const repositorio = resolverRepositorioPorServicoSentry(servicoTag);
-
-    return {
-      categoria: "emergencias",
-      grupoId: env.WHATSAPP_GRUPO_EMERGENCIAS_ID,
-      assuntoFallback: `[CONTINGÊNCIA ALERTA] 🚨 Crash Fatal em ${servicoTag}`,
-      urlOrigem: url,
-      texto: [
-        `🚨 *[EMERGÊNCIA] Crash Fatal em ${servicoTag}: ${titulo}*`,
-        `• *Serviço:* \`${servicoTag}\``,
-        `• *Erro:* ${titulo}`,
-        `• *Investigação Sentry:* ${url}`,
-      ].join("\n"),
-      dadosIssueEmergencia: {
-        repositorio,
-        titulo: `🚨 [EMERGÊNCIA] Crash Fatal (${servicoTag}): ${titulo}`,
-        corpo: [
-          "### 🚨 Crash Fatal Detectado pelo Sentry",
-          "",
-          `- **Serviço:** \`${servicoTag}\``,
-          `- **Erro:** ${titulo}`,
-          `- **Investigação Sentry:** ${url}`,
-        ].join("\n"),
-        labels: ["emergencia"],
-      },
-    };
-  }
-
-  // 2b. Crash Fatal ou Evento de Emergência (recurso === "event_alert")
-  const evento = payload?.data?.event;
-  if (evento && (evento.level === "fatal" || acao === "triggered")) {
-    const titulo = evento.title || "Exceção Fatal em Produção";
-    const url = evento.web_url || "https://aresta-climb.sentry.io/issues/";
-    const tagsLista: Array<[string, string]> = Array.isArray(evento.tags) ? evento.tags : [];
-    const servicoTag = tagsLista.find((t) => t[0] === "service")?.[1] || "ecossistema-aresta";
-    const repositorio = resolverRepositorioPorServicoSentry(servicoTag);
-
-    return {
-      categoria: "emergencias",
-      grupoId: env.WHATSAPP_GRUPO_EMERGENCIAS_ID,
-      assuntoFallback: `[CONTINGÊNCIA ALERTA] 🚨 Crash Fatal em ${servicoTag}`,
-      urlOrigem: url,
-      texto: [
-        `🚨 *[EMERGÊNCIA] Crash Fatal em ${servicoTag}: ${titulo}*`,
-        `• *Serviço:* \`${servicoTag}\``,
-        `• *Erro:* ${titulo}`,
-        `• *Investigação Sentry:* ${url}`,
-      ].join("\n"),
-      dadosIssueEmergencia: {
-        repositorio,
-        titulo: `🚨 [EMERGÊNCIA] Crash Fatal (${servicoTag}): ${titulo}`,
-        corpo: [
-          "### 🚨 Crash Fatal Detectado pelo Sentry",
-          "",
-          `- **Serviço:** \`${servicoTag}\``,
-          `- **Erro:** ${titulo}`,
-          `- **Investigação Sentry:** ${url}`,
-        ].join("\n"),
-        labels: ["emergencia"],
-      },
-    };
-  }
-
-  return null;
-}
-
-/**
- * Extrai eventual link de Issue do Sentry presente no corpo de uma GitHub Issue.
- */
 function extrairLinkSentryDoCorpo(corpoIssue: string): string | null {
   const match = corpoIssue.match(/https:\/\/[a-zA-Z0-9.-]*sentry\.io\/issues\/[0-9]+\/?/);
   return match ? match[0] : null;
 }
 
-/**
- * Extrai o ID numérico da Issue do Sentry presente em um link no corpo de uma GitHub Issue.
- */
 function extrairIdIssueSentryDoCorpo(corpoIssue: string): string | null {
   const match = corpoIssue.match(/https:\/\/[a-zA-Z0-9.-]*sentry\.io\/issues\/([0-9]+)\/?/);
   return match ? match[1] : null;
 }
 
-/**
- * Verifica se a lista de labels de uma GitHub Issue contém a etiqueta `emergencia`.
- */
-function possuiLabelEmergencia(labelsBrutas: unknown): boolean {
+function extrairNomesLabelsNormalizados(labelsBrutas: unknown): Set<string> {
+  const conjunto = new Set<string>();
   if (!Array.isArray(labelsBrutas)) {
-    return false;
+    return conjunto;
   }
-  return labelsBrutas.some((l: any) => {
-    const nome = String(typeof l === "string" ? l : l?.name || "").toLowerCase().trim();
-    return nome === "emergencia" || nome === "emergência";
-  });
+  for (const l of labelsBrutas) {
+    const nome = String(typeof l === "string" ? l : l?.name ?? "").toLowerCase().trim();
+    if (nome) {
+      conjunto.add(nome);
+    }
+  }
+  return conjunto;
 }
 
-/**
- * Verifica se a branch informada corresponde a uma branch de produção (`main`, `master`) ou tag de release (`v*`).
- */
 function ehBranchProducaoOuRelease(branch: string): boolean {
   return branch === "main" || branch === "master" || branch.startsWith("v");
 }
 
-/**
- * Conjunto de nomes de steps nos workflows `pr-*.yml` do `aresta_db` que representam
- * exclusivamente uma recusa legítima de validação do Pull Request (`exit code 1`).
- * Qualquer falha fora desses steps (como `Erro Interno no Script de Validação`, token,
- * checkout, comentário no PR, deploy generated ou merge) é uma Emergência.
- */
 const STEPS_RECUSA_LEGITIMA_PR = new Set([
   "Run Validator",
   "Checagem de Qualidade de Código (Ruff)",
@@ -1199,13 +1258,56 @@ function ehWorkflowPrArestaDb(
   );
 }
 
+function obterFilaRetentativas(env: AmbienteAlertas): InterfaceFilaRetentativas | null {
+  if (env.filaRetentativas) {
+    return env.filaRetentativas;
+  }
+  if (env.FILA_RETENTATIVAS_ALERTAS) {
+    return new FilaRetentativasKv(env.FILA_RETENTATIVAS_ALERTAS);
+  }
+  return null;
+}
+
+function obterClienteGithubApp(env: AmbienteAlertas): InterfaceClienteGithubApp | null {
+  if (env.clienteGithubApp) {
+    return env.clienteGithubApp;
+  }
+  if (
+    env.ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID &&
+    env.ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY &&
+    env.ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID
+  ) {
+    return new ClienteGithubAppHttp();
+  }
+  return null;
+}
+
+function obterVerificadorLojas(env: AmbienteAlertas): InterfaceVerificadorLojasPublicacao {
+  if (env.verificadorLojas) {
+    return env.verificadorLojas;
+  }
+  const appStoreIdsPorBundle = env.APPSTORE_APP_IDS_JSON
+    ? (JSON.parse(env.APPSTORE_APP_IDS_JSON) as Record<string, string>)
+    : undefined;
+  return new VerificadorLojasPublicacaoHttp({
+    googlePlayServiceAccountJson: env.ANDROID_PLAY_STORE_CONFIG_JSON,
+    appStoreKeyId: env.APPSTORE_KEY_ID,
+    appStoreIssuerId: env.APPSTORE_ISSUER_ID,
+    appStorePrivateKey: env.APPSTORE_PRIVATE_KEY,
+    appStoreIdsPorBundle,
+    kvCache: env.FILA_RETENTATIVAS_ALERTAS,
+  });
+}
+
 /**
- * Classifica e formata um webhook organizacional do GitHub (`workflow_run`, `check_run`, `status`, `issues`, `pull_request`).
+ * Classifica e formata um webhook organizacional do GitHub (`workflow_run`, `check_run`, `status`, `issues`, `pull_request`)
+ * roteando entre `incidentes_prod`, `bugs_pre_prod` e `comunidade_prs`.
  */
 async function classificarWebhookGithub(
   eventoGithub: string,
   payload: Record<string, any>,
   env: AmbienteAlertas,
+  ehBotSender: boolean,
 ): Promise<NotificacaoClassificada | null> {
   const acao = String(payload?.action || "");
   const repositorio = payload?.repository?.full_name || "aresta-climb/aresta_app";
@@ -1257,98 +1359,41 @@ async function classificarWebhookGithub(
       ? nomesStepsFalhos.join(", ")
       : conclusao;
 
-    // Exceção 1: deploy.yml do aresta_db -> sempre EMERGÊNCIA
-    if (ehDeployDb) {
-      return {
-        categoria: "emergencias",
-        grupoId: env.WHATSAPP_GRUPO_EMERGENCIAS_ID,
-        assuntoFallback: `[CONTINGÊNCIA ALERTA] 🚨 Falha de Deploy/CI em ${repositorio}`,
-        urlOrigem: urlRun || undefined,
-        texto: [
-          `🚨 *[EMERGÊNCIA] Falha de Deploy/CI em ${repositorio}: ${nomeWorkflow} (\`${branch}\`)*`,
-          `• *Repositório:* \`${repositorio}\``,
-          `• *Workflow:* ${nomeWorkflow} (\`${branch}\`)`,
-          `• *Etapa(s) com Erro:* ${resumoSteps}`,
-          `• *Commit:* ${commitMsg} (${autor})`,
-          `• *Logs da Execução:* ${urlRun}`,
-        ].join("\n"),
-        dadosIssueEmergencia: {
-          repositorio,
-          titulo: `🚨 [FALHA DE DEPLOY/CI] ${nomeWorkflow} (${branch})`,
-          corpo: [
-            "### 🚨 Falha Crítica de Pipeline / Deploy no GitHub Actions",
-            "",
-            `- **Repositório:** \`${repositorio}\``,
-            `- **Workflow:** ${nomeWorkflow} (\`${branch}\`)`,
-            `- **Etapa(s) com Erro:** ${resumoSteps}`,
-            `- **Commit:** ${commitMsg} (${autor})`,
-            `- **Logs da Execução:** ${urlRun}`,
-          ].join("\n"),
-          labels: ["emergencia"],
-        },
-      };
-    }
-
-    // Exceção 2: Workflows pr-*.yml do aresta_db (independente da branch)
     if (ehPrDb) {
       const apenasRecusaLegitima =
         conclusao !== "startup_failure" &&
         nomesStepsFalhos.length > 0 &&
         nomesStepsFalhos.every((nome) => STEPS_RECUSA_LEGITIMA_PR.has(nome));
-
       if (apenasRecusaLegitima) {
         return null;
       }
-
-      return {
-        categoria: "emergencias",
-        grupoId: env.WHATSAPP_GRUPO_EMERGENCIAS_ID,
-        assuntoFallback: `[CONTINGÊNCIA ALERTA] 🚨 Erro Interno no Workflow ${nomeWorkflow} em ${repositorio}`,
-        urlOrigem: urlRun || undefined,
-        texto: [
-          `🚨 *[EMERGÊNCIA] Erro Inesperado no Workflow de PR em ${repositorio}: ${nomeWorkflow} (\`${branch}\`)*`,
-          `• *Repositório:* \`${repositorio}\``,
-          `• *Workflow:* ${nomeWorkflow} (\`${branch}\`)`,
-          `• *Etapa(s) com Erro:* ${resumoSteps}`,
-          `• *Commit:* ${commitMsg} (${autor})`,
-          `• *Logs da Execução:* ${urlRun}`,
-        ].join("\n"),
-        dadosIssueEmergencia: {
-          repositorio,
-          titulo: `🚨 [ERRO NO WORKFLOW DE PR] ${nomeWorkflow} (${branch})`,
-          corpo: [
-            "### 🚨 Erro Inesperado de Infraestrutura ou Script em Workflow de PR",
-            "",
-            `- **Repositório:** \`${repositorio}\``,
-            `- **Workflow:** ${nomeWorkflow} (\`${branch}\`)`,
-            `- **Etapa(s) com Erro:** ${resumoSteps}`,
-            `- **Commit:** ${commitMsg} (${autor})`,
-            `- **Logs da Execução:** ${urlRun}`,
-          ].join("\n"),
-          labels: ["emergencia"],
-        },
-      };
     }
 
-    // Regra Geral: Falha de outros workflows em main, master ou tag de release -> BUG (abre Issue 'bug')
+    const ehCriticoP0 = ehDeployDb || ehPrDb;
+    const prefixoTitulo = ehDeployDb
+      ? "🚨 [FALHA DE DEPLOY/CI]"
+      : ehPrDb
+        ? "🚨 [ERRO NO WORKFLOW DE PR]"
+        : "🔴 [FALHA DE CI/CD]";
+
     return {
-      categoria: "bugs",
-      grupoId: env.WHATSAPP_GRUPO_BUGS_ID,
-      assuntoFallback: `[CONTINGÊNCIA ALERTA] 🐛 Falha de CI/CD em ${repositorio}: ${nomeWorkflow}`,
+      categoria: "incidentes_prod",
+      prioridadeNtfy: ehCriticoP0 ? 5 : 4,
+      assuntoFallback: `[CONTINGÊNCIA ALERTA] ${prefixoTitulo} ${nomeWorkflow} em ${repositorio}`,
       urlOrigem: urlRun || undefined,
       texto: [
-        `🐛 *[FALHA DE CI/CD] ${repositorio}: ${nomeWorkflow} (\`${branch}\`)*`,
+        `*${prefixoTitulo} ${repositorio}: ${nomeWorkflow} (\`${branch}\`)*`,
         `• *Repositório:* \`${repositorio}\``,
         `• *Workflow:* ${nomeWorkflow} (\`${branch}\`)`,
         `• *Etapa(s) com Erro:* ${resumoSteps}`,
         `• *Commit:* ${commitMsg} (${autor})`,
         `• *Logs da Execução:* ${urlRun}`,
       ].join("\n"),
-      dadosIssueEmergencia: {
+      dadosIssueOperacional: {
         repositorio,
-        titulo: `🐛 [FALHA DE CI/CD] ${nomeWorkflow} (${branch})`,
+        titulo: `${prefixoTitulo} ${nomeWorkflow} (${branch})`,
         corpo: [
-          "### 🐛 Falha de Workflow no GitHub Actions",
+          `### ${prefixoTitulo} no GitHub Actions`,
           "",
           `- **Repositório:** \`${repositorio}\``,
           `- **Workflow:** ${nomeWorkflow} (\`${branch}\`)`,
@@ -1356,12 +1401,14 @@ async function classificarWebhookGithub(
           `- **Commit:** ${commitMsg} (${autor})`,
           `- **Logs da Execução:** ${urlRun}`,
         ].join("\n"),
-        labels: ["bug"],
+        labels: ehCriticoP0
+          ? ["origem:producao", "emergencia", "prioridade:p0-critica"]
+          : ["origem:producao", "bug", "prioridade:p1-alta"],
       },
     };
   }
 
-  // 1b. Falha de Deploy externo via Check Run (Cloudflare Pages e Cloudflare Workers Builds) -> BUG
+  // 1b. Falha de Deploy externo via Check Run (Cloudflare Pages / Workers Builds) -> incidentes_prod (prio 4)
   if (eventoGithub === "check_run" && acao === "completed") {
     const checkRun = payload?.check_run;
     const conclusao = checkRun?.conclusion;
@@ -1379,36 +1426,36 @@ async function classificarWebhookGithub(
       const autor = String(checkRun?.check_suite?.head_commit?.author?.name || "");
 
       return {
-        categoria: "bugs",
-        grupoId: env.WHATSAPP_GRUPO_BUGS_ID,
-        assuntoFallback: `[CONTINGÊNCIA ALERTA] 🐛 Falha de Deploy em ${repositorio}: ${nomeCheck}`,
+        categoria: "incidentes_prod",
+        prioridadeNtfy: 4,
+        assuntoFallback: `[CONTINGÊNCIA ALERTA] 🔴 Falha de Deploy em ${repositorio}: ${nomeCheck}`,
         urlOrigem: urlDetalhes,
         texto: [
-          `🐛 *[FALHA DE DEPLOY] ${repositorio}: ${nomeCheck} (\`${branch}\`)*`,
+          `*🔴 [FALHA DE DEPLOY] ${repositorio}: ${nomeCheck} (\`${branch}\`)*`,
           `• *Repositório:* \`${repositorio}\``,
           `• *Serviço / Check:* ${nomeCheck} (\`${branch}\`)`,
           `• *Commit:* ${commitMsg} (${autor})`,
           `• *Logs do Deploy:* ${urlDetalhes}`,
         ].join("\n"),
-        dadosIssueEmergencia: {
+        dadosIssueOperacional: {
           repositorio,
-          titulo: `🐛 [FALHA DE DEPLOY] ${nomeCheck} (${branch})`,
+          titulo: `🔴 [FALHA DE DEPLOY] ${nomeCheck} (${branch})`,
           corpo: [
-            "### 🐛 Falha de Deploy (Check Run)",
+            "### 🔴 Falha de Deploy (Check Run)",
             "",
             `- **Repositório:** \`${repositorio}\``,
             `- **Serviço / Check:** ${nomeCheck} (\`${branch}\`)`,
             `- **Commit:** ${commitMsg} (${autor})`,
             `- **Logs do Deploy:** ${urlDetalhes}`,
           ].join("\n"),
-          labels: ["bug"],
+          labels: ["origem:producao", "bug", "prioridade:p1-alta"],
         },
       };
     }
     return null;
   }
 
-  // 1c. Falha de Deploy externo via Commit Status (Vercel) -> BUG
+  // 1c. Falha de Deploy externo via Commit Status (Vercel) -> incidentes_prod (prio 4)
   if (eventoGithub === "status") {
     const estado = String(payload?.state || "");
     const descricao = String(payload?.description || "");
@@ -1430,23 +1477,23 @@ async function classificarWebhookGithub(
       const autor = String(payload?.commit?.commit?.author?.name || "");
 
       return {
-        categoria: "bugs",
-        grupoId: env.WHATSAPP_GRUPO_BUGS_ID,
-        assuntoFallback: `[CONTINGÊNCIA ALERTA] 🐛 Falha de Deploy (${contexto}) em ${repositorio}`,
+        categoria: "incidentes_prod",
+        prioridadeNtfy: 4,
+        assuntoFallback: `[CONTINGÊNCIA ALERTA] 🔴 Falha de Deploy (${contexto}) em ${repositorio}`,
         urlOrigem: urlAlvo,
         texto: [
-          `🐛 *[FALHA DE DEPLOY] (${contexto}) em ${repositorio} (\`${branchCritica}\`)*`,
+          `*🔴 [FALHA DE DEPLOY] (${contexto}) em ${repositorio} (\`${branchCritica}\`)*`,
           `• *Repositório:* \`${repositorio}\``,
           `• *Provedor:* ${contexto} (\`${branchCritica}\`)`,
           `• *Detalhe:* ${descricao}`,
           `• *Commit:* ${commitMsg} (${autor})`,
           `• *Logs do Deploy:* ${urlAlvo}`,
         ].join("\n"),
-        dadosIssueEmergencia: {
+        dadosIssueOperacional: {
           repositorio,
-          titulo: `🐛 [FALHA DE DEPLOY] ${contexto} (${branchCritica})`,
+          titulo: `🔴 [FALHA DE DEPLOY] ${contexto} (${branchCritica})`,
           corpo: [
-            `### 🐛 Falha de Deploy (${contexto})`,
+            `### 🔴 Falha de Deploy (${contexto})`,
             "",
             `- **Repositório:** \`${repositorio}\``,
             `- **Provedor:** ${contexto} (\`${branchCritica}\`)`,
@@ -1454,7 +1501,7 @@ async function classificarWebhookGithub(
             `- **Commit:** ${commitMsg} (${autor})`,
             `- **Logs do Deploy:** ${urlAlvo}`,
           ].join("\n"),
-          labels: ["bug"],
+          labels: ["origem:producao", "bug", "prioridade:p1-alta"],
         },
       };
     }
@@ -1464,69 +1511,82 @@ async function classificarWebhookGithub(
   // 2. Issue aberta ou reaberta
   if (eventoGithub === "issues" && (acao === "opened" || acao === "reopened")) {
     const issue = payload?.issue;
-    const ehEmergencia = possuiLabelEmergencia(issue?.labels);
+    const labels = extrairNomesLabelsNormalizados(issue?.labels);
+    const ehEmergencia = labels.has("emergencia") || labels.has("emergência");
+    const possuiOrigemSentry =
+      labels.has("origem:producao") || labels.has("origem:teste") || labels.has("origem:dev");
     const titulo = String(issue?.title || "Issue");
+    const corpo = String(issue?.body || "");
+    const linkSentry = extrairLinkSentryDoCorpo(corpo);
 
-    // Se for abertura (`opened`) com label `emergencia` ou de issue de CI/Deploy recém-criada pelo próprio Worker,
-    // ignoramos pois a instância do Worker que originou o evento já criou a issue e despachou a notificação!
+    // Suprime notificações duplicadas de Issues criadas ou reabertas automaticamente pelo próprio Worker
     if (
       acao === "opened" &&
       (ehEmergencia ||
-        titulo.startsWith("🐛 [FALHA DE CI/CD]") ||
-        titulo.startsWith("🐛 [FALHA DE DEPLOY]"))
+        possuiOrigemSentry ||
+        titulo.startsWith("🔴 [FALHA DE") ||
+        titulo.startsWith("🚨 ["))
     ) {
+      return null;
+    }
+    if (acao === "reopened" && ehBotSender && (linkSentry || possuiOrigemSentry || ehEmergencia)) {
       return null;
     }
 
     const numero = issue?.number;
-    const urlIssue = issue?.html_url || "";
-    const corpo = String(issue?.body || "");
-    const linkSentry = extrairLinkSentryDoCorpo(corpo);
+    const urlIssue = String(issue?.html_url || "");
+    const ehFatal = labels.has("severidade:fatal") || ehEmergencia;
 
-    // Reabertura de uma issue de emergência -> vai para #🚨-emergencias
-    if (acao === "reopened" && ehEmergencia) {
+    if (labels.has("origem:producao") || ehEmergencia) {
       return {
-        categoria: "emergencias",
-        grupoId: env.WHATSAPP_GRUPO_EMERGENCIAS_ID,
-        assuntoFallback: `[CONTINGÊNCIA ALERTA] 🚨 Emergência Reaberta #${numero} em ${repositorio}`,
+        categoria: "incidentes_prod",
+        prioridadeNtfy: ehFatal ? 5 : 4,
+        assuntoFallback: `[CONTINGÊNCIA ALERTA] 🚨 Incidente #${numero} em ${repositorio}`,
         urlDiscussaoGithub: urlIssue || undefined,
         urlOrigem: linkSentry || undefined,
         texto: [
-          `🚨 *[EMERGÊNCIA REABERTA #${numero}] ${titulo}*`,
+          `🚨 *[INCIDENTE REABERTO #${numero}] ${titulo}*`,
           `• *Repositório:* \`${repositorio}\` (#${numero})`,
           `• *GitHub Issue:* ${urlIssue}`,
+          ...(linkSentry ? [`• *Investigação Sentry:* ${linkSentry}`] : []),
         ].join("\n"),
       };
     }
 
-    const cabecalhoGist = acao === "reopened"
-      ? `🔄 *[ISSUE REABERTA #${numero}] ${titulo}*`
-      : linkSentry
-        ? `🐛 *[ERRO SENTRY #${numero}] ${titulo}*`
-        : `🛠️ *[NOVA ISSUE #${numero}] ${titulo}*`;
-
-    const linhas = [
-      cabecalhoGist,
-      `• *Repositório:* \`${repositorio}\` (#${numero})`,
-      `• *Título:* ${titulo}`,
-      `• *GitHub Issue:* ${urlIssue}`,
-    ];
-
-    if (linkSentry) {
-      linhas.push(`• *Detalhes no Sentry:* ${linkSentry}`);
+    if (labels.has("origem:teste") || labels.has("origem:dev") || linkSentry) {
+      const prio: 2 | 3 = labels.has("origem:dev") ? 2 : 3;
+      return {
+        categoria: "bugs_pre_prod",
+        prioridadeNtfy: prio,
+        assuntoFallback: `[CONTINGÊNCIA ALERTA] 🧪 Bug Pré-Prod #${numero} em ${repositorio}`,
+        urlDiscussaoGithub: urlIssue || undefined,
+        urlOrigem: linkSentry || undefined,
+        texto: [
+          `🧪 *[BUG PRÉ-PROD #${numero}] ${titulo}*`,
+          `• *Repositório:* \`${repositorio}\` (#${numero})`,
+          `• *GitHub Issue:* ${urlIssue}`,
+          ...(linkSentry ? [`• *Investigação Sentry:* ${linkSentry}`] : []),
+        ].join("\n"),
+      };
     }
 
+    // Feedbacks do App (app-feedback) e Issues manuais da comunidade -> Canal 3 (comunidade_prs)
+    const prefixo = acao === "reopened" ? "🔄 *[ISSUE REABERTA" : "💬 *[NOVA ISSUE";
     return {
-      categoria: "bugs",
-      grupoId: env.WHATSAPP_GRUPO_BUGS_ID,
-      assuntoFallback: `[CONTINGÊNCIA ALERTA] 🛠️ Issue #${numero} em ${repositorio}`,
+      categoria: "comunidade_prs",
+      prioridadeNtfy: 3,
+      assuntoFallback: `[CONTINGÊNCIA ALERTA] 💬 Issue #${numero} em ${repositorio}`,
       urlDiscussaoGithub: urlIssue || undefined,
-      urlOrigem: linkSentry || undefined,
-      texto: linhas.join("\n"),
+      texto: [
+        `${prefixo} #${numero}] ${titulo}*`,
+        `• *Repositório:* \`${repositorio}\` (#${numero})`,
+        `• *Título:* ${titulo}`,
+        `• *GitHub Issue:* ${urlIssue}`,
+      ].join("\n"),
     };
   }
 
-  // 3. Pull Request aberto ou reaberto -> Grupo 2 (Bugs & Feedbacks)
+  // 3. Pull Request aberto ou reaberto -> Canal 3 (comunidade_prs)
   if (eventoGithub === "pull_request" && (acao === "opened" || acao === "reopened")) {
     const pr = payload?.pull_request;
     const numero = pr?.number;
@@ -1536,8 +1596,8 @@ async function classificarWebhookGithub(
     const prefixoGist = acao === "reopened" ? "🔄 *[PR REABERTO" : "🔀 *[NOVO PR";
 
     return {
-      categoria: "bugs",
-      grupoId: env.WHATSAPP_GRUPO_BUGS_ID,
+      categoria: "comunidade_prs",
+      prioridadeNtfy: 3,
       assuntoFallback: `[CONTINGÊNCIA ALERTA] 🔀 PR #${numero} em ${repositorio}`,
       urlDiscussaoGithub: urlPr || undefined,
       texto: [
@@ -1553,37 +1613,9 @@ async function classificarWebhookGithub(
   return null;
 }
 
-function obterFilaRetentativas(env: AmbienteAlertas): InterfaceFilaRetentativas | null {
-  if (env.filaRetentativas) {
-    return env.filaRetentativas;
-  }
-  if (env.FILA_RETENTATIVAS_ALERTAS) {
-    return new FilaRetentativasKv(env.FILA_RETENTATIVAS_ALERTAS);
-  }
-  return null;
-}
-
-function obterClienteGithubApp(env: AmbienteAlertas): InterfaceClienteGithubApp | null {
-  if (env.clienteGithubApp) {
-    return env.clienteGithubApp;
-  }
-  if (
-    env.ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID &&
-    env.ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY &&
-    env.ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID
-  ) {
-    return new ClienteGithubAppHttp();
-  }
-  return null;
-}
-
-/**
- * Constrói o payload de notificação push rica do `ntfy` com ícone WebP por categoria,
- * prioridade (`5` para emergências e `3` para bugs) e até 3 botões de ação ("Discord", "GitHub", "Sentry").
- */
 function construirOpcoesEnvioNtfy(
   notificacao: NotificacaoClassificada,
-  topico: string,
+  canalCfg: ConfiguracaoCanalDestino,
   env: AmbienteAlertas,
   urlMensagemDiscord?: string,
 ): OpcoesEnvioNtfy {
@@ -1599,55 +1631,34 @@ function construirOpcoesEnvioNtfy(
     .replace(/\*/g, "")
     .trim();
 
-  const ehEmergencia = notificacao.categoria === "emergencias";
   const acoes: AcaoNtfy[] = [];
-
   if (urlMensagemDiscord) {
-    acoes.push({
-      action: "view",
-      label: "Discord",
-      url: urlMensagemDiscord,
-    });
+    acoes.push({ action: "view", label: "Discord", url: urlMensagemDiscord });
   }
   if (notificacao.urlDiscussaoGithub) {
-    acoes.push({
-      action: "view",
-      label: "GitHub",
-      url: notificacao.urlDiscussaoGithub,
-    });
+    acoes.push({ action: "view", label: "GitHub", url: notificacao.urlDiscussaoGithub });
   }
   if (
     notificacao.urlOrigem &&
     notificacao.urlOrigem !== notificacao.urlDiscussaoGithub
   ) {
-    acoes.push({
-      action: "view",
-      label: "Sentry",
-      url: notificacao.urlOrigem,
-    });
+    acoes.push({ action: "view", label: "Sentry", url: notificacao.urlOrigem });
   }
 
   return {
-    urlBase: env.NTFY_BASE_URL || "https://ntfy.sh",
-    topico,
+    urlBase: env.NTFY_BASE_URL || "https://ntfy.arestaclimb.com",
+    topico: canalCfg.topicoNtfy!,
     titulo: `Aresta Climb • ${primeiraLinhaLimpa}`,
     mensagem: corpoDemaisLinhas || primeiraLinhaLimpa,
-    prioridade: ehEmergencia ? 5 : 3,
-    tags: ehEmergencia
-      ? ["rotating_light", "aresta-emergencia"]
-      : ["wrench", "aresta-bugs"],
-    iconeUrl: ehEmergencia ? URL_ICONE_EMERGENCIA : URL_ICONE_FEEDBACK_BUGS,
+    prioridade: notificacao.prioridadeNtfy,
+    tags: canalCfg.tagsNtfy,
+    iconeUrl: canalCfg.iconeUrl,
     urlClique: notificacao.urlDiscussaoGithub || notificacao.urlOrigem || urlMensagemDiscord,
     acoes: acoes.length > 0 ? acoes : undefined,
     tokenApi: env.NTFY_API_TOKEN,
   };
 }
 
-/**
- * Entrega a notificação para o canal primário configurado (Discord mural, `ntfy` push e/ou WAHA),
- * criando previamente a GitHub Issue de emergência quando aplicável, e aciona
- * fallback via Resend + fila de retentativas em caso de falha.
- */
 async function despacharNotificacaoComFallback(
   notificacao: NotificacaoClassificada,
   env: AmbienteAlertas,
@@ -1655,9 +1666,48 @@ async function despacharNotificacaoComFallback(
   const fila = obterFilaRetentativas(env);
   const clienteGithub = obterClienteGithubApp(env);
 
-  // 0. Se for uma emergência sem GitHub Issue prévia, cria automaticamente via GitHub App
-  if (notificacao.dadosIssueEmergencia && clienteGithub) {
-    const dadosIssue = notificacao.dadosIssueEmergencia;
+  // 0a. Upsert / Promoção Monotônica para ocorrências estruturadas do Sentry
+  if (notificacao.classificacaoSentry && clienteGithub) {
+    const cls = notificacao.classificacaoSentry;
+    const resUpsert = await clienteGithub.registrarOuPromoverIssueSentry({
+      clientId: env.ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID || "",
+      privateKey: env.ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY || "",
+      installationId: env.ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID || "",
+      classificacao: cls,
+    });
+
+    if (resUpsert.sucesso && resUpsert.urlIssue) {
+      notificacao.urlDiscussaoGithub = resUpsert.urlIssue;
+      notificacao.categoria = resUpsert.canalAlertaEfetivo ?? notificacao.categoria;
+      notificacao.prioridadeNtfy = resUpsert.prioridadeNtfyEfetiva ?? notificacao.prioridadeNtfy;
+      const notaAcao = resUpsert.houvePromocao
+        ? ` *(⬆️ Promovida para ${resUpsert.tituloFinal})*`
+        : "";
+      notificacao.texto +=
+        `\n• *Discussão GitHub:* ${resUpsert.urlIssue} (#${resUpsert.numeroIssue})${notaAcao}`;
+    } else {
+      notificacao.texto +=
+        `\n• *Discussão GitHub:* ⚠️ Falha ao sincronizar Issue (${resUpsert.erro || `HTTP ${resUpsert.statusHttp}`}). Nova tentativa agendada.`;
+      if (fila) {
+        await fila.enfileirar({
+          id: `issue-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          tipo: "criar_issue_emergencia",
+          criadoEmIso: new Date().toISOString(),
+          tentativas: 1,
+          dadosIssue: {
+            repositorio: cls.repositorio,
+            titulo: cls.tituloIssue,
+            corpo: cls.corpoIssueMarkdown,
+            labels: cls.labels,
+            textoAlertaBase: notificacao.texto,
+            classificacaoSentry: cls,
+          },
+        });
+      }
+    }
+  } else if (notificacao.dadosIssueOperacional && clienteGithub) {
+    // 0b. Criação de Issue operacional (Spikes de métrica e falhas de CI/Deploy)
+    const dadosIssue = notificacao.dadosIssueOperacional;
     const resIssue = await clienteGithub.criarIssueEmergencia({
       clientId: env.ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID || "",
       privateKey: env.ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY || "",
@@ -1689,45 +1739,23 @@ async function despacharNotificacaoComFallback(
     }
   }
 
-  const urlDiscord = notificacao.categoria === "emergencias"
-    ? env.DISCORD_WEBHOOK_EMERGENCIAS_URL
-    : env.DISCORD_WEBHOOK_BUGS_URL;
-  const avatarDiscord = notificacao.categoria === "emergencias"
-    ? URL_ICONE_EMERGENCIA
-    : URL_ICONE_FEEDBACK_BUGS;
-
-  const topicoNtfy = notificacao.categoria === "emergencias"
-    ? env.NTFY_TOPICO_EMERGENCIAS
-    : env.NTFY_TOPICO_BUGS;
-
-  const wahaAtivo = Boolean(
-    env.WAHA_BASE_URL &&
-      env.WAHA_API_KEY &&
-      (notificacao.grupoId ||
-        (notificacao.categoria === "emergencias"
-          ? env.WHATSAPP_GRUPO_EMERGENCIAS_ID
-          : env.WHATSAPP_GRUPO_BUGS_ID)),
-  );
-  const chatIdWaha = notificacao.grupoId || (notificacao.categoria === "emergencias"
-    ? env.WHATSAPP_GRUPO_EMERGENCIAS_ID
-    : env.WHATSAPP_GRUPO_BUGS_ID);
-
+  const canalCfg = obterConfiguracaoCanal(notificacao.categoria, env);
   const modoCanal = env.CANAL_ALERTAS_ATIVO || "ambos";
   const permiteDiscord = modoCanal === "discord" || modoCanal === "ambos";
   const permiteWaha = modoCanal === "whatsapp" || modoCanal === "ambos";
+  const wahaAtivo = Boolean(env.WAHA_BASE_URL && env.WAHA_API_KEY && canalCfg.chatIdWaha);
 
   const canaisSucesso: string[] = [];
   const motivosFalha: string[] = [];
   let urlMensagemDiscord: string | undefined;
 
-  // 1. Tenta envio ao mural do Discord se configurado (sem @everyone e com avatar WebP customizado)
-  if (permiteDiscord && urlDiscord) {
+  if (permiteDiscord && canalCfg.urlDiscord) {
     const textoDiscord = formatarTextoMuralDiscord(notificacao.texto);
     const clienteDiscord = env.clienteDiscord || new ClienteDiscordHttp();
     const resultadoDiscord = await clienteDiscord.enviarMensagemWebhook({
-      urlWebhook: urlDiscord,
+      urlWebhook: canalCfg.urlDiscord,
       texto: textoDiscord,
-      avatarUrl: avatarDiscord,
+      avatarUrl: canalCfg.iconeUrl,
     });
     if (resultadoDiscord.sucesso) {
       canaisSucesso.push("discord");
@@ -1751,11 +1779,10 @@ async function despacharNotificacaoComFallback(
     }
   }
 
-  // 2. Tenta envio push móvel dedicado via ntfy se configurado
-  if (topicoNtfy) {
+  if (canalCfg.topicoNtfy) {
     const opcoesNtfy = construirOpcoesEnvioNtfy(
       notificacao,
-      topicoNtfy,
+      canalCfg,
       env,
       urlMensagemDiscord,
     );
@@ -1765,9 +1792,6 @@ async function despacharNotificacaoComFallback(
       canaisSucesso.push("ntfy");
     } else {
       const detalheErroNtfy = resultadoNtfy.erro || `Status HTTP ${resultadoNtfy.statusHttp}`;
-      console.error(
-        `[aresta-alertas-worker] Falha ao enviar notificação para o ntfy (tópico '${topicoNtfy}'): ${detalheErroNtfy}`,
-      );
       motivosFalha.push(`ntfy falhou: ${detalheErroNtfy}`);
       if (fila) {
         await fila.enfileirar({
@@ -1781,13 +1805,12 @@ async function despacharNotificacaoComFallback(
     }
   }
 
-  // 3. Tenta envio ao WAHA se configurado
-  if (permiteWaha && wahaAtivo && chatIdWaha) {
+  if (permiteWaha && wahaAtivo && canalCfg.chatIdWaha) {
     const clienteWaha = env.clienteWaha || new ClienteWahaHttp();
     const resultadoWaha = await clienteWaha.enviarMensagemGrupo({
       urlBase: env.WAHA_BASE_URL!,
       chaveApi: env.WAHA_API_KEY!,
-      chatId: chatIdWaha,
+      chatId: canalCfg.chatIdWaha,
       texto: notificacao.texto,
       sessao: env.WAHA_SESSION,
     });
@@ -1800,12 +1823,9 @@ async function despacharNotificacaoComFallback(
     }
   }
 
-  // Se algum canal primário obteve sucesso, retorna 200
   if (canaisSucesso.length > 0) {
-    const entregueVia = canaisSucesso.join("+");
-
     return new Response(
-      JSON.stringify({ ok: true, entregueVia }),
+      JSON.stringify({ ok: true, entregueVia: canaisSucesso.join("+") }),
       {
         status: 200,
         headers: { ...CABECALHOS_PADRAO, "Content-Type": "application/json" },
@@ -1813,7 +1833,6 @@ async function despacharNotificacaoComFallback(
     );
   }
 
-  // 4. Fallback automático via Resend quando todos os canais configurados falharem
   const clienteResend = env.clienteResend || new ClienteResendHttp();
   const motivoConsolidado = motivosFalha.length > 0
     ? motivosFalha.join(" | ")
@@ -1857,39 +1876,59 @@ export async function processarFilaRetentativas(env: AmbienteAlertas): Promise<v
 
   for (const item of pendentes) {
     if (item.tipo === "criar_issue_emergencia" && item.dadosIssue && clienteGithub) {
-      const resIssue = await clienteGithub.criarIssueEmergencia({
-        clientId: env.ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID || "",
-        privateKey: env.ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY || "",
-        installationId: env.ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID || "",
-        repositorio: item.dadosIssue.repositorio,
-        titulo: item.dadosIssue.titulo,
-        corpo: item.dadosIssue.corpo,
-        labels: item.dadosIssue.labels,
-      });
+      let urlIssueCriada: string | undefined;
+      let numeroIssueCriada: number | undefined;
+      let categoriaConfirmacao: CategoriaCanalAlerta = "incidentes_prod";
 
-      if (resIssue.sucesso && resIssue.urlIssue) {
+      if (item.dadosIssue.classificacaoSentry) {
+        const resUpsert = await clienteGithub.registrarOuPromoverIssueSentry({
+          clientId: env.ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID || "",
+          privateKey: env.ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY || "",
+          installationId: env.ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID || "",
+          classificacao: item.dadosIssue.classificacaoSentry,
+        });
+        if (resUpsert.sucesso && resUpsert.urlIssue) {
+          urlIssueCriada = resUpsert.urlIssue;
+          numeroIssueCriada = resUpsert.numeroIssue;
+          categoriaConfirmacao = resUpsert.canalAlertaEfetivo ??
+            item.dadosIssue.classificacaoSentry.canalDestino;
+        }
+      } else {
+        const resIssue = await clienteGithub.criarIssueEmergencia({
+          clientId: env.ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID || "",
+          privateKey: env.ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY || "",
+          installationId: env.ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID || "",
+          repositorio: item.dadosIssue.repositorio,
+          titulo: item.dadosIssue.titulo,
+          corpo: item.dadosIssue.corpo,
+          labels: item.dadosIssue.labels,
+        });
+        if (resIssue.sucesso && resIssue.urlIssue) {
+          urlIssueCriada = resIssue.urlIssue;
+          numeroIssueCriada = resIssue.numeroIssue;
+        }
+      }
+
+      if (urlIssueCriada) {
         await fila.remover(item.id);
-        if (env.DISCORD_WEBHOOK_EMERGENCIAS_URL) {
+        const cfgConfirmacao = obterConfiguracaoCanal(categoriaConfirmacao, env);
+        if (cfgConfirmacao.urlDiscord) {
           await clienteDiscord.enviarMensagemWebhook({
-            urlWebhook: env.DISCORD_WEBHOOK_EMERGENCIAS_URL,
+            urlWebhook: cfgConfirmacao.urlDiscord,
             texto: formatarTextoMuralDiscord(
-              `✅ *[ISSUE DE EMERGÊNCIA CRIADA] ${item.dadosIssue.titulo}*\n• *Discussão GitHub:* ${resIssue.urlIssue} (#${resIssue.numeroIssue})`,
+              `✅ *[ISSUE SINCRONIZADA] ${item.dadosIssue.titulo}*\n• *Discussão GitHub:* ${urlIssueCriada} (#${numeroIssueCriada})`,
             ),
-            avatarUrl: URL_ICONE_EMERGENCIA,
+            avatarUrl: cfgConfirmacao.iconeUrl,
           });
         }
       }
     } else if (item.tipo === "enviar_notificacao_discord" && item.dadosDiscord) {
-      const ehEmergencia = item.dadosDiscord.categoria === "emergencias";
-      const urlDestino = ehEmergencia
-        ? env.DISCORD_WEBHOOK_EMERGENCIAS_URL
-        : env.DISCORD_WEBHOOK_BUGS_URL;
-
-      if (urlDestino) {
+      const cfgDiscord = obterConfiguracaoCanal(item.dadosDiscord.categoria, env);
+      if (cfgDiscord.urlDiscord) {
         const resDiscord = await clienteDiscord.enviarMensagemWebhook({
-          urlWebhook: urlDestino,
+          urlWebhook: cfgDiscord.urlDiscord,
           texto: formatarTextoMuralDiscord(item.dadosDiscord.texto),
-          avatarUrl: ehEmergencia ? URL_ICONE_EMERGENCIA : URL_ICONE_FEEDBACK_BUGS,
+          avatarUrl: cfgDiscord.iconeUrl,
         });
         if (resDiscord.sucesso) {
           await fila.remover(item.id);
@@ -1912,6 +1951,12 @@ function decodificarBase64ParaBytes(base64: string): Uint8Array {
   }
   return bytes;
 }
+
+const MAPA_ICONES_WEBP: Record<string, string> = {
+  "/icones/incidentes_prod.webp": ICONE_INCIDENTES_PROD_WEBP_BASE64,
+  "/icones/bugs_pre_prod.webp": ICONE_BUGS_PRE_PROD_WEBP_BASE64,
+  "/icones/comunidade_prs.webp": ICONE_COMUNIDADE_PRS_WEBP_BASE64,
+};
 
 export async function processarRequisicaoAlertas(
   requisicao: Request,
@@ -1937,14 +1982,8 @@ export async function processarRequisicaoAlertas(
     );
   }
 
-  if (
-    requisicao.method === "GET" &&
-    (caminho === "/icones/emergencia.webp" || caminho === "/icones/feedback_bugs.webp")
-  ) {
-    const base64Icone = caminho === "/icones/emergencia.webp"
-      ? ICONE_EMERGENCIA_WEBP_BASE64
-      : ICONE_FEEDBACK_BUGS_WEBP_BASE64;
-    const bytes = decodificarBase64ParaBytes(base64Icone);
+  if (requisicao.method === "GET" && caminho in MAPA_ICONES_WEBP) {
+    const bytes = decodificarBase64ParaBytes(MAPA_ICONES_WEBP[caminho]);
     return new Response(bytes.buffer as ArrayBuffer, {
       status: 200,
       headers: {
@@ -1987,142 +2026,35 @@ export async function processarRequisicaoAlertas(
     const payload = JSON.parse(corpoBruto);
     const acaoSentry = String(payload?.action || "");
 
-    // Sincronização Bidirecional Sentry -> GitHub (resolved / archived / ignored / unresolved)
+    // 1. Sincronização de fechamento Sentry -> GitHub (resolved / archived / ignored)
     if (
       recurso === "issue" &&
-      (acaoSentry === "resolved" ||
-        acaoSentry === "archived" ||
-        acaoSentry === "ignored" ||
-        acaoSentry === "unresolved")
+      (acaoSentry === "resolved" || acaoSentry === "archived" || acaoSentry === "ignored")
     ) {
       const idIssueSentry = String(payload?.data?.issue?.id || "");
       const clienteGithub = obterClienteGithubApp(env);
       if (idIssueSentry && clienteGithub) {
-        const novoEstado = acaoSentry === "unresolved" ? "open" : "closed";
         const resSync = await clienteGithub.sincronizarEstadoIssuePorIdSentry({
           clientId: env.ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID || "",
           privateKey: env.ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY || "",
           installationId: env.ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID || "",
           idIssueSentry,
-          novoEstado,
+          novoEstado: "closed",
         });
-        const issuesEncontradas = resSync.issuesEncontradas ?? resSync.issuesAtualizadas;
-        // Se for fechamento (resolved/archived/ignored) ou se a issue já existia no GitHub
-        // (e foi reaberta ou já estava aberta), encerramos a sincronização.
-        // Se for 'unresolved' (ex: regressão) e nenhuma issue existir no GitHub (issuesEncontradas === 0),
-        // prosseguimos para criar uma nova Issue automaticamente ('bug' ou 'emergencia').
-        if (acaoSentry !== "unresolved" || !resSync.sucesso || issuesEncontradas > 0) {
-          return new Response(
-            JSON.stringify({
-              ok: true,
-              sincronizadoGithub: resSync.sucesso,
-              novoEstado,
-              issuesAtualizadas: resSync.issuesAtualizadas,
-              issuesEncontradas,
-            }),
-            {
-              status: 200,
-              headers: { ...CABECALHOS_PADRAO, "Content-Type": "application/json" },
-            },
-          );
-        }
-      }
-    }
-
-    // Abertura automática de GitHub Issue (label 'bug') quando uma issue não-fatal surge ('created')
-    // ou regride sem issue prévia no GitHub ('unresolved')
-    const issueSentryPayload = payload?.data?.issue;
-    if (
-      recurso === "issue" &&
-      (acaoSentry === "created" || acaoSentry === "unresolved") &&
-      issueSentryPayload &&
-      (issueSentryPayload.id || issueSentryPayload.title)
-    ) {
-      const issueSentry = issueSentryPayload;
-      const nivelIssue = String(issueSentry.level || "error").toLowerCase();
-      if (nivelIssue !== "fatal") {
-        const idIssueSentry = String(issueSentry.id || "");
-        const tituloIssue = String(issueSentry.title || "Erro capturado no Sentry");
-        const urlIssueSentry = String(
-          issueSentry.web_url ||
-            (idIssueSentry
-              ? `https://aresta-climb.sentry.io/issues/${idIssueSentry}/`
-              : "https://aresta-climb.sentry.io/issues/"),
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            sincronizadoGithub: resSync.sucesso,
+            novoEstado: "closed",
+            issuesAtualizadas: resSync.issuesAtualizadas,
+            issuesEncontradas: resSync.issuesEncontradas,
+          }),
+          {
+            status: 200,
+            headers: { ...CABECALHOS_PADRAO, "Content-Type": "application/json" },
+          },
         );
-        const identificadorProjeto = String(
-          issueSentry.project?.slug ||
-            issueSentry.project?.name ||
-            issueSentry.project?.id ||
-            payload?.project_slug ||
-            payload?.project ||
-            "aresta-app",
-        );
-        const repositorio = resolverRepositorioPorServicoSentry(identificadorProjeto);
-        const clienteGithub = obterClienteGithubApp(env);
-
-        if (clienteGithub) {
-          const tituloFormatado = `🐛 [Sentry] ${tituloIssue}`;
-          const corpoFormatado = [
-            "### 🐛 Novo Erro Inédito Detectado pelo Sentry",
-            "",
-            `- **Projeto Sentry:** \`${identificadorProjeto}\``,
-            `- **Erro:** ${tituloIssue}`,
-            `- **Detalhes no Sentry:** ${urlIssueSentry}`,
-          ].join("\n");
-
-          const resCriacao = await clienteGithub.criarIssueEmergencia({
-            clientId: env.ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID || "",
-            privateKey: env.ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY || "",
-            installationId: env.ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID || "",
-            repositorio,
-            titulo: tituloFormatado,
-            corpo: corpoFormatado,
-            labels: ["bug"],
-          });
-
-          if (resCriacao.sucesso) {
-            return new Response(
-              JSON.stringify({
-                ok: true,
-                issueBugCriada: true,
-                repositorio,
-                urlIssue: resCriacao.urlIssue,
-              }),
-              {
-                status: 200,
-                headers: { ...CABECALHOS_PADRAO, "Content-Type": "application/json" },
-              },
-            );
-          }
-
-          // Fallback para Outage do GitHub: enfileira criação da Issue 'bug' no KV e notifica imediatamente Discord + ntfy
-          const notificacaoBugFallback: NotificacaoClassificada = {
-            categoria: "bugs",
-            grupoId: env.WHATSAPP_GRUPO_BUGS_ID,
-            assuntoFallback: `[CONTINGÊNCIA ALERTA] 🐛 Erro Sentry em ${repositorio}: ${tituloIssue}`,
-            urlOrigem: urlIssueSentry,
-            texto: [
-              `🐛 *[ERRO SENTRY] ${tituloIssue}*`,
-              `• *Repositório:* \`${repositorio}\``,
-              `• *Projeto Sentry:* \`${identificadorProjeto}\``,
-              `• *Detalhes no Sentry:* ${urlIssueSentry}`,
-            ].join("\n"),
-            dadosIssueEmergencia: {
-              repositorio,
-              titulo: tituloFormatado,
-              corpo: corpoFormatado,
-              labels: ["bug"],
-            },
-          };
-
-          return await despacharNotificacaoComFallback(notificacaoBugFallback, env);
-        }
       }
-    }
-
-    const notificacao = classificarWebhookSentry(recurso, payload, env);
-
-    if (!notificacao) {
       return new Response(
         JSON.stringify({ ok: true, ignorado: true }),
         {
@@ -2132,7 +2064,134 @@ export async function processarRequisicaoAlertas(
       );
     }
 
-    return await despacharNotificacaoComFallback(notificacao, env);
+    // 2. Alerta de Métrica / Spike -> Canal 1 (incidentes_prod, prio 5)
+    if (
+      recurso === "metric_alert" &&
+      (acaoSentry === "critical" || acaoSentry === "warning" || acaoSentry === "triggered")
+    ) {
+      const dados = payload?.data || {};
+      const titulo = String(dados.description_title || "Alerta Crítico de Métrica / Spike");
+      const detalhe = String(
+        dados.description_text || "Anomalia de volume de erros ou latência detectada.",
+      );
+      const urlSpike = String(dados.web_url || "https://aresta-climb.sentry.io/alerts/");
+      const repositorio = resolverRepositorioPorServicoSentry(titulo);
+
+      return await despacharNotificacaoComFallback(
+        {
+          categoria: "incidentes_prod",
+          prioridadeNtfy: 5,
+          assuntoFallback: `[CONTINGÊNCIA ALERTA] 🚨 ${titulo}`,
+          urlOrigem: urlSpike,
+          texto: [
+            `🚨 *[PROD • SPIKE] ${titulo}*`,
+            `• *Detalhe:* ${detalhe}`,
+            `• *Painel Sentry:* ${urlSpike}`,
+          ].join("\n"),
+          dadosIssueOperacional: {
+            repositorio,
+            titulo: `🚨 [PROD • SPIKE] ${titulo}`,
+            corpo: [
+              "### 🚨 Alerta de Métrica / Spike Detectado no Sentry",
+              "",
+              `- **Alerta:** ${titulo}`,
+              `- **Detalhe:** ${detalhe}`,
+              `- **Painel Sentry:** ${urlSpike}`,
+            ].join("\n"),
+            labels: ["origem:producao", "emergencia", "prioridade:p0-critica"],
+          },
+        },
+        env,
+      );
+    }
+
+    // 3. Ocorrência de Issue (created / unresolved) ou Event Alert (triggered / fatal)
+    const issueSentry = payload?.data?.issue;
+    const eventoPayload = payload?.data?.event;
+    const ehIssueElegivel =
+      recurso === "issue" &&
+      (acaoSentry === "created" || acaoSentry === "unresolved") &&
+      Boolean(issueSentry && (issueSentry.id || issueSentry.title));
+    const ehEventoElegivel = Boolean(
+      eventoPayload && (eventoPayload.level === "fatal" || acaoSentry === "triggered"),
+    );
+
+    if (!ehIssueElegivel && !ehEventoElegivel) {
+      return new Response(
+        JSON.stringify({ ok: true, ignorado: true }),
+        {
+          status: 200,
+          headers: { ...CABECALHOS_PADRAO, "Content-Type": "application/json" },
+        },
+      );
+    }
+
+    let eventoEnriquecido: Record<string, any> | undefined = eventoPayload;
+    const idIssueParaBusca = String(issueSentry?.id || eventoPayload?.issue_id || "");
+    if (!eventoEnriquecido && idIssueParaBusca && (env.SENTRY_API_TOKEN || env.clienteSentry)) {
+      const clienteSentry = env.clienteSentry || new ClienteSentryHttp();
+      const resEvento = await clienteSentry.obterEventoMaisRecenteIssue({
+        tokenApi: env.SENTRY_API_TOKEN || "",
+        idIssueSentry: idIssueParaBusca,
+      });
+      if (resEvento.sucesso && resEvento.evento) {
+        eventoEnriquecido = resEvento.evento;
+      }
+    }
+
+    const classificacao = await classificarOcorrenciaSentry(
+      {
+        issue: issueSentry,
+        evento: eventoEnriquecido,
+        projetoPadrao: String(payload?.project_slug || payload?.project || "aresta-app"),
+      },
+      obterVerificadorLojas(env),
+    );
+
+    // Quando event_alert não-fatal atinge uma Issue já aberta que não sofreu promoção, evita spam de push repetido
+    const clienteGithub = obterClienteGithubApp(env);
+    if (recurso === "event_alert" && classificacao.severidade !== "fatal" && clienteGithub) {
+      const resPreUpsert = await clienteGithub.registrarOuPromoverIssueSentry({
+        clientId: env.ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID || "",
+        privateKey: env.ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY || "",
+        installationId: env.ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID || "",
+        classificacao,
+      });
+      if (resPreUpsert.sucesso && resPreUpsert.urlIssue) {
+        if (resPreUpsert.acaoRealizada === "comentada_aberta") {
+          return new Response(
+            JSON.stringify({ ok: true, ignoradoPorJaEstarNoPatamar: true }),
+            {
+              status: 200,
+              headers: { ...CABECALHOS_PADRAO, "Content-Type": "application/json" },
+            },
+          );
+        }
+        return await despacharNotificacaoComFallback(
+          {
+            categoria: resPreUpsert.canalAlertaEfetivo ?? classificacao.canalDestino,
+            prioridadeNtfy: resPreUpsert.prioridadeNtfyEfetiva ?? classificacao.prioridadeNtfy,
+            assuntoFallback: `[CONTINGÊNCIA ALERTA] ${classificacao.tituloIssue}`,
+            urlOrigem: classificacao.urlIssueSentry,
+            urlDiscussaoGithub: resPreUpsert.urlIssue,
+            texto: `${classificacao.resumoAlertaTexto}\n• *Discussão GitHub:* ${resPreUpsert.urlIssue} (#${resPreUpsert.numeroIssue})`,
+          },
+          env,
+        );
+      }
+    }
+
+    return await despacharNotificacaoComFallback(
+      {
+        categoria: classificacao.canalDestino,
+        prioridadeNtfy: classificacao.prioridadeNtfy,
+        assuntoFallback: `[CONTINGÊNCIA ALERTA] ${classificacao.tituloIssue}`,
+        urlOrigem: classificacao.urlIssueSentry,
+        texto: classificacao.resumoAlertaTexto,
+        classificacaoSentry: classificacao,
+      },
+      env,
+    );
   }
 
   if (caminho === "/webhook/github") {
@@ -2157,13 +2216,11 @@ export async function processarRequisicaoAlertas(
     const eventoGithub = requisicao.headers.get("x-github-event") || "";
     const payload = JSON.parse(corpoBruto);
     const acaoGithub = String(payload?.action || "");
+    const tipoSender = String(payload?.sender?.type || "");
+    const loginSender = String(payload?.sender?.login || "").toLowerCase();
+    const ehBot = tipoSender === "Bot" || loginSender.includes("aresta-climb-bot");
 
-    // Sincronização Bidirecional GitHub -> Sentry (quando humano fecha ou reabre issue vinculada ao Sentry)
     if (eventoGithub === "issues" && (acaoGithub === "closed" || acaoGithub === "reopened")) {
-      const tipoSender = String(payload?.sender?.type || "");
-      const loginSender = String(payload?.sender?.login || "").toLowerCase();
-      const ehBot = tipoSender === "Bot" || loginSender.includes("aresta-climb-bot");
-
       if (!ehBot && (env.SENTRY_API_TOKEN || env.clienteSentry)) {
         const idSentry = extrairIdIssueSentryDoCorpo(String(payload?.issue?.body || ""));
         if (idSentry) {
@@ -2187,7 +2244,7 @@ export async function processarRequisicaoAlertas(
       }
     }
 
-    const notificacao = await classificarWebhookGithub(eventoGithub, payload, env);
+    const notificacao = await classificarWebhookGithub(eventoGithub, payload, env, ehBot);
 
     if (!notificacao) {
       return new Response(
@@ -2211,6 +2268,19 @@ export async function processarRequisicaoAlertas(
   );
 }
 
+/**
+ * Sanitiza cabeçalhos confidenciais de eventos internos enviados pelo próprio Worker ao Sentry.
+ */
+export function sanitizarEventoProprioSentry(event: any): any {
+  if (event.request?.headers) {
+    delete event.request.headers["authorization"];
+    delete event.request.headers["cookie"];
+    delete event.request.headers["sentry-hook-signature"];
+    delete event.request.headers["x-hub-signature-256"];
+  }
+  return event;
+}
+
 export interface ContextoExecucaoAlertas {
   waitUntil(promessa: Promise<unknown>): void;
 }
@@ -2218,15 +2288,7 @@ export interface ContextoExecucaoAlertas {
 export default Sentry.withSentry(
   (env: AmbienteAlertas) => ({
     dsn: env.SENTRY_DSN,
-    beforeSend(event: any) {
-      if (event.request?.headers) {
-        delete event.request.headers["authorization"];
-        delete event.request.headers["cookie"];
-        delete event.request.headers["sentry-hook-signature"];
-        delete event.request.headers["x-hub-signature-256"];
-      }
-      return event;
-    },
+    beforeSend: sanitizarEventoProprioSentry,
   }),
   {
     fetch(

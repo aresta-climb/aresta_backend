@@ -14,7 +14,8 @@ Este repositório contém a infraestrutura de backend e as Edge Functions do **A
    - `feedback` (`feedback.arestaclimb.com`): Proxy com cache imutável para anexos de feedback e redirecionamento para diagnóstico no Supabase.
    - `app-links` (`aresta.cc` e `arestaclimb.com/croquis*`): Verificação de Android App Links / iOS Universal Links (`.well-known`), redirecionamento `301` de links curtos preservando CGI args/UTMs e vitrine web SSR indexável (Mapão nacional, `/croquis/busca.json`, `/croquis/sitemap.xml`, teasers hierárquicos com OpenGraph e telemetria Umami).
    - `previa` (`previa.arestaclimb.com`): Proxy de artefatos de prévia de Pull Requests e túnel WebSocket do Editor Desktop.
-   - `alertas` (`alertas.arestaclimb.com`): Roteador central de webhooks assinados (Sentry e GitHub) para notificações push móveis imediatas via `ntfy` (`ntfy.arestaclimb.com`), mural visual somente-leitura no Discord e grupos do WhatsApp via WAHA (`NOWEB` em *standby*), com fallback automático de e-mail via Resend (`contato@arestaclimb.com`) e fila de retentativas no Cloudflare KV. Consulte o guia completo em `../aresta_app/docs/guia_configuracao_observabilidade_e_alertas.md`.
+   - `alertas` (`alertas.arestaclimb.com`): Roteador central de webhooks assinados (Sentry e GitHub) com classificação automática de ambiente (`DEV`, `TESTE`, `PRODUÇÃO`), promoção monotônica (*High-Water Mark*) de Issues e cores de labels no GitHub, notificações push móveis imediatas em 3 tópicos dedicados no `ntfy` (`ntfy.arestaclimb.com`: `incidentes-prod`, `bugs-pre-prod` e `comunidade-e-prs`), 3 canais somente-leitura no Discord e fallback automático via Resend (`contato@arestaclimb.com`) + fila no Cloudflare KV.
+     - 📱 **[Guia: Como acompanhar alertas, bugs e feedbacks no celular (`docs/acompanhamento_alertas_celular.md`)](docs/acompanhamento_alertas_celular.md)**
 
 ---
 
@@ -22,12 +23,14 @@ Este repositório contém a infraestrutura de backend e as Edge Functions do **A
 
 ```text
 cloudflare/
-├── alertas/              # Worker roteador de alertas ntfy + Discord + WAHA + fallback Resend (alertas.arestaclimb.com)
+├── alertas/              # Worker roteador de alertas em 3 canais: ntfy + Discord + WAHA + fallback Resend (alertas.arestaclimb.com)
 │   └── infra/            # Docker Compose da VM GCP e2-micro (ntfy + WAHA + Cloudflare Tunnel)
 ├── app-links/            # Worker de App Links, OpenGraph SSR e Umami (aresta.cc)
 ├── catalogo/             # Worker de Delta Sync do catálogo SQLite (catalogo.arestaclimb.com)
 ├── feedback/             # Worker de proxy de anexos de feedback (feedback.arestaclimb.com)
 └── previa/               # Worker de prévia de Pull Requests (previa.arestaclimb.com)
+docs/
+└── acompanhamento_alertas_celular.md # Instruções públicas para acompanhar alertas no celular via ntfy e Discord
 supabase/
 ├── config.toml           # Configuração principal do Supabase CLI
 ├── migrations/           # Scripts SQL de controle de versão do banco de dados
