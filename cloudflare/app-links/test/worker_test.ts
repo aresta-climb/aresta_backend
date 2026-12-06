@@ -16,8 +16,18 @@ import workerDefault, {
   processarRequisicao,
 } from "../src/index.ts";
 import { BancoD1Fake } from "./banco_d1_fake.ts";
+import {
+  BucketR2Fake,
+  construirBytesCroquiTeste,
+  construirBytesIndiceTeste,
+} from "./bucket_r2_fake.ts";
 import { ClienteThumbnailFake } from "./cliente_thumbnail_fake.ts";
+import { PurgadorCacheFake } from "./purgador_cache_fake.ts";
 import { RelatorSentryFake } from "../../../supabase/functions/compartilhado/relator_sentry_fake.ts";
+import {
+  GrauVia_GrauVia,
+  TipoParede_TipoParede,
+} from "../../../aresta_api/proto/generated/ts/croqui.ts";
 
 function criarBancoComVia(): BancoD1Fake {
   const banco = new BancoD1Fake();
@@ -529,4 +539,225 @@ Deno.test("worker app-links e vitrine: retornam 404 para rotas invalidas ou UIDs
   );
   assertEquals(resErroLiteral.status, 500);
   assertStringIncludes(await resErroLiteral.text(), "erro_literal_string");
+});
+
+Deno.test("worker vitrine: enriquece SSR com .binarypb do R2, inclui Cache-Tag e filtra placeholders com lastmod no sitemap.xml", async () => {
+  const banco = criarBancoComVia();
+  banco.inserirEntidade({
+    uid: "ESCPLACEHLDR12",
+    tipo: "escalada",
+    croqui_uid: "CROQUI12345678",
+    nome: "Sem nome",
+    escalada_grau: null,
+    escalada_tipo: "esportiva",
+    setor_uid: "SETOR123456789",
+    grupo_uid: null,
+  });
+
+  const bucket = new BucketR2Fake();
+  bucket.inserirObjeto(
+    "v4/indice.binarypb",
+    construirBytesIndiceTeste([
+      {
+        id: "br_mg_serra_do_cipo",
+        croquiUid: "CROQUI12345678",
+        segundosUnix: 1764288000, // 2025-11-28
+      },
+    ])
+  );
+  bucket.inserirObjeto(
+    "v4/br_mg_serra_do_cipo/compilado.binarypb",
+    construirBytesCroquiTeste({
+      idSlug: "br_mg_serra_do_cipo",
+      croquiUid: "CROQUI12345678",
+      nomeCroqui: "Serra do Cipó",
+      descricaoCroqui: "Calcário clássico de Minas Gerais.",
+      setor: {
+        uid: "SETOR123456789",
+        nome: "Setor Vale da Lua",
+        descricao: "Parede sombreada à tarde.",
+        tempoAproximacao: "15 min",
+        vias: [
+          {
+            uid: "ESCALA12345678",
+            nome: "Rapa Nui",
+            grauEnum: GrauVia_GrauVia.BR_7B,
+            paredeEnum: TipoParede_TipoParede.NEGATIVO,
+            extensao: 25,
+            protecoesIntermediarias: 10,
+            protecoesParada: 2,
+            conquistadores: ["Fulano Silva"],
+            dataAbertura: "2004",
+            descricao: "Crux atlético em agarras grandes.",
+            destaque: true,
+          },
+          {
+            uid: "ESC_VIZINHA123",
+            nome: " Lua Cheia ",
+            grauEnum: GrauVia_GrauVia.BR_7A,
+          },
+        ],
+      },
+    })
+  );
+
+  const resIndice = await processarRequisicao(
+    new Request("https://arestaclimb.com/croquis"),
+    { DB: banco, SERVING_BUCKET: bucket }
+  );
+  assertEquals(resIndice.headers.get("Cache-Tag"), "vitrine-indice");
+
+  const resBusca = await processarRequisicao(
+    new Request("https://arestaclimb.com/croquis/busca.json"),
+    { DB: banco, SERVING_BUCKET: bucket }
+  );
+  assertEquals(resBusca.headers.get("Cache-Tag"), "vitrine-indice");
+
+  const resSitemap = await processarRequisicao(
+    new Request("https://arestaclimb.com/croquis/sitemap.xml"),
+    { DB: banco, SERVING_BUCKET: bucket }
+  );
+  assertEquals(resSitemap.headers.get("Cache-Tag"), "vitrine-indice");
+  const xml = await resSitemap.text();
+  assertStringIncludes(xml, "<lastmod>2025-11-28</lastmod>");
+  assertEquals(xml.includes("ESCPLACEHLDR12"), false);
+
+  const resVia = await processarRequisicao(
+    new Request(
+      "https://arestaclimb.com/croquis/ESCALA12345678/mg-serra-do-cipo-rapa-nui"
+    ),
+    { DB: banco, SERVING_BUCKET: bucket }
+  );
+  assertEquals(resVia.status, 200);
+  assertEquals(resVia.headers.get("Cache-Tag"), "croqui-br_mg_serra_do_cipo");
+  const htmlVia = await resVia.text();
+  assertStringIncludes(htmlVia, "Crux atlético em agarras grandes.");
+  assertStringIncludes(htmlVia, "6c+");
+  assertStringIncludes(htmlVia, "5.11c");
+  assertStringIncludes(htmlVia, "Fulano Silva");
+  assertStringIncludes(htmlVia, "Lua Cheia");
+
+  const resPlaceholder = await processarRequisicao(
+    new Request(
+      "https://arestaclimb.com/croquis/ESCPLACEHLDR12/mg-serra-do-cipo-sem-nome"
+    ),
+    { DB: banco, SERVING_BUCKET: bucket }
+  );
+  assertEquals(resPlaceholder.status, 200);
+  assertStringIncludes(
+    await resPlaceholder.text(),
+    '<meta name="robots" content="noindex, follow">'
+  );
+});
+
+Deno.test("worker vitrine: POST /croquis/purgar-cache autentica Bearer token, valida payload e aciona ctx.cache.purge", async () => {
+  const purgador = new PurgadorCacheFake();
+  const relatorFake = new RelatorSentryFake();
+
+  // Método GET em /croquis/purgar-cache retorna 405
+  const resMetodoInvalido = await processarRequisicao(
+    new Request("https://arestaclimb.com/croquis/purgar-cache", {
+      method: "GET",
+    }),
+    { VITRINE_CACHE_PURGE_TOKEN: "segredo-123" }
+  );
+  assertEquals(resMetodoInvalido.status, 405);
+  assertEquals(resMetodoInvalido.headers.get("Allow"), "POST, OPTIONS");
+
+  // Sem segredo configurado ou token incorreto -> 401
+  const resSemSegredo = await processarRequisicao(
+    new Request("https://arestaclimb.com/croquis/purgar-cache", {
+      method: "POST",
+      headers: { Authorization: "Bearer segredo-123" },
+      body: JSON.stringify({ tags: ["vitrine-indice"] }),
+    }),
+    {}
+  );
+  assertEquals(resSemSegredo.status, 401);
+
+  const resTokenErrado = await processarRequisicao(
+    new Request("https://arestaclimb.com/croquis/purgar-cache", {
+      method: "POST",
+      headers: { Authorization: "Bearer errado" },
+      body: JSON.stringify({ tags: ["vitrine-indice"] }),
+    }),
+    { VITRINE_CACHE_PURGE_TOKEN: "segredo-123" }
+  );
+  assertEquals(resTokenErrado.status, 401);
+
+  // JSON malformado ou tags vazias -> 400
+  const resJsonRuim = await processarRequisicao(
+    new Request("https://arestaclimb.com/croquis/purgar-cache", {
+      method: "POST",
+      headers: { Authorization: "Bearer segredo-123" },
+      body: "{nao-json",
+    }),
+    { VITRINE_CACHE_PURGE_TOKEN: "segredo-123" }
+  );
+  assertEquals(resJsonRuim.status, 400);
+
+  const resTagsVazias = await processarRequisicao(
+    new Request("https://arestaclimb.com/croquis/purgar-cache", {
+      method: "POST",
+      headers: { Authorization: "Bearer segredo-123" },
+      body: JSON.stringify({ tags: ["  "] }),
+    }),
+    { VITRINE_CACHE_PURGE_TOKEN: "segredo-123" }
+  );
+  assertEquals(resTagsVazias.status, 400);
+
+  // Sem ctx.cache disponível -> 500 reportado ao Sentry
+  const resSemCacheCtx = await processarRequisicao(
+    new Request("https://arestaclimb.com/croquis/purgar-cache", {
+      method: "POST",
+      headers: { Authorization: "Bearer segredo-123" },
+      body: JSON.stringify({ tags: ["vitrine-indice"] }),
+    }),
+    {
+      VITRINE_CACHE_PURGE_TOKEN: "segredo-123",
+      SENTRY_DSN: "https://pub@o1.ingest.sentry.io/1",
+      relatorSentry: relatorFake,
+    }
+  );
+  assertEquals(resSemCacheCtx.status, 500);
+  assertEquals(relatorFake.eventos.length, 1);
+
+  // Sucesso 200 OK com deduplicação de tags
+  const resOk = await workerDefault.fetch(
+    new Request("https://arestaclimb.com/croquis/purgar-cache", {
+      method: "POST",
+      headers: { Authorization: "Bearer segredo-123" },
+      body: JSON.stringify({
+        tags: ["vitrine-indice", "croqui-br_mg_cipo", "vitrine-indice"],
+      }),
+    }),
+    { VITRINE_CACHE_PURGE_TOKEN: "segredo-123" },
+    { waitUntil() {}, cache: purgador }
+  );
+  assertEquals(resOk.status, 200);
+  assertEquals(resOk.headers.get("Cache-Control"), "no-store");
+  assertEquals(await resOk.json(), {
+    purgado: true,
+    tags: ["vitrine-indice", "croqui-br_mg_cipo"],
+  });
+  assertEquals(purgador.chamadasPurga, [
+    ["vitrine-indice", "croqui-br_mg_cipo"],
+  ]);
+
+  // Falha em ctx.cache.purge -> 500 reportado ao Sentry
+  purgador.configurarFalha("Falha na purga");
+  const resFalhaPurga = await processarRequisicao(
+    new Request("https://arestaclimb.com/croquis/purgar-cache", {
+      method: "POST",
+      headers: { Authorization: "Bearer segredo-123" },
+      body: JSON.stringify({ tags: ["vitrine-indice"] }),
+    }),
+    {
+      VITRINE_CACHE_PURGE_TOKEN: "segredo-123",
+      SENTRY_DSN: "https://pub@o1.ingest.sentry.io/1",
+      relatorSentry: relatorFake,
+    },
+    { waitUntil() {}, cache: purgador }
+  );
+  assertEquals(resFalhaPurga.status, 500);
 });

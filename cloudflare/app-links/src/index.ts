@@ -10,13 +10,22 @@ import {
   ROTA_OBTER_INDICE_BUSCA_VITRINE,
   ROTA_OBTER_ROBOTS_TXT,
   ROTA_OBTER_SITEMAP_VITRINE,
+  ROTA_PURGAR_CACHE_VITRINE,
   ROTA_VERIFICAR_SAUDE_APP_LINKS,
+  RespostaPurgarCacheVitrine,
 } from "../../../aresta_api/openapi/generated/ts/app_links.ts";
 import {
   analisarRotaLink,
   analisarRotaVitrineEntidade,
   extrairSlugThumbnailOg,
 } from "./analisador_rota_link.ts";
+import {
+  BucketR2Leitura,
+  CacheWorkersPurga,
+  carregarMapaLastmodIndiceR2,
+  carregarPacoteCroquiR2,
+} from "./cliente_pacote_r2.ts";
+import { extrairDetalhesEntidadeBinaryPb } from "./enriquecedor_entidade_binarypb.ts";
 import {
   CONTEUDO_FAVICON_SVG,
   URL_VITRINE_CROQUIS,
@@ -31,6 +40,7 @@ import {
   BancoD1,
   listarCroquisVitrine,
   listarItensBuscaESitemap,
+  listarItensSitemap,
   resolverEntidadePorUid,
 } from "./resolvedor_entidade_d1.ts";
 import {
@@ -91,10 +101,18 @@ export class ClienteThumbnailHttp implements ClienteThumbnailOg {
 
 export interface AmbienteAppLinks {
   DB?: BancoD1;
+  SERVING_BUCKET?: BucketR2Leitura;
+  VITRINE_CACHE_PURGE_TOKEN?: string;
   SENTRY_DSN?: string;
   relatorSentry?: InterfaceRelatorSentry;
   clienteThumbnail?: ClienteThumbnailOg;
 }
+
+export interface ContextoExecucaoAppLinks extends ContextoExecucaoAssincrona {
+  cache?: CacheWorkersPurga;
+}
+
+export const TAG_CACHE_VITRINE_INDICE = "vitrine-indice";
 
 const URL_FAVICON_ICO_OFICIAL = "https://arestaclimb.com/favicon.ico";
 const CONTEUDO_ROBOTS_TXT = `User-agent: *\nAllow: /\nSitemap: ${DOMINIO_VITRINE_CANONICO}${ROTA_OBTER_SITEMAP_VITRINE}\n`;
@@ -148,16 +166,145 @@ const CONTEUDO_ASSOCIACAO_IOS = {
 function responderHtml(
   html: string,
   status: number,
-  cacheControl: string
+  cacheControl: string,
+  cacheTag?: string
 ): Response {
+  const cabecalhos: Record<string, string> = {
+    ...cabecalhosCors,
+    "Content-Type": "text/html; charset=utf-8",
+    "Cache-Control": cacheControl,
+  };
+  if (cacheTag) {
+    cabecalhos["Cache-Tag"] = cacheTag;
+  }
   return new Response(html, {
     status,
-    headers: {
-      ...cabecalhosCors,
-      "Content-Type": "text/html; charset=utf-8",
-      "Cache-Control": cacheControl,
-    },
+    headers: cabecalhos,
   });
+}
+
+function compararSegredoTempoConstante(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const bytesA = enc.encode(a);
+  const bytesB = enc.encode(b);
+  if (bytesA.length !== bytesB.length) {
+    return false;
+  }
+  let diff = 0;
+  for (let i = 0; i < bytesA.length; i++) {
+    diff |= bytesA[i] ^ bytesB[i];
+  }
+  return diff === 0;
+}
+
+async function processarPurgaCacheVitrine(
+  req: Request,
+  env: AmbienteAppLinks,
+  ctx?: ContextoExecucaoAppLinks
+): Promise<Response> {
+  if (req.method !== "POST") {
+    return new Response("Método não permitido", {
+      status: 405,
+      headers: { ...cabecalhosCors, Allow: "POST, OPTIONS" },
+    });
+  }
+
+  const segredoEsperado = env.VITRINE_CACHE_PURGE_TOKEN?.trim() ?? "";
+  const cabecalhoAuth = req.headers.get("Authorization")?.trim() ?? "";
+  const prefixoBearer = "Bearer ";
+  const tokenRecebido = cabecalhoAuth.startsWith(prefixoBearer)
+    ? cabecalhoAuth.slice(prefixoBearer.length).trim()
+    : "";
+
+  if (
+    !segredoEsperado ||
+    !tokenRecebido ||
+    !compararSegredoTempoConstante(tokenRecebido, segredoEsperado)
+  ) {
+    return new Response("Token de purga inválido ou ausente", {
+      status: 401,
+      headers: {
+        ...cabecalhosCors,
+        "Content-Type": "text/plain; charset=utf-8",
+        "Cache-Control": "no-store",
+      },
+    });
+  }
+
+  let corpoBruto: { tags?: unknown };
+  try {
+    corpoBruto = (await req.json()) as { tags?: unknown };
+  } catch {
+    return new Response("Payload JSON inválido", {
+      status: 400,
+      headers: {
+        ...cabecalhosCors,
+        "Content-Type": "text/plain; charset=utf-8",
+        "Cache-Control": "no-store",
+      },
+    });
+  }
+
+  const tags = Array.isArray(corpoBruto?.tags)
+    ? Array.from(
+        new Set(
+          corpoBruto.tags
+            .filter((t): t is string => typeof t === "string")
+            .map((t) => t.trim())
+            .filter(Boolean)
+        )
+      )
+    : [];
+
+  if (tags.length === 0) {
+    return new Response(
+      "Payload inválido: informe uma lista não vazia em 'tags'",
+      {
+        status: 400,
+        headers: {
+          ...cabecalhosCors,
+          "Content-Type": "text/plain; charset=utf-8",
+          "Cache-Control": "no-store",
+        },
+      }
+    );
+  }
+
+  try {
+    if (!ctx?.cache) {
+      throw new Error("API ctx.cache do Cloudflare Workers indisponível");
+    }
+    await ctx.cache.purge({ tags });
+    const resposta: RespostaPurgarCacheVitrine = { purgado: true, tags };
+    return new Response(JSON.stringify(resposta), {
+      status: 200,
+      headers: {
+        ...cabecalhosCors,
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "no-store",
+      },
+    });
+  } catch (erro: unknown) {
+    await relatarErroSentry(
+      erro,
+      {
+        dsn: env.SENTRY_DSN,
+        servico: "cloudflare-app-links",
+        requisicao: req,
+        contextoExecucao: ctx,
+      },
+      env.relatorSentry
+    );
+    const mensagem = erro instanceof Error ? erro.message : String(erro);
+    return new Response(`Erro ao purgar cache da vitrine: ${mensagem}`, {
+      status: 500,
+      headers: {
+        ...cabecalhosCors,
+        "Content-Type": "text/plain; charset=utf-8",
+        "Cache-Control": "no-store",
+      },
+    });
+  }
 }
 
 function responderRedirecionamento(
@@ -258,7 +405,8 @@ async function processarRotaVitrineCroquis(
       return responderHtml(
         renderizarPaginaIndiceVitrine(croquis),
         200,
-        CABECALHO_CACHE_PAGINA_LINK
+        CABECALHO_CACHE_PAGINA_LINK,
+        TAG_CACHE_VITRINE_INDICE
       );
     } catch (erro: unknown) {
       return responderErroConsultaD1(erro, req, env, ctx);
@@ -275,6 +423,7 @@ async function processarRotaVitrineCroquis(
           ...cabecalhosCors,
           "Content-Type": "application/json; charset=utf-8",
           "Cache-Control": CABECALHO_CACHE_PAGINA_LINK,
+          "Cache-Tag": TAG_CACHE_VITRINE_INDICE,
         },
       });
     } catch (erro: unknown) {
@@ -285,13 +434,19 @@ async function processarRotaVitrineCroquis(
   if (caminho === ROTA_OBTER_SITEMAP_VITRINE) {
     if (!env.DB) return responderErroBancoAusente(req, env, ctx);
     try {
-      const itens = await listarItensBuscaESitemap(env.DB);
-      return new Response(renderizarSitemapVitrine(itens), {
+      const [itens, mapaLastmod] = await Promise.all([
+        listarItensSitemap(env.DB),
+        env.SERVING_BUCKET
+          ? carregarMapaLastmodIndiceR2(env.SERVING_BUCKET)
+          : Promise.resolve(undefined),
+      ]);
+      return new Response(renderizarSitemapVitrine(itens, mapaLastmod), {
         status: 200,
         headers: {
           ...cabecalhosCors,
           "Content-Type": "application/xml; charset=utf-8",
           "Cache-Control": CABECALHO_CACHE_PAGINA_LINK,
+          "Cache-Tag": TAG_CACHE_VITRINE_INDICE,
         },
       });
     } catch (erro: unknown) {
@@ -337,8 +492,27 @@ async function processarRotaVitrineCroquis(
       );
     }
 
-    const html = renderizarPaginaEntidade(entidade, rotaVitrine.metadados);
-    return responderHtml(html, 200, CABECALHO_CACHE_PAGINA_LINK);
+    const pacoteCroqui =
+      env.SERVING_BUCKET && entidade.id_slug
+        ? await carregarPacoteCroquiR2(env.SERVING_BUCKET, entidade.id_slug)
+        : null;
+    const detalhesBinaryPb = pacoteCroqui
+      ? extrairDetalhesEntidadeBinaryPb(
+          pacoteCroqui,
+          entidade.tipo,
+          entidade.uid
+        )
+      : null;
+
+    const html = renderizarPaginaEntidade(
+      entidade,
+      rotaVitrine.metadados,
+      detalhesBinaryPb
+    );
+    const cacheTag = entidade.id_slug
+      ? `croqui-${entidade.id_slug}`
+      : undefined;
+    return responderHtml(html, 200, CABECALHO_CACHE_PAGINA_LINK, cacheTag);
   } catch (erro: unknown) {
     return responderErroConsultaD1(erro, req, env, ctx);
   }
@@ -350,13 +524,17 @@ async function processarRotaVitrineCroquis(
 export async function processarRequisicao(
   req: Request,
   env: AmbienteAppLinks = {},
-  ctx?: ContextoExecucaoAssincrona
+  ctx?: ContextoExecucaoAppLinks
 ): Promise<Response> {
   const url = new URL(req.url);
   const caminho = url.pathname;
 
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: cabecalhosCors, status: 204 });
+  }
+
+  if (caminho === ROTA_PURGAR_CACHE_VITRINE) {
+    return processarPurgaCacheVitrine(req, env, ctx);
   }
 
   if (req.method !== "GET" && req.method !== "HEAD") {
@@ -546,7 +724,7 @@ export default Sentry.withSentry(criarOpcoesSentry, {
   fetch(
     req: Request,
     env: AmbienteAppLinks,
-    ctx?: ContextoExecucaoAssincrona
+    ctx?: ContextoExecucaoAppLinks
   ): Promise<Response> {
     return processarRequisicao(req, env, ctx);
   },

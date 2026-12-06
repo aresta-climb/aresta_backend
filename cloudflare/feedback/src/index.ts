@@ -44,6 +44,7 @@ export const cabecalhosCors = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type",
+  "X-Robots-Tag": "noindex, nofollow",
 };
 
 /**
@@ -153,6 +154,7 @@ export async function processarRequisicao(
 
       const cabecalhosResposta = new Headers(respostaOrigem.headers);
       cabecalhosResposta.set("Access-Control-Allow-Origin", "*");
+      cabecalhosResposta.set("X-Robots-Tag", "noindex, nofollow");
       // Como os anexos são indexados pelo UUID imutável do feedback, aplicamos cache agressivo infinito
       cabecalhosResposta.set("Cache-Control", CABECALHO_CACHE_IMUTAVEL);
 

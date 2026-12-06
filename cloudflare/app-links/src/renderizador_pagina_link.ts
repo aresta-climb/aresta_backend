@@ -7,6 +7,11 @@ import {
   SubentidadeVitrine,
 } from "../../../aresta_api/openapi/generated/ts/app_links.ts";
 import {
+  DetalhesEntidadeVitrine,
+  FichaTecnicaEscaladaVitrine,
+  ehNomeEscaladaPlaceholder,
+} from "./enriquecedor_entidade_binarypb.ts";
+import {
   DOMINIO_VITRINE_CANONICO,
   construirCaminhoVitrineEntidade,
   construirSlugCanonicoEntidade,
@@ -366,7 +371,8 @@ function construirTituloOpenGraph(entidade: ResumoEntidadeLink): string {
 
 function construirDescricaoOpenGraph(
   entidade: ResumoEntidadeLink,
-  abrirMapa: boolean
+  abrirMapa: boolean,
+  textoResumoPlano?: string | null
 ): string {
   const partes: string[] = [obterRotuloTipoEntidade(entidade)];
   const modalidadeFormatada = formatarModalidade(entidade.escalada_tipo);
@@ -397,7 +403,8 @@ function construirDescricaoOpenGraph(
     partes.push("Mapa interativo");
   }
 
-  return `${partes.join(" • ")}. Abra no aplicativo Aresta para visualizar croquis e rotas offline.`;
+  const sufixoResumo = textoResumoPlano ? ` ${textoResumoPlano}` : "";
+  return `${partes.join(" • ")}.${sufixoResumo} Abra no aplicativo Aresta para visualizar croquis e rotas offline.`;
 }
 
 export function renderizarBotoesLojas(): string {
@@ -526,18 +533,20 @@ function renderizarJsonLdBreadcrumbs(
 
 function renderizarSecaoSubentidades(
   entidade: ResumoEntidadeLink,
-  subentidades: SubentidadeVitrine[]
+  subentidades: SubentidadeVitrine[],
+  tituloCustomizado?: string
 ): string {
   if (subentidades.length === 0) {
     return "";
   }
 
   const tituloSecao =
-    entidade.tipo === "croqui"
+    tituloCustomizado ??
+    (entidade.tipo === "croqui"
       ? `Setores e Grupos deste Pico (${subentidades.length})`
       : entidade.tipo === "grupo"
         ? `Setores deste Grupo (${subentidades.length})`
-        : `Vias e Boulders deste Setor (${subentidades.length})`;
+        : `Vias e Boulders deste Setor (${subentidades.length})`);
 
   const itensHtml = subentidades.map((sub) => {
     const slugSub = construirSlugCanonicoEntidade({
@@ -586,18 +595,228 @@ function renderizarSecaoSubentidades(
       </section>`;
 }
 
+function renderizarBlocoFichaTecnicaEscalada(
+  ficha?: FichaTecnicaEscaladaVitrine
+): string {
+  if (!ficha) {
+    return "";
+  }
+
+  const linhasFicha: Array<[string, string]> = [];
+  if (ficha.equivalenciaGrau) {
+    const eq = ficha.equivalenciaGrau;
+    const partesGrau = [`BR ${eq.br}`];
+    if (eq.fr) partesGrau.push(`Francês ${eq.fr}`);
+    if (eq.yds) partesGrau.push(`YDS ${eq.yds}`);
+    linhasFicha.push(["Equivalência de grau", partesGrau.join(" · ")]);
+  } else if (ficha.grauBoulder) {
+    linhasFicha.push(["Graduação V-Scale", ficha.grauBoulder]);
+  }
+  if (ficha.grauArtificial) {
+    linhasFicha.push(["Grau em artificial", ficha.grauArtificial]);
+  }
+  if (ficha.tipoParede) {
+    linhasFicha.push(["Inclinação da parede", ficha.tipoParede]);
+  }
+  if (ficha.extensaoMetros) {
+    linhasFicha.push(["Extensão / Comprimento", `${ficha.extensaoMetros} m`]);
+  }
+  if (ficha.alturaMetros) {
+    linhasFicha.push(["Altura", `${ficha.alturaMetros} m`]);
+  }
+  if (ficha.numeroEnfiadas) {
+    const sufixoMaior = ficha.comprimentoMaiorEnfiadaMetros
+      ? ` (maior enfiada: ${ficha.comprimentoMaiorEnfiadaMetros} m)`
+      : "";
+    linhasFicha.push(["Enfiadas", `${ficha.numeroEnfiadas}${sufixoMaior}`]);
+  }
+  if (ficha.estiloProtecaoMultiplas) {
+    linhasFicha.push(["Estilo de proteção", ficha.estiloProtecaoMultiplas]);
+  }
+  if (ficha.protecoesIntermediarias || ficha.protecoesParada) {
+    const partesProt: string[] = [];
+    if (ficha.protecoesIntermediarias) {
+      partesProt.push(`${ficha.protecoesIntermediarias} proteções`);
+    }
+    if (ficha.protecoesParada) {
+      partesProt.push(`${ficha.protecoesParada} na parada`);
+    }
+    linhasFicha.push(["Proteções fixas / Costuras", partesProt.join(" · ")]);
+  }
+  if (ficha.tipoAncoragem) {
+    linhasFicha.push(["Ancoragem / Parada", ficha.tipoAncoragem]);
+  }
+  if (ficha.equipamentoMovel) {
+    linhasFicha.push(["Equipamento móvel", ficha.equipamentoMovel]);
+  }
+  if (ficha.exposicao) {
+    linhasFicha.push(["Exposição", ficha.exposicao]);
+  }
+  if (ficha.duracao) {
+    linhasFicha.push(["Duração estimada", ficha.duracao]);
+  }
+  if (ficha.conquistadores.length > 0) {
+    linhasFicha.push(["Conquista", ficha.conquistadores.join(", ")]);
+  }
+  if (ficha.dataAbertura) {
+    linhasFicha.push(["Ano / Data de abertura", ficha.dataAbertura]);
+  }
+  if (ficha.dataManutencao) {
+    linhasFicha.push(["Última manutenção", ficha.dataManutencao]);
+  }
+
+  if (!ficha.destaque && linhasFicha.length === 0) {
+    return "";
+  }
+
+  const seloDestaque = ficha.destaque
+    ? `<div class="selo-destaque-via">★ Destaque do setor</div>`
+    : "";
+  const itensDl = linhasFicha
+    .map(
+      ([chave, valor]) =>
+        `<div class="item-ficha-tecnica"><dt>${escaparHtml(chave)}</dt><dd>${escaparHtml(valor)}</dd></div>`
+    )
+    .join("\n              ");
+
+  return `<section class="painel-detalhes-binarypb" aria-label="Ficha técnica da escalada">
+            <div class="topo-ficha-tecnica">
+              <h2>Ficha Técnica</h2>
+              ${seloDestaque}
+            </div>
+            ${linhasFicha.length > 0 ? `<dl class="grade-ficha-tecnica">\n              ${itensDl}\n            </dl>` : ""}
+          </section>`;
+}
+
+function renderizarBlocosEnriquecidosBinaryPb(
+  detalhes?: DetalhesEntidadeVitrine | null
+): string {
+  if (!detalhes) {
+    return "";
+  }
+
+  const secoes: string[] = [];
+
+  // 1. Pílulas de contagem por modalidade + logística do setor
+  const chips: string[] = detalhes.estatisticasModalidades.map(
+    (m) => `<span class="chip-detalhe">${m.quantidade} ${escaparHtml(m.rotulo)}</span>`
+  );
+  if (detalhes.logisticaSetor) {
+    const log = detalhes.logisticaSetor;
+    if (log.tempoAproximacao) {
+      chips.push(
+        `<span class="chip-detalhe">🥾 Aproximação: ${escaparHtml(log.tempoAproximacao)}</span>`
+      );
+    }
+    for (const trilha of log.nomesTrilhas) {
+      chips.push(`<span class="chip-detalhe">🧭 ${escaparHtml(trilha)}</span>`);
+    }
+    if (log.sinalDeCelular) {
+      chips.push(`<span class="chip-detalhe">📶 Sinal de celular</span>`);
+    }
+    if (log.amigavelACriancas) {
+      chips.push(`<span class="chip-detalhe">🧒 Amigável a crianças</span>`);
+    }
+    if (log.amigavelABebes) {
+      chips.push(`<span class="chip-detalhe">👶 Amigável a bebês</span>`);
+    }
+  }
+  if (chips.length > 0) {
+    secoes.push(
+      `<div class="lista-chips-detalhes" aria-label="Resumo e logística">${chips.join("")}</div>`
+    );
+  }
+
+  // 2. Ficha técnica da escalada
+  const htmlFicha = renderizarBlocoFichaTecnicaEscalada(
+    detalhes.fichaTecnicaEscalada
+  );
+  if (htmlFicha) {
+    secoes.push(htmlFicha);
+  }
+
+  // 3. Descrições Markdown autorais e seções extras
+  if (detalhes.descricoesHtml.length > 0 || detalhes.secoesExtras.length > 0) {
+    const corpoExtras = detalhes.secoesExtras
+      .map(
+        (sec) =>
+          `<div class="subsecao-markdown"><h3>${escaparHtml(sec.titulo)}</h3>${sec.html}</div>`
+      )
+      .join("\n            ");
+    secoes.push(
+      `<section class="painel-detalhes-binarypb prosa-markdown" aria-label="Descrição e informações">
+            <h2>Sobre este local / linha</h2>
+            ${detalhes.descricoesHtml.join("\n            ")}
+            ${corpoExtras}
+          </section>`
+    );
+  }
+
+  // 4. Créditos, associação local e apoiadores do pico
+  if (detalhes.institucionalPico) {
+    const inst = detalhes.institucionalPico;
+    const blocosInst: string[] = [];
+    if (inst.creditos.length > 0) {
+      blocosInst.push(
+        `<p class="linha-institucional"><strong>Créditos do guia:</strong> ${escaparHtml(inst.creditos.join(", "))}</p>`
+      );
+    }
+    if (inst.nomeAssociacao) {
+      const linkAssoc = inst.urlFiliacaoAssociacao
+        ? `<a class="link-abrir-app" href="${escaparHtml(inst.urlFiliacaoAssociacao)}" target="_blank" rel="noopener noreferrer">${escaparHtml(inst.nomeAssociacao)} ↗</a>`
+        : escaparHtml(inst.nomeAssociacao);
+      blocosInst.push(
+        `<p class="linha-institucional"><strong>Associação local:</strong> ${linkAssoc}</p>`
+      );
+    }
+    if (inst.patrocinadores.length > 0) {
+      const itensPat = inst.patrocinadores
+        .map((p) => {
+          const rotulo = p.mensagem
+            ? `${escaparHtml(p.nome)} (${escaparHtml(p.mensagem)})`
+            : escaparHtml(p.nome);
+          return p.urlLink
+            ? `<a class="link-abrir-app" href="${escaparHtml(p.urlLink)}" target="_blank" rel="noopener noreferrer">${rotulo} ↗</a>`
+            : rotulo;
+        })
+        .join(" · ");
+      blocosInst.push(
+        `<p class="linha-institucional"><strong>Apoio local:</strong> ${itensPat}</p>`
+      );
+    }
+    secoes.push(
+      `<section class="painel-detalhes-binarypb" aria-label="Créditos e associação local">
+            <h2>Comunidade e Créditos</h2>
+            ${blocosInst.join("\n            ")}
+          </section>`
+    );
+  }
+
+  return secoes.join("\n          ");
+}
+
 /**
- * Renderiza a página HTML SSR de teaser de uma entidade (`croqui`, `grupo`, `setor` ou `escalada`)
- * na rota canônica `https://arestaclimb.com/croquis/<uid>/<slug>`.
+ * Renderiza a página HTML SSR de uma entidade (`croqui`, `grupo`, `setor` ou `escalada`)
+ * na rota canônica `https://arestaclimb.com/croquis/<uid>/<slug>`, enriquecida quando
+ * `detalhesBinaryPb` está disponível a partir do pacote `compilado.binarypb` no R2.
  */
 export function renderizarPaginaEntidade(
   entidade: ResumoEntidadeLink,
-  rota: MetadadosRotaLink
+  rota: MetadadosRotaLink,
+  detalhesBinaryPb?: DetalhesEntidadeVitrine | null
 ): string {
   const tituloOg = escaparHtml(construirTituloOpenGraph(entidade));
   const descricaoOg = escaparHtml(
-    construirDescricaoOpenGraph(entidade, rota.abrir_mapa)
+    construirDescricaoOpenGraph(
+      entidade,
+      rota.abrir_mapa,
+      detalhesBinaryPb?.textoResumoPlano
+    )
   );
+  const metaRobotsPlaceholder =
+    entidade.tipo === "escalada" && ehNomeEscaladaPlaceholder(entidade.nome)
+      ? `\n  <meta name="robots" content="noindex, follow">`
+      : "";
   const possuiThumbnailPropria = Boolean(entidade.id_slug);
   const imagemOg = possuiThumbnailPropria
     ? `${URL_BASE_THUMBNAILS_OG}/${encodeURIComponent(entidade.id_slug)}.webp`
@@ -767,16 +986,28 @@ export function renderizarPaginaEntidade(
     );
   }
 
+  const blocosEnriquecidosHtml =
+    renderizarBlocosEnriquecidosBinaryPb(detalhesBinaryPb);
+
+  const listaRelacionadas =
+    entidade.tipo === "escalada"
+      ? (detalhesBinaryPb?.viasIrmasSetor ?? [])
+      : (entidade.subentidades ?? []);
+  const tituloRelacionadas =
+    entidade.tipo === "escalada" && listaRelacionadas.length > 0
+      ? `Outras Vias neste Setor (${listaRelacionadas.length})`
+      : undefined;
   const secaoSubentidadesHtml = renderizarSecaoSubentidades(
     entidade,
-    entidade.subentidades ?? []
+    listaRelacionadas,
+    tituloRelacionadas
   );
 
   return `<!DOCTYPE html>
 <html lang="pt-BR" data-theme="dark">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1">${metaRobotsPlaceholder}
   <title>${tituloOg}</title>
   <meta name="description" content="${descricaoOg}">
   <link rel="canonical" href="${escaparHtml(urlCanonico)}">
@@ -1059,6 +1290,108 @@ export function renderizarPaginaEntidade(
       color: var(--muted);
       font-weight: 700;
     }
+    .lista-chips-detalhes {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .chip-detalhe {
+      padding: 5px 11px;
+      border-radius: var(--radius-full);
+      background: var(--surface);
+      border: 1px solid var(--line);
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--text);
+    }
+    .painel-detalhes-binarypb {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-md);
+      padding: 16px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .painel-detalhes-binarypb h2 {
+      font-size: 15.5px;
+      font-weight: 850;
+      letter-spacing: -0.01em;
+    }
+    .topo-ficha-tecnica {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .selo-destaque-via {
+      padding: 3px 10px;
+      border-radius: var(--radius-full);
+      background: color-mix(in srgb, var(--accent) 16%, transparent);
+      color: var(--accent);
+      font-size: 11.5px;
+      font-weight: 800;
+    }
+    .grade-ficha-tecnica {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 8px;
+    }
+    .item-ficha-tecnica {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+      padding-top: 6px;
+      border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
+    }
+    .item-ficha-tecnica dt {
+      font-size: 11.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      font-weight: 700;
+    }
+    .item-ficha-tecnica dd {
+      font-size: 14px;
+      font-weight: 650;
+      color: var(--text);
+    }
+    .prosa-markdown p, .prosa-markdown ul, .prosa-markdown ol {
+      font-size: 14px;
+      line-height: 1.6;
+      color: var(--text);
+    }
+    .prosa-markdown ul, .prosa-markdown ol {
+      padding-left: 20px;
+    }
+    .prosa-markdown h3, .prosa-markdown h4 {
+      font-size: 14px;
+      font-weight: 800;
+      margin-top: 4px;
+    }
+    .prosa-markdown small {
+      color: var(--muted);
+      font-size: 12.5px;
+    }
+    .prosa-markdown a {
+      color: var(--accent);
+      text-decoration: underline;
+    }
+    .subsecao-markdown {
+      padding-top: 8px;
+      border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .linha-institucional {
+      font-size: 13.5px;
+      color: var(--muted);
+    }
+    .linha-institucional strong {
+      color: var(--text);
+    }
     @media (min-width: 820px) {
       .pagina-main {
         padding: 40px 24px;
@@ -1085,8 +1418,12 @@ export function renderizarPaginaEntidade(
         margin-top: 0;
         padding: 32px 36px;
       }
-      .banner-app, .card-contexto {
+      .banner-app, .card-contexto, .painel-detalhes-binarypb, .chip-detalhe {
         background: var(--bg);
+      }
+      .grade-ficha-tecnica {
+        grid-template-columns: 1fr 1fr;
+        gap: 10px 18px;
       }
       .acao-abrir-app-mobile {
         display: none;
@@ -1117,6 +1454,7 @@ export function renderizarPaginaEntidade(
             <h1>${escaparHtml(entidade.nome)}${entidade.escalada_grau ? ` (${escaparHtml(entidade.escalada_grau)})` : ""}</h1>
           </div>
           <p class="subtitulo-entidade">${subtituloResumo}</p>
+          ${blocosEnriquecidosHtml}
           <section class="banner-app" aria-label="Download do aplicativo Aresta Climb">
             <div class="banner-app-topo">
               <span aria-hidden="true">☁</span>

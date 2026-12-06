@@ -31,6 +31,7 @@ Deno.test("feedback-gateway: rota de healthcheck (/ e /health) retorna 200 opera
     const res = await processarRequisicao(req);
 
     assertEquals(res.status, 200);
+    assertEquals(res.headers.get("X-Robots-Tag"), "noindex, nofollow");
     const texto = await res.text();
     assertEquals(texto.includes("operacional"), true);
   }

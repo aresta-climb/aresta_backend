@@ -83,6 +83,7 @@ Deno.test("alertas-worker: responde a OPTIONS com 204, healthcheck em / e /healt
     env,
   );
   assertEquals(resHealth.status, 200);
+  assertEquals(resHealth.headers.get("X-Robots-Tag"), "noindex, nofollow");
   assertEquals((await resHealth.json()).servico, "aresta-alertas-worker");
 
   const resRoot = await worker.fetch(
@@ -90,6 +91,7 @@ Deno.test("alertas-worker: responde a OPTIONS com 204, healthcheck em / e /healt
     env,
   );
   assertEquals(resRoot.status, 200);
+  assertEquals(resRoot.headers.get("X-Robots-Tag"), "noindex, nofollow");
 
   const resPut = await worker.fetch(
     new Request("https://alertas.arestaclimb.com/webhook/github", { method: "PUT" }),

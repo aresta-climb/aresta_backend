@@ -401,3 +401,209 @@ Deno.test("renderizador_pagina_link: aplica Design System Light/Dark, store badg
   assertStringIncludes(html404, "Link não encontrado");
   assertStringIncludes(html404, "https://arestaclimb.com/croquis");
 });
+
+Deno.test("renderizador_pagina_link: aplica noindex em vias placeholder e renderiza ficha tecnica, descricoes Markdown, logistica, creditos e vias irmas do .binarypb", () => {
+  const viaPlaceholder: ResumoEntidadeLink = {
+    uid: "ESC_PLACEHOLDR",
+    tipo: "escalada",
+    nome: "(via inacabada)",
+    croqui_uid: "CROQUI12345678",
+    id_slug: "br_mg_serra_do_cipo",
+    croqui_nome: "Serra do Cipó",
+    cidade: "Santana do Riacho",
+    estado: "MG",
+    escalada_grau: null,
+    escalada_tipo: "esportiva",
+    setor_nome: "Setor Sul",
+    grupo_nome: null,
+  };
+  const htmlPlaceholder = renderizarPaginaEntidade(
+    viaPlaceholder,
+    ROTA_COMPARTILHAMENTO
+  );
+  assertStringIncludes(
+    htmlPlaceholder,
+    '<meta name="robots" content="noindex, follow">'
+  );
+
+  const viaReal: ResumoEntidadeLink = {
+    ...viaPlaceholder,
+    uid: "ESCALA12345678",
+    nome: "Rapa Nui",
+    escalada_grau: "7b",
+  };
+  const htmlEnriquecido = renderizarPaginaEntidade(
+    viaReal,
+    ROTA_COMPARTILHAMENTO,
+    {
+      descricoesHtml: ["<p>Crux de resistência em <small>teto negativo</small>.</p>"],
+      secoesExtras: [{ titulo: "Ancoragem", html: "<p>Dupla com argola inox.</p>" }],
+      textoResumoPlano: "Crux de resistência em teto negativo.",
+      estatisticasModalidades: [],
+      fichaTecnicaEscalada: {
+        destaque: true,
+        equivalenciaGrau: { br: "7b", fr: "6c+", yds: "5.11c" },
+        grauBoulder: null,
+        grauArtificial: "A0",
+        exposicao: "E2",
+        duracao: "D1",
+        tipoParede: "Negativo",
+        extensaoMetros: 28,
+        alturaMetros: 30,
+        numeroEnfiadas: 2,
+        comprimentoMaiorEnfiadaMetros: 18,
+        estiloProtecaoMultiplas: "Toda fixa",
+        protecoesIntermediarias: 11,
+        protecoesParada: 2,
+        tipoAncoragem: "Parabolt duplo",
+        equipamentoMovel: "1 Camalot #1 opcional",
+        conquistadores: ["Fulano Silva", "Beltrano Souza"],
+        dataAbertura: "2004-07",
+        dataManutencao: "2023-05",
+      },
+      viasIrmasSetor: [
+        {
+          uid: "VIA_IRMA_12345",
+          tipo: "escalada",
+          nome: "Via Vizinha",
+          escalada_grau: "7a",
+          escalada_tipo: "Esportiva",
+        },
+      ],
+    }
+  );
+  assertEquals(htmlEnriquecido.includes('name="robots"'), false);
+  assertStringIncludes(htmlEnriquecido, "Crux de resistência em teto negativo.");
+  assertStringIncludes(htmlEnriquecido, "<small>teto negativo</small>");
+  assertStringIncludes(htmlEnriquecido, "Ancoragem");
+  assertStringIncludes(htmlEnriquecido, "Destaque do setor");
+  assertStringIncludes(htmlEnriquecido, "6c+");
+  assertStringIncludes(htmlEnriquecido, "5.11c");
+  assertStringIncludes(htmlEnriquecido, "28 m");
+  assertStringIncludes(htmlEnriquecido, "11 proteções");
+  assertStringIncludes(htmlEnriquecido, "Fulano Silva, Beltrano Souza");
+  assertStringIncludes(htmlEnriquecido, "Outras Vias neste Setor (1)");
+  assertStringIncludes(htmlEnriquecido, "Via Vizinha");
+
+  const croquiReal: ResumoEntidadeLink = {
+    ...viaPlaceholder,
+    uid: "CROQUI12345678",
+    tipo: "croqui",
+    nome: "Serra do Cipó",
+  };
+  const htmlCroquiRico = renderizarPaginaEntidade(
+    croquiReal,
+    ROTA_COMPARTILHAMENTO,
+    {
+      descricoesHtml: ["<p>Parque clássico.</p>"],
+      secoesExtras: [],
+      textoResumoPlano: "Parque clássico.",
+      estatisticasModalidades: [
+        { rotulo: "Esportivas", quantidade: 42 },
+        { rotulo: "Boulders", quantidade: 10 },
+      ],
+      logisticaSetor: {
+        tempoAproximacao: "15 min",
+        nomesTrilhas: ["Trilha do Vale"],
+        sinalDeCelular: true,
+        amigavelACriancas: true,
+        amigavelABebes: true,
+      },
+      institucionalPico: {
+        creditos: ["Autor Guia"],
+        nomeAssociacao: "ACECMG",
+        urlFiliacaoAssociacao: "https://acecmg.org",
+        patrocinadores: [
+          {
+            nome: "Loja Rocha",
+            mensagem: "Apoio local",
+            urlLink: "https://lojarocha.com",
+          },
+          {
+            nome: "Apoiador Sem Link",
+            mensagem: null,
+            urlLink: null,
+          },
+        ],
+      },
+      viasIrmasSetor: [],
+    }
+  );
+  assertStringIncludes(htmlCroquiRico, "42 Esportivas");
+  assertStringIncludes(htmlCroquiRico, "15 min");
+  assertStringIncludes(htmlCroquiRico, "Sinal de celular");
+  assertStringIncludes(htmlCroquiRico, "ACECMG");
+  assertStringIncludes(htmlCroquiRico, "https://acecmg.org");
+  assertStringIncludes(htmlCroquiRico, "Autor Guia");
+  assertStringIncludes(htmlCroquiRico, "Loja Rocha");
+  assertStringIncludes(htmlCroquiRico, "Apoiador Sem Link");
+
+  // Boulder com V-Scale e ficha vazia omitida
+  const htmlBoulderFicha = renderizarPaginaEntidade(
+    { ...viaReal, escalada_tipo: "boulder", escalada_grau: "V6" },
+    ROTA_COMPARTILHAMENTO,
+    {
+      descricoesHtml: [],
+      secoesExtras: [],
+      textoResumoPlano: null,
+      estatisticasModalidades: [],
+      fichaTecnicaEscalada: {
+        destaque: false,
+        equivalenciaGrau: null,
+        grauBoulder: "V6",
+        grauArtificial: null,
+        exposicao: null,
+        duracao: null,
+        tipoParede: null,
+        extensaoMetros: null,
+        alturaMetros: null,
+        numeroEnfiadas: null,
+        comprimentoMaiorEnfiadaMetros: null,
+        estiloProtecaoMultiplas: null,
+        protecoesIntermediarias: null,
+        protecoesParada: null,
+        tipoAncoragem: null,
+        equipamentoMovel: null,
+        conquistadores: [],
+        dataAbertura: null,
+        dataManutencao: null,
+      },
+      viasIrmasSetor: [],
+    }
+  );
+  assertStringIncludes(htmlBoulderFicha, "Graduação V-Scale");
+
+  const htmlFichaVazia = renderizarPaginaEntidade(
+    viaReal,
+    ROTA_COMPARTILHAMENTO,
+    {
+      descricoesHtml: [],
+      secoesExtras: [],
+      textoResumoPlano: null,
+      estatisticasModalidades: [],
+      fichaTecnicaEscalada: {
+        destaque: false,
+        equivalenciaGrau: null,
+        grauBoulder: null,
+        grauArtificial: null,
+        exposicao: null,
+        duracao: null,
+        tipoParede: null,
+        extensaoMetros: null,
+        alturaMetros: null,
+        numeroEnfiadas: null,
+        comprimentoMaiorEnfiadaMetros: null,
+        estiloProtecaoMultiplas: null,
+        protecoesIntermediarias: null,
+        protecoesParada: null,
+        tipoAncoragem: null,
+        equipamentoMovel: null,
+        conquistadores: [],
+        dataAbertura: null,
+        dataManutencao: null,
+      },
+      viasIrmasSetor: [],
+    }
+  );
+  assertEquals(htmlFichaVazia.includes("Ficha Técnica"), false);
+});

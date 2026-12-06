@@ -127,6 +127,7 @@ const CABECALHOS_PADRAO: Record<string, string> = {
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
   "Access-Control-Allow-Headers":
     "Content-Type, sentry-hook-signature, sentry-hook-resource, x-hub-signature-256, x-github-event",
+  "X-Robots-Tag": "noindex, nofollow",
 };
 
 interface ConfiguracaoCanalDestino {

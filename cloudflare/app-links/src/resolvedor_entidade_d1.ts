@@ -75,6 +75,7 @@ interface LinhaCroquiAgregadoQuery {
 
 interface LinhaBuscaGlobalQuery {
   uid: string;
+  croqui_uid: string;
   tipo: "croqui" | "grupo" | "setor" | "escalada";
   nome: string;
   croqui_nome: string;
@@ -82,6 +83,10 @@ interface LinhaBuscaGlobalQuery {
   estado: string | null;
   escalada_grau: string | null;
   escalada_tipo: string | null;
+}
+
+export interface ItemSitemapVitrine extends ItemBuscaVitrine {
+  croqui_uid: string;
 }
 
 const SQL_BUSCAR_ENTIDADE_OU_CROQUI_POR_UID = `
@@ -206,6 +211,7 @@ ORDER BY COALESCE(NULLIF(TRIM(c.estado), ''), 'ZZ'), TRIM(c.nome) COLLATE NOCASE
 const SQL_LISTAR_ITENS_BUSCA_E_SITEMAP = `
 SELECT
   c.croqui_uid AS uid,
+  c.croqui_uid AS croqui_uid,
   'croqui' AS tipo,
   TRIM(c.nome) AS nome,
   TRIM(c.nome) AS croqui_nome,
@@ -217,6 +223,7 @@ FROM catalogo_croquis c
 UNION ALL
 SELECT
   e.uid AS uid,
+  c.croqui_uid AS croqui_uid,
   e.tipo AS tipo,
   TRIM(e.nome) AS nome,
   TRIM(c.nome) AS croqui_nome,
@@ -345,11 +352,11 @@ export async function listarCroquisVitrine(
 
 /**
  * Lista todos os croquis, grupos, setores e escaladas pré-formatados com `slug` canônico
- * para alimentar `/croquis/busca.json` e `/croquis/sitemap.xml` em uma única consulta SQL.
+ * e `croqui_uid` para alimentar `/croquis/sitemap.xml`.
  */
-export async function listarItensBuscaESitemap(
+export async function listarItensSitemap(
   db: BancoD1
-): Promise<ItemBuscaVitrine[]> {
+): Promise<ItemSitemapVitrine[]> {
   const resultado = await db
     .prepare(SQL_LISTAR_ITENS_BUSCA_E_SITEMAP)
     .all<LinhaBuscaGlobalQuery>();
@@ -359,6 +366,7 @@ export async function listarItensBuscaESitemap(
     const estado = item.estado || null;
     return {
       uid: item.uid,
+      croqui_uid: item.croqui_uid,
       tipo: item.tipo,
       nome: item.nome,
       grau: item.escalada_grau || null,
@@ -374,4 +382,15 @@ export async function listarItensBuscaESitemap(
       }),
     };
   });
+}
+
+/**
+ * Lista todos os croquis, grupos, setores e escaladas pré-formatados com `slug` canônico
+ * para alimentar `/croquis/busca.json` em uma única consulta SQL.
+ */
+export async function listarItensBuscaESitemap(
+  db: BancoD1
+): Promise<ItemBuscaVitrine[]> {
+  const itens = await listarItensSitemap(db);
+  return itens.map(({ croqui_uid: _croquiUid, ...publico }) => publico);
 }

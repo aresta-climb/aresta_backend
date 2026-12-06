@@ -9,8 +9,9 @@ Worker em borda (Cloudflare Worker + Cloudflare D1) responsável por atender tan
 1. **Vitrine Centralizada em `arestaclimb.com/croquis*`**:
    - **`GET /croquis`**: Renderiza o diretório público agrupado por estado unido ao **Mapão Nacional** (MapLibre GL JS + tiles vetoriais gratuitos do OpenFreeMap em modo claro/escuro, sem chave de API nem marca d'água) e barra de busca instantânea que consome `/croquis/busca.json` sob demanda no navegador.
    - **`GET /croquis/busca.json`**: Índice compacto cacheado na CDN por 7 dias com croquis, grupos, setores e escaladas para filtragem em `0ms` sem acionar o Worker a cada tecla digitada.
-   - **`GET /croquis/sitemap.xml`**: Sitemap XML dinâmico de todas as ~5.000 URLs canônicas para indexação orgânica no Google.
-   - **`GET /croquis/<uid>/<slug>`**: Página SSR de teaser com os 14 caracteres do UID na frente (redirecionando `301` caso falte o `<slug>` ou este tenha mudado após renomeação), `<link rel="canonical">`, JSON-LD `BreadcrumbList`, trilha de breadcrumbs clicáveis, botão de localização no Google Maps, listagem clicável de subentidades (setores do pico / vias do setor) e CTAs de download/abertura do app.
+   - **`GET /croquis/sitemap.xml`**: Sitemap XML dinâmico das URLs canônicas elegíveis (excluindo escaladas com nome placeholder e injetando `<lastmod>` real de `v4/indice.binarypb`) para indexação orgânica no Google.
+   - **`GET /croquis/<uid>/<slug>`**: Página SSR enriquecida sob demanda com `v4/<id_slug>/compilado.binarypb` via R2 Binding (`SERVING_BUCKET`), exibindo descrições Markdown sanitizadas, ficha técnica completa, equivalência de graus BR/FR/YDS, logística, créditos, vias irmãs do setor (`noindex, follow` em vias placeholder), `<link rel="canonical">`, JSON-LD `BreadcrumbList` e CTAs de download/abertura do app.
+   - **`POST /croquis/purgar-cache`**: Endpoint autenticado por `VITRINE_CACHE_PURGE_TOKEN` (Bearer) acionado pelo pipeline `aresta_db` para purgar tags (`vitrine-indice` e `croqui-<id_slug>`) no Workers Cache via `ctx.cache.purge({ tags })`.
 2. **Redirecionamento Permanente de `aresta.cc` e `www.aresta.cc` (1 pulo direto)**:
    - Tanto a raiz (`/`) quanto as rotas curtas `/{uid}` e `/{prefixo}/{uid}` (`m`, `s`, `sm`, `ms`, `q`, `qm`, `mq`) em `aresta.cc` e `www.aresta.cc` emitem `301 Moved Permanently` em **1 único salto** direto para `https://arestaclimb.com/croquis*` preservando query strings, `?mapa=1`, `utm_source` e `utm_medium`.
    - `/.well-known/assetlinks.json`, `/.well-known/apple-app-site-association` e `/og/<id_slug>.webp` permanecem respondendo `200 OK` diretamente em `aresta.cc`.
@@ -31,8 +32,9 @@ Worker em borda (Cloudflare Worker + Cloudflare D1) responsável por atender tan
 | `[www.]aresta.cc/[<prefixo>/]<uid>` | `GET` | Redireciona (`301`) em 1 pulo para `https://arestaclimb.com/croquis/<uid>/<slug>` preservando CGI args/UTMs. |
 | `arestaclimb.com/croquis` | `GET` | Página índice com Mapão nacional, busca rápida e diretório por estado. |
 | `arestaclimb.com/croquis/busca.json` | `GET` | Índice JSON compacto para busca client-side instantânea. |
-| `arestaclimb.com/croquis/sitemap.xml` | `GET` | Sitemap XML completo do catálogo público. |
-| `arestaclimb.com/croquis/<uid>[/<slug>]` | `GET` | Teaser SSR hierárquico da entidade (`301` automático para o `<slug>` canônico). |
+| `arestaclimb.com/croquis/sitemap.xml` | `GET` | Sitemap XML completo do catálogo público elegível com `<lastmod>`. |
+| `arestaclimb.com/croquis/purgar-cache` | `POST` | Purga seletiva de `Cache-Tag` no Workers Cache autenticada via `VITRINE_CACHE_PURGE_TOKEN`. |
+| `arestaclimb.com/croquis/<uid>[/<slug>]` | `GET` | Página SSR hierárquica enriquecida via `.binarypb` (`301` automático para o `<slug>` canônico). |
 
 ---
 

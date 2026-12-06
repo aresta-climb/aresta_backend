@@ -14,11 +14,12 @@ import {
   ResumoCroquiVitrine,
 } from "../../../aresta_api/openapi/generated/ts/app_links.ts";
 
-Deno.test("renderizador_vitrine_indice: gera sitemap XML com /croquis e todas as URLs canonicas escapadas", () => {
-  const itens: ItemBuscaVitrine[] = [
+Deno.test("renderizador_vitrine_indice: gera sitemap XML com /croquis, lastmod por croqui_uid, sem changefreq/priority e excluindo vias placeholder", () => {
+  const itens = [
     {
       uid: "CROQUI12345678",
-      tipo: "croqui",
+      croqui_uid: "CROQUI12345678",
+      tipo: "croqui" as const,
       nome: "Pedra Rachada",
       grau: null,
       modalidade: null,
@@ -28,7 +29,8 @@ Deno.test("renderizador_vitrine_indice: gera sitemap XML com /croquis e todas as
     },
     {
       uid: "ESCALA12345678",
-      tipo: "escalada",
+      croqui_uid: "CROQUI12345678",
+      tipo: "escalada" as const,
       nome: "Feijão & Linguiça",
       grau: "7a",
       modalidade: "esportiva",
@@ -36,11 +38,27 @@ Deno.test("renderizador_vitrine_indice: gera sitemap XML com /croquis e todas as
       localizacao: "Sabará - MG",
       slug: "mg-pedra-rachada-feijao-linguica",
     },
+    {
+      uid: "ESC_PLACEHOLDR",
+      croqui_uid: "CROQUI12345678",
+      tipo: "escalada" as const,
+      nome: "Via sem informação",
+      grau: null,
+      modalidade: "esportiva",
+      croqui_nome: "Pedra Rachada",
+      localizacao: "Sabará - MG",
+      slug: "mg-pedra-rachada-via-sem-informacao",
+    },
   ];
 
-  const xml = renderizarSitemapVitrine(itens);
+  const mapaLastmod = new Map<string, string>([
+    ["CROQUI12345678", "2026-11-20"],
+  ]);
+
+  const xml = renderizarSitemapVitrine(itens, mapaLastmod);
   assertStringIncludes(xml, '<?xml version="1.0" encoding="UTF-8"?>');
   assertStringIncludes(xml, "<loc>https://arestaclimb.com/croquis</loc>");
+  assertStringIncludes(xml, "<lastmod>2026-11-20</lastmod>");
   assertStringIncludes(
     xml,
     "<loc>https://arestaclimb.com/croquis/CROQUI12345678/mg-sabara-pedra-rachada</loc>"
@@ -49,6 +67,12 @@ Deno.test("renderizador_vitrine_indice: gera sitemap XML com /croquis e todas as
     xml,
     "<loc>https://arestaclimb.com/croquis/ESCALA12345678/mg-pedra-rachada-feijao-linguica</loc>"
   );
+  assertEquals(xml.includes("ESC_PLACEHOLDR"), false);
+  assertEquals(xml.includes("<changefreq>"), false);
+  assertEquals(xml.includes("<priority>"), false);
+
+  const xmlSemLastmod = renderizarSitemapVitrine(itens);
+  assertEquals(xmlSemLastmod.includes("<lastmod>"), false);
 });
 
 Deno.test("renderizador_vitrine_indice: renderiza pagina /croquis com Mapao MapLibre + OpenFreeMap (sem API key), busca lazy busca.json e agrupamento por estado", () => {

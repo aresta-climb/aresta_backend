@@ -5,6 +5,7 @@ import { assertEquals } from "https://deno.land/std@0.192.0/testing/asserts.ts";
 import {
   listarCroquisVitrine,
   listarItensBuscaESitemap,
+  listarItensSitemap,
   resolverEntidadePorUid,
 } from "../src/resolvedor_entidade_d1.ts";
 import { BancoD1Fake } from "./banco_d1_fake.ts";
@@ -265,4 +266,8 @@ Deno.test("resolvedor_entidade_d1: listarItensBuscaESitemap retorna croquis, gru
 
   const itemSp = itens.find((i) => i.uid === "CROQUI_SO_UF12");
   assertEquals(itemSp?.localizacao, "SP");
+
+  const itensSitemap = await listarItensSitemap(banco);
+  const viaSitemap = itensSitemap.find((i) => i.uid === "ESCALA12345678");
+  assertEquals(viaSitemap?.croqui_uid, "CROQUI12345678");
 });

@@ -5,6 +5,7 @@ import {
   ItemBuscaVitrine,
   ResumoCroquiVitrine,
 } from "../../../aresta_api/openapi/generated/ts/app_links.ts";
+import { ehNomeEscaladaPlaceholder } from "./enriquecedor_entidade_binarypb.ts";
 import {
   ESTILOS_BASE_DESIGN_SYSTEM,
   ID_WEBSITE_UMAMI,
@@ -28,20 +29,46 @@ import {
   resolverUrlGoogleMapsCroqui,
 } from "./slug_vitrine.ts";
 
+export interface ItemEntradaSitemap extends ItemBuscaVitrine {
+  croqui_uid?: string;
+}
+
 /**
- * Gera o documento XML (`sitemap.xml`) contendo `/croquis` e todas as entidades públicas.
+ * Gera o documento XML (`sitemap.xml`) contendo `/croquis` e todas as entidades públicas elegíveis,
+ * excluindo escaladas com nome placeholder, omitindo `<changefreq>`/`<priority>` e injetando `<lastmod>`.
  */
-export function renderizarSitemapVitrine(itens: ItemBuscaVitrine[]): string {
+export function renderizarSitemapVitrine(
+  itens: ItemEntradaSitemap[],
+  mapaLastmodPorCroquiUid?: ReadonlyMap<string, string>
+): string {
+  let maiorLastmodGlobal: string | null = null;
+  if (mapaLastmodPorCroquiUid) {
+    for (const dataIso of mapaLastmodPorCroquiUid.values()) {
+      if (!maiorLastmodGlobal || dataIso > maiorLastmodGlobal) {
+        maiorLastmodGlobal = dataIso;
+      }
+    }
+  }
+
+  const tagLastmodRaiz = maiorLastmodGlobal
+    ? `\n    <lastmod>${escaparHtml(maiorLastmodGlobal)}</lastmod>`
+    : "";
   const urlsXml: string[] = [
-    `  <url>\n    <loc>${escaparHtml(URL_VITRINE_CROQUIS)}</loc>\n    <changefreq>weekly</changefreq>\n    <priority>1.0</priority>\n  </url>`,
+    `  <url>\n    <loc>${escaparHtml(URL_VITRINE_CROQUIS)}</loc>${tagLastmodRaiz}\n  </url>`,
   ];
 
   for (const item of itens) {
+    if (item.tipo === "escalada" && ehNomeEscaladaPlaceholder(item.nome)) {
+      continue;
+    }
     const loc = `${DOMINIO_VITRINE_CANONICO}${construirCaminhoVitrineEntidade(item.uid, item.slug)}`;
-    const prioridade =
-      item.tipo === "croqui" ? "0.9" : item.tipo === "setor" ? "0.7" : "0.6";
+    const chaveCroqui = item.croqui_uid ?? item.uid;
+    const lastmodItem = mapaLastmodPorCroquiUid?.get(chaveCroqui);
+    const tagLastmod = lastmodItem
+      ? `\n    <lastmod>${escaparHtml(lastmodItem)}</lastmod>`
+      : "";
     urlsXml.push(
-      `  <url>\n    <loc>${escaparHtml(loc)}</loc>\n    <changefreq>weekly</changefreq>\n    <priority>${prioridade}</priority>\n  </url>`
+      `  <url>\n    <loc>${escaparHtml(loc)}</loc>${tagLastmod}\n  </url>`
     );
   }
 

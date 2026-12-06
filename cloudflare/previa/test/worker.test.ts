@@ -490,6 +490,11 @@ Deno.test("Worker HTTP - deve encaminhar requisição via proxy e resolver respo
 Deno.test("Worker HTTP - deve responder verificação de Android App Links e iOS Universal Links", async () => {
   const resAndroid = await worker.fetch(new Request("https://previa.arestaclimb.com/.well-known/assetlinks.json"));
   expect(resAndroid.status).toBe(200);
+  expect(resAndroid.headers.get("X-Robots-Tag")).toBe("noindex, nofollow");
+
+  const resHealth = await worker.fetch(new Request("https://previa.arestaclimb.com/health"));
+  expect(resHealth.status).toBe(200);
+  expect(resHealth.headers.get("X-Robots-Tag")).toBe("noindex, nofollow");
 
   const resIos = await worker.fetch(new Request("https://previa.arestaclimb.com/.well-known/apple-app-site-association"));
   expect(resIos.status).toBe(200);

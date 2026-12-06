@@ -131,6 +131,7 @@ export class BancoD1Fake implements BancoD1 {
       for (const c of this.croquis.values()) {
         linhas.push({
           uid: c.croqui_uid,
+          croqui_uid: c.croqui_uid,
           tipo: "croqui",
           nome: c.nome.trim(),
           croqui_nome: c.nome.trim(),
@@ -146,6 +147,7 @@ export class BancoD1Fake implements BancoD1 {
         if (!c) continue;
         linhas.push({
           uid: e.uid,
+          croqui_uid: c.croqui_uid,
           tipo: e.tipo,
           nome: e.nome.trim(),
           croqui_nome: c.nome.trim(),

@@ -630,8 +630,22 @@ export function criarRespostaJson(dados: any, status = 200, cabecalhosAdicionais
       "access-control-allow-origin": "*",
       "access-control-allow-methods": "GET, HEAD, POST, OPTIONS",
       "access-control-allow-headers": "Authorization, Content-Type, Accept, Upgrade",
+      "X-Robots-Tag": "noindex, nofollow",
       ...cabecalhosAdicionais,
     },
+  });
+}
+
+function anexarNoindexPrevia(resposta: Response): Response {
+  if (resposta.status === 101) {
+    return resposta;
+  }
+  const cabecalhos = new Headers(resposta.headers);
+  cabecalhos.set("X-Robots-Tag", "noindex, nofollow");
+  return new Response(resposta.body, {
+    status: resposta.status,
+    statusText: resposta.statusText,
+    headers: cabecalhos,
   });
 }
 
@@ -1372,7 +1386,7 @@ export default Sentry.withSentry(
       pathname.startsWith("/.well-known/") ||
       pathname.startsWith("/resumo/")
     ) {
-      return tratarRequisicao(request, env, gmAtivo);
+      return anexarNoindexPrevia(await tratarRequisicao(request, env, gmAtivo));
     }
 
     // Encaminha requisições com código de sessão para o Durable Object correspondente
@@ -1387,7 +1401,7 @@ export default Sentry.withSentry(
         const id = env.SESSAO_DO.idFromName(codigo);
         const stub = env.SESSAO_DO.get(id);
         const novaReq = new Request(urlModificada.toString(), request);
-        return stub.fetch(novaReq);
+        return anexarNoindexPrevia(await stub.fetch(novaReq));
       }
 
       if (pathname === "/ws") {
@@ -1404,12 +1418,12 @@ export default Sentry.withSentry(
         if (!codigoNormalizado.startsWith("pr")) {
           const id = env.SESSAO_DO.idFromName(codigoNormalizado);
           const stub = env.SESSAO_DO.get(id);
-          return stub.fetch(request);
+          return anexarNoindexPrevia(await stub.fetch(request));
         }
       }
     }
 
-    return tratarRequisicao(request, env, gmAtivo);
+    return anexarNoindexPrevia(await tratarRequisicao(request, env, gmAtivo));
   },
 }
 );
