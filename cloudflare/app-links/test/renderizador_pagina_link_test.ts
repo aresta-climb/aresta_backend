@@ -75,6 +75,29 @@ Deno.test("renderizador_pagina_link: gera meta tags OpenGraph, canonical /croqui
     '<meta property="og:image" content="https://aresta.cc/og/br_mg_serra_do_cipo.webp">'
   );
 
+  const htmlComVersaoOg = renderizarPaginaEntidade(
+    escalada,
+    ROTA_COMPARTILHAMENTO,
+    null,
+    "470aeac79c6f"
+  );
+  assertStringIncludes(
+    htmlComVersaoOg,
+    '<meta property="og:image" content="https://aresta.cc/og/br_mg_serra_do_cipo.webp?v=470aeac79c6f">'
+  );
+  assertStringIncludes(
+    htmlComVersaoOg,
+    '<meta property="og:image:secure_url" content="https://aresta.cc/og/br_mg_serra_do_cipo.webp?v=470aeac79c6f">'
+  );
+  assertStringIncludes(
+    htmlComVersaoOg,
+    '<meta name="twitter:image" content="https://aresta.cc/og/br_mg_serra_do_cipo.webp?v=470aeac79c6f">'
+  );
+  assertStringIncludes(
+    htmlComVersaoOg,
+    '<img class="miniatura" src="https://aresta.cc/og/br_mg_serra_do_cipo.webp?v=470aeac79c6f"'
+  );
+
   const idxOgImage = html.indexOf('<meta property="og:image:height"');
   const idxPrimeiroScript = html.indexOf("<script>");
   const idxPrimeiroStyle = html.indexOf("<style>");
@@ -503,8 +526,6 @@ Deno.test("renderizador_pagina_link: aplica noindex em vias placeholder e render
         { rotulo: "Boulders", quantidade: 10 },
       ],
       logisticaSetor: {
-        tempoAproximacao: "15 min",
-        nomesTrilhas: ["Trilha do Vale"],
         sinalDeCelular: true,
         amigavelACriancas: true,
         amigavelABebes: true,
@@ -530,7 +551,6 @@ Deno.test("renderizador_pagina_link: aplica noindex em vias placeholder e render
     }
   );
   assertStringIncludes(htmlCroquiRico, "42 Esportivas");
-  assertStringIncludes(htmlCroquiRico, "15 min");
   assertStringIncludes(htmlCroquiRico, "Sinal de celular");
   assertStringIncludes(htmlCroquiRico, "ACECMG");
   assertStringIncludes(htmlCroquiRico, "https://acecmg.org");

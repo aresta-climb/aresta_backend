@@ -224,14 +224,6 @@ Deno.test("extrairDetalhesEntidadeBinaryPb localiza Grupo e Setor (direto ou ani
                     nome: "Setor Bloco Maior",
                     caminho_imagem_capa: "",
                     descricao: "Base plana e sombreada.",
-                    trilhas: [
-                      {
-                        nome: "Trilha do Rio",
-                        descricao: "",
-                        tempo_aproximacao: "12 min",
-                        pontos: [],
-                      },
-                    ],
                     sinal_de_celular: true,
                     amigavel_a_criancas: true,
                     amigavel_a_bebes: true,
@@ -265,8 +257,6 @@ Deno.test("extrairDetalhesEntidadeBinaryPb localiza Grupo e Setor (direto ou ani
   const detSetor = extrairDetalhesEntidadeBinaryPb(croqui, "setor", "SETOR123456789");
   assert(detSetor !== null);
   assertEquals(detSetor.logisticaSetor, {
-    tempoAproximacao: "12 min",
-    nomesTrilhas: ["Trilha do Rio"],
     sinalDeCelular: true,
     amigavelACriancas: true,
     amigavelABebes: true,
@@ -295,7 +285,6 @@ Deno.test("extrairDetalhesEntidadeBinaryPb extrai ficha técnica completa para t
               nome: "Setor Principal",
               caminho_imagem_capa: "",
               descricao: "",
-              trilhas: [],
               sinal_de_celular: false,
               amigavel_a_criancas: false,
               amigavel_a_bebes: false,
@@ -532,7 +521,6 @@ Deno.test("extrairDetalhesEntidadeBinaryPb lida com entidades sem opcionais, res
               nome: "Setor",
               caminho_imagem_capa: "",
               descricao: "",
-              trilhas: [{ nome: "", descricao: "", tempo_aproximacao: "", pontos: [] }],
               sinal_de_celular: false,
               amigavel_a_criancas: false,
               amigavel_a_bebes: false,

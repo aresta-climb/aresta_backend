@@ -20,11 +20,10 @@ import {
   extrairSlugThumbnailOg,
 } from "./analisador_rota_link.ts";
 import {
-  BucketR2Leitura,
   CacheWorkersPurga,
-  carregarMapaLastmodIndiceR2,
-  carregarPacoteCroquiR2,
-} from "./cliente_pacote_r2.ts";
+  ClienteServingCdn,
+  ClienteServingCdnHttp,
+} from "./cliente_serving_cdn.ts";
 import { extrairDetalhesEntidadeBinaryPb } from "./enriquecedor_entidade_binarypb.ts";
 import {
   CONTEUDO_FAVICON_SVG,
@@ -57,55 +56,21 @@ import {
   relatarErroSentry,
 } from "../../../supabase/functions/compartilhado/relator_sentry.ts";
 
-export interface RespostaThumbnailOg {
-  status: number;
-  corpo: BodyInit | null;
-  contentType: string;
-}
-
-export interface ClienteThumbnailOg {
-  obterThumbnail(idSlug: string, metodo: string): Promise<RespostaThumbnailOg>;
-}
-
-const URL_ORIGEM_THUMBNAILS = "https://serving.arestaclimb.com/v4/thumbnails";
 const TTL_BORDA_UM_ANO_SEGUNDOS = 31536000;
 const TTL_BORDA_TRINTA_DIAS_SEGUNDOS = 2592000;
 const TTL_BORDA_SETE_DIAS_SEGUNDOS = 604800;
 const TTL_BORDA_UM_DIA_SEGUNDOS = 86400;
 
-export class ClienteThumbnailHttp implements ClienteThumbnailOg {
-  constructor(private readonly fetchFn: typeof fetch = globalThis.fetch) {}
-
-  async obterThumbnail(
-    idSlug: string,
-    metodo: string
-  ): Promise<RespostaThumbnailOg> {
-    const url = `${URL_ORIGEM_THUMBNAILS}/${encodeURIComponent(idSlug)}.webp`;
-    const resposta = await this.fetchFn(url, {
-      method: metodo,
-      ...({
-        cf: {
-          cacheTtl: TTL_BORDA_SETE_DIAS_SEGUNDOS,
-          cacheEverything: true,
-        },
-      } as RequestInit),
-    });
-
-    return {
-      status: resposta.status,
-      corpo: metodo === "HEAD" ? null : resposta.body,
-      contentType: resposta.headers.get("Content-Type") || "image/webp",
-    };
-  }
-}
-
 export interface AmbienteAppLinks {
   DB?: BancoD1;
-  SERVING_BUCKET?: BucketR2Leitura;
   VITRINE_CACHE_PURGE_TOKEN?: string;
   SENTRY_DSN?: string;
   relatorSentry?: InterfaceRelatorSentry;
-  clienteThumbnail?: ClienteThumbnailOg;
+  clienteServing?: ClienteServingCdn;
+}
+
+function resolverClienteServing(env: AmbienteAppLinks): ClienteServingCdn {
+  return env.clienteServing ?? new ClienteServingCdnHttp();
 }
 
 export interface ContextoExecucaoAppLinks extends ContextoExecucaoAssincrona {
@@ -401,9 +366,15 @@ async function processarRotaVitrineCroquis(
   if (caminho === ROTA_LISTAR_VITRINE_CROQUIS) {
     if (!env.DB) return responderErroBancoAusente(req, env, ctx);
     try {
-      const croquis = await listarCroquisVitrine(env.DB);
+      const [croquis, snapshotIndice] = await Promise.all([
+        listarCroquisVitrine(env.DB),
+        resolverClienteServing(env).obterSnapshotIndice(),
+      ]);
       return responderHtml(
-        renderizarPaginaIndiceVitrine(croquis),
+        renderizarPaginaIndiceVitrine(
+          croquis,
+          snapshotIndice.mapaChecksumThumbnailCurtoPorSlug
+        ),
         200,
         CABECALHO_CACHE_PAGINA_LINK,
         TAG_CACHE_VITRINE_INDICE
@@ -434,21 +405,22 @@ async function processarRotaVitrineCroquis(
   if (caminho === ROTA_OBTER_SITEMAP_VITRINE) {
     if (!env.DB) return responderErroBancoAusente(req, env, ctx);
     try {
-      const [itens, mapaLastmod] = await Promise.all([
+      const [itens, snapshotIndice] = await Promise.all([
         listarItensSitemap(env.DB),
-        env.SERVING_BUCKET
-          ? carregarMapaLastmodIndiceR2(env.SERVING_BUCKET)
-          : Promise.resolve(undefined),
+        resolverClienteServing(env).obterSnapshotIndice(),
       ]);
-      return new Response(renderizarSitemapVitrine(itens, mapaLastmod), {
-        status: 200,
-        headers: {
-          ...cabecalhosCors,
-          "Content-Type": "application/xml; charset=utf-8",
-          "Cache-Control": CABECALHO_CACHE_PAGINA_LINK,
-          "Cache-Tag": TAG_CACHE_VITRINE_INDICE,
-        },
-      });
+      return new Response(
+        renderizarSitemapVitrine(itens, snapshotIndice.mapaLastmodPorCroquiUid),
+        {
+          status: 200,
+          headers: {
+            ...cabecalhosCors,
+            "Content-Type": "application/xml; charset=utf-8",
+            "Cache-Control": CABECALHO_CACHE_PAGINA_LINK,
+            "Cache-Tag": TAG_CACHE_VITRINE_INDICE,
+          },
+        }
+      );
     } catch (erro: unknown) {
       return responderErroConsultaD1(erro, req, env, ctx);
     }
@@ -492,13 +464,12 @@ async function processarRotaVitrineCroquis(
       );
     }
 
-    const pacoteCroqui =
-      env.SERVING_BUCKET && entidade.id_slug
-        ? await carregarPacoteCroquiR2(env.SERVING_BUCKET, entidade.id_slug)
-        : null;
-    const detalhesBinaryPb = pacoteCroqui
+    const resultadoPacote = await resolverClienteServing(env).obterPacoteCroqui(
+      entidade.id_slug
+    );
+    const detalhesBinaryPb = resultadoPacote.croqui
       ? extrairDetalhesEntidadeBinaryPb(
-          pacoteCroqui,
+          resultadoPacote.croqui,
           entidade.tipo,
           entidade.uid
         )
@@ -507,7 +478,8 @@ async function processarRotaVitrineCroquis(
     const html = renderizarPaginaEntidade(
       entidade,
       rotaVitrine.metadados,
-      detalhesBinaryPb
+      detalhesBinaryPb,
+      resultadoPacote.checksumThumbnailCurto
     );
     const cacheTag = entidade.id_slug
       ? `croqui-${entidade.id_slug}`
@@ -621,9 +593,9 @@ export async function processarRequisicao(
 
   const slugThumbnailOg = extrairSlugThumbnailOg(caminho);
   if (slugThumbnailOg) {
-    const clienteThumb = env.clienteThumbnail ?? new ClienteThumbnailHttp();
+    const clienteServing = resolverClienteServing(env);
     try {
-      const resultadoThumb = await clienteThumb.obterThumbnail(
+      const resultadoThumb = await clienteServing.obterThumbnail(
         slugThumbnailOg,
         req.method
       );
@@ -644,6 +616,7 @@ export async function processarRequisicao(
           ...cabecalhosCors,
           "Content-Type": resultadoThumb.contentType,
           "Cache-Control": CABECALHO_CACHE_THUMBNAIL_OG,
+          "Cache-Tag": `croqui-${slugThumbnailOg}`,
         },
       });
     } catch (erro: unknown) {

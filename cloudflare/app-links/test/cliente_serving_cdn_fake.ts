@@ -1,10 +1,15 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
 // SPDX-License-Identifier: MPL-2.0
 
+import { decodificarCroqui } from "../../../aresta_api/proto/generated/ts/croqui.ts";
+import { decodificarIndice } from "../../../aresta_api/proto/generated/ts/indice.ts";
 import {
-  BucketR2Leitura,
-  ObjetoBucketR2,
-} from "../src/cliente_pacote_r2.ts";
+  abreviarChecksumThumbnail,
+  ClienteServingCdn,
+  RespostaThumbnailOg,
+  ResultadoPacoteCroquiServing,
+  SnapshotIndiceServing,
+} from "../src/cliente_serving_cdn.ts";
 
 const CODIFICADOR_UTF8 = new TextEncoder();
 
@@ -56,25 +61,38 @@ export function concatenarBytes(...partes: Uint8Array[]): Uint8Array {
 }
 
 /**
- * Codifica um `Indice` `.binarypb` determinístico para testes de integração.
+ * Codifica um `Indice` `.binarypb` determinístico com hashes SHA-256 de croqui e thumbnail.
  */
 export function construirBytesIndiceTeste(
-  entradas: Array<{ id: string; croquiUid: string; segundosUnix?: number }>
+  entradas: Array<{
+    id: string;
+    croquiUid: string;
+    caminhoRelativo?: string;
+    checksumSha256Croqui?: string;
+    checksumSha256Thumbnail?: string;
+    segundosUnix?: number;
+  }>
 ): Uint8Array {
   const resumos = entradas.map((e) => {
     const partes: Uint8Array[] = [
       campoWireString(1, e.id),
       campoWireString(12, e.croquiUid),
     ];
+    if (e.caminhoRelativo) {
+      partes.push(campoWireString(5, e.caminhoRelativo));
+    }
+    if (e.checksumSha256Croqui) {
+      partes.push(campoWireString(6, e.checksumSha256Croqui));
+    }
+    if (e.checksumSha256Thumbnail) {
+      partes.push(campoWireString(8, e.checksumSha256Thumbnail));
+    }
     if (e.segundosUnix !== undefined) {
       partes.push(campoWireBytes(9, campoWireVarint(1, e.segundosUnix)));
     }
     return campoWireBytes(2, concatenarBytes(...partes));
   });
-  return concatenarBytes(
-    campoWireString(3, "versao-teste"),
-    ...resumos
-  );
+  return concatenarBytes(campoWireString(3, "versao-teste"), ...resumos);
 }
 
 /**
@@ -93,7 +111,6 @@ export function construirBytesCroquiTeste(opcoes: {
     uid: string;
     nome: string;
     descricao?: string;
-    tempoAproximacao?: string;
     sinalCelular?: boolean;
     amigavelCriancas?: boolean;
     vias?: Array<{
@@ -144,17 +161,6 @@ export function construirBytesCroquiTeste(opcoes: {
     if (s.descricao) partesSetor.push(campoWireString(9, s.descricao));
     if (s.sinalCelular) partesSetor.push(campoWireVarint(6, 1));
     if (s.amigavelCriancas) partesSetor.push(campoWireVarint(7, 1));
-    if (s.tempoAproximacao) {
-      partesSetor.push(
-        campoWireBytes(
-          4,
-          concatenarBytes(
-            campoWireString(1, "Trilha Principal"),
-            campoWireString(3, s.tempoAproximacao)
-          )
-        )
-      );
-    }
     for (const v of s.vias ?? []) {
       const partesVia: Uint8Array[] = [campoWireString(1, v.nome)];
       if (v.destaque) partesVia.push(campoWireVarint(18, 1));
@@ -191,45 +197,99 @@ export function construirBytesCroquiTeste(opcoes: {
 }
 
 /**
- * Fake determinístico em memória do bucket Cloudflare R2 (`aresta-serving`).
+ * Fake determinístico em memória do cliente CDN (`serving.arestaclimb.com/v4`).
  */
-export class BucketR2Fake implements BucketR2Leitura {
-  private readonly objetos = new Map<string, Uint8Array>();
+export class ClienteServingCdnFake implements ClienteServingCdn {
+  private bytesIndice: Uint8Array | null = null;
+  private readonly pacotesCroquis = new Map<string, Uint8Array>();
+  private readonly thumbnails = new Map<string, Uint8Array>();
   private mensagemFalhaAtiva: string | null = null;
-  public readonly chavesConsultadas: string[] = [];
+  public readonly requisicoesThumbnail: Array<{ idSlug: string; metodo: string }> = [];
 
   configurarFalha(mensagemErro: string | null): void {
     this.mensagemFalhaAtiva = mensagemErro;
   }
 
-  inserirObjeto(chave: string, conteudo: Uint8Array): void {
-    this.objetos.set(chave, new Uint8Array(conteudo));
+  definirIndiceBytes(conteudo: Uint8Array | null): void {
+    this.bytesIndice = conteudo ? new Uint8Array(conteudo) : null;
   }
 
-  removerObjeto(chave: string): void {
-    this.objetos.delete(chave);
+  inserirPacoteCroqui(idSlug: string, conteudo: Uint8Array): void {
+    this.pacotesCroquis.set(idSlug, new Uint8Array(conteudo));
   }
 
-  get(chave: string): Promise<ObjetoBucketR2 | null> {
-    this.chavesConsultadas.push(chave);
+  inserirThumbnail(idSlug: string, conteudo: Uint8Array): void {
+    this.thumbnails.set(idSlug, new Uint8Array(conteudo));
+  }
 
+  private obterMapaThumbnailsCurtos(): Map<string, string> {
+    const mapa = new Map<string, string>();
+    if (!this.bytesIndice) return mapa;
+    const indice = decodificarIndice(this.bytesIndice);
+    for (const r of indice.croquis) {
+      const curto = abreviarChecksumThumbnail(r.checksum_sha256_thumbnail);
+      if (r.id.trim() && curto) {
+        mapa.set(r.id.trim(), curto);
+      }
+    }
+    return mapa;
+  }
+
+  obterSnapshotIndice(): Promise<SnapshotIndiceServing> {
     if (this.mensagemFalhaAtiva !== null) {
       return Promise.reject(new Error(this.mensagemFalhaAtiva));
     }
-
-    const bytes = this.objetos.get(chave);
-    if (!bytes) {
-      return Promise.resolve(null);
+    const mapaLastmod = new Map<string, string>();
+    if (this.bytesIndice) {
+      const indice = decodificarIndice(this.bytesIndice);
+      for (const r of indice.croquis) {
+        const uid = r.croqui_uid.trim();
+        const seg = r.timestamp_update?.seconds ?? 0;
+        if (uid && seg > 0) {
+          mapaLastmod.set(uid, new Date(seg * 1000).toISOString().slice(0, 10));
+        }
+      }
     }
-
-    const copia = new Uint8Array(bytes);
     return Promise.resolve({
-      arrayBuffer(): Promise<ArrayBuffer> {
-        return Promise.resolve(copia.buffer.slice(
-          copia.byteOffset,
-          copia.byteOffset + copia.byteLength
-        ));
-      },
+      mapaLastmodPorCroquiUid: mapaLastmod,
+      mapaChecksumThumbnailCurtoPorSlug: this.obterMapaThumbnailsCurtos(),
+    });
+  }
+
+  obterPacoteCroqui(idSlug: string): Promise<ResultadoPacoteCroquiServing> {
+    if (this.mensagemFalhaAtiva !== null) {
+      return Promise.reject(new Error(this.mensagemFalhaAtiva));
+    }
+    const slugLimpo = idSlug.trim();
+    const checksumThumbnailCurto =
+      this.obterMapaThumbnailsCurtos().get(slugLimpo) ?? null;
+    const bytes = this.pacotesCroquis.get(slugLimpo);
+    return Promise.resolve({
+      croqui: bytes ? decodificarCroqui(bytes) : null,
+      checksumThumbnailCurto,
+    });
+  }
+
+  obterThumbnail(
+    idSlug: string,
+    metodo: string
+  ): Promise<RespostaThumbnailOg> {
+    this.requisicoesThumbnail.push({ idSlug, metodo });
+    if (this.mensagemFalhaAtiva !== null) {
+      return Promise.reject(new Error(this.mensagemFalhaAtiva));
+    }
+    const bytes = this.thumbnails.get(idSlug);
+    if (!bytes) {
+      return Promise.resolve({
+        status: 404,
+        corpo: null,
+        contentType: "text/plain; charset=utf-8",
+      });
+    }
+    return Promise.resolve({
+      status: 200,
+      corpo: metodo === "HEAD" ? null : new Uint8Array(bytes),
+      contentType: "image/webp",
     });
   }
 }

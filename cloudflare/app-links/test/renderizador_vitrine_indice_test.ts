@@ -103,7 +103,15 @@ Deno.test("renderizador_vitrine_indice: renderiza pagina /croquis com Mapao MapL
     },
   ];
 
-  const html = renderizarPaginaIndiceVitrine(croquis);
+  const html = renderizarPaginaIndiceVitrine(
+    croquis,
+    new Map([["br_mg_sabara_pedra_rachada", "f07945364407"]])
+  );
+
+  assertStringIncludes(
+    html,
+    'src="https://aresta.cc/og/br_mg_sabara_pedra_rachada.webp?v=f07945364407"'
+  );
 
   assertStringIncludes(
     html,

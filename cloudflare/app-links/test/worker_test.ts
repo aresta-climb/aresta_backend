@@ -11,17 +11,16 @@ import workerDefault, {
   CABECALHO_CACHE_REDIRECIONAMENTO_LONGO,
   CABECALHO_CACHE_THUMBNAIL_OG,
   CABECALHO_CACHE_WELL_KNOWN,
-  ClienteThumbnailHttp,
   criarOpcoesSentry,
   processarRequisicao,
 } from "../src/index.ts";
 import { BancoD1Fake } from "./banco_d1_fake.ts";
+import { ClienteServingCdn } from "../src/cliente_serving_cdn.ts";
 import {
-  BucketR2Fake,
+  ClienteServingCdnFake,
   construirBytesCroquiTeste,
   construirBytesIndiceTeste,
-} from "./bucket_r2_fake.ts";
-import { ClienteThumbnailFake } from "./cliente_thumbnail_fake.ts";
+} from "./cliente_serving_cdn_fake.ts";
 import { PurgadorCacheFake } from "./purgador_cache_fake.ts";
 import { RelatorSentryFake } from "../../../supabase/functions/compartilhado/relator_sentry_fake.ts";
 import {
@@ -243,10 +242,11 @@ Deno.test("worker app-links: aresta.cc/<prefixo>/<uid> redireciona com 301 (cach
 
 Deno.test("worker vitrine: serve /croquis (diretorio + mapao), normaliza /croquis/ com 301, serve /croquis/busca.json e /croquis/sitemap.xml com cache de 7 dias", async () => {
   const banco = criarBancoComVia();
+  const clienteServing = new ClienteServingCdnFake();
 
   const resBarra = await processarRequisicao(
     new Request("https://arestaclimb.com/croquis/?utm_source=menu"),
-    { DB: banco }
+    { DB: banco, clienteServing }
   );
   assertEquals(resBarra.status, 301);
   assertEquals(
@@ -256,7 +256,7 @@ Deno.test("worker vitrine: serve /croquis (diretorio + mapao), normaliza /croqui
 
   const resIndice = await processarRequisicao(
     new Request("https://arestaclimb.com/croquis"),
-    { DB: banco }
+    { DB: banco, clienteServing }
   );
   assertEquals(resIndice.status, 200);
   assertEquals(
@@ -270,7 +270,7 @@ Deno.test("worker vitrine: serve /croquis (diretorio + mapao), normaliza /croqui
 
   const resBusca = await processarRequisicao(
     new Request("https://arestaclimb.com/croquis/busca.json"),
-    { DB: banco }
+    { DB: banco, clienteServing }
   );
   assertEquals(resBusca.status, 200);
   assertEquals(
@@ -293,7 +293,7 @@ Deno.test("worker vitrine: serve /croquis (diretorio + mapao), normaliza /croqui
 
   const resSitemap = await processarRequisicao(
     new Request("https://arestaclimb.com/croquis/sitemap.xml"),
-    { DB: banco }
+    { DB: banco, clienteServing }
   );
   assertEquals(resSitemap.status, 200);
   assertEquals(
@@ -308,10 +308,11 @@ Deno.test("worker vitrine: serve /croquis (diretorio + mapao), normaliza /croqui
 
 Deno.test("worker vitrine: redireciona 301 quando falta slug ou slug antigo diverge e renderiza HTML SSR 200 quando slug bate com o canonico", async () => {
   const banco = criarBancoComVia();
+  const clienteServing = new ClienteServingCdnFake();
 
   const resSemSlug = await processarRequisicao(
     new Request("https://arestaclimb.com/croquis/SETOR123456789?mapa=1"),
-    { DB: banco }
+    { DB: banco, clienteServing }
   );
   assertEquals(resSemSlug.status, 301);
   assertEquals(
@@ -323,7 +324,7 @@ Deno.test("worker vitrine: redireciona 301 quando falta slug ou slug antigo dive
     new Request(
       "https://arestaclimb.com/croquis/SETOR123456789/slug-velho?utm_source=google"
     ),
-    { DB: banco }
+    { DB: banco, clienteServing }
   );
   assertEquals(resSlugAntigo.status, 301);
   assertEquals(
@@ -335,7 +336,7 @@ Deno.test("worker vitrine: redireciona 301 quando falta slug ou slug antigo dive
     new Request(
       "https://arestaclimb.com/croquis/SETOR123456789/mg-serra-do-cipo-setor-vale-da-lua"
     ),
-    { DB: banco }
+    { DB: banco, clienteServing }
   );
   assertEquals(resOk.status, 200);
   assertEquals(resOk.headers.get("Cache-Control"), CABECALHO_CACHE_PAGINA_LINK);
@@ -345,40 +346,42 @@ Deno.test("worker vitrine: redireciona 301 quando falta slug ou slug antigo dive
   assertStringIncludes(html, "https://maps.app.goo.gl/SerraDoCipo");
 });
 
-Deno.test("worker app-links: GET e HEAD /og/<id_slug>.webp servem miniatura com cache de 7 dias, 404 quando ausente e 502 com Sentry em falha", async () => {
-  const clienteThumb = new ClienteThumbnailFake();
+Deno.test("worker app-links: GET e HEAD /og/<id_slug>.webp (com ou sem ?v=) servem miniatura com Cache-Tag croqui-<id_slug>, 404 quando ausente e 502 com Sentry em falha", async () => {
+  const clienteServing = new ClienteServingCdnFake();
   const bytesWebp = new Uint8Array([82, 73, 70, 0, 87, 69, 66, 80]);
-  clienteThumb.inserirThumbnail("br_mg_serra_do_cipo", bytesWebp);
+  clienteServing.inserirThumbnail("br_mg_serra_do_cipo", bytesWebp);
 
   const resGet = await processarRequisicao(
-    new Request("https://aresta.cc/og/br_mg_serra_do_cipo.webp"),
-    { clienteThumbnail: clienteThumb }
+    new Request("https://aresta.cc/og/br_mg_serra_do_cipo.webp?v=470aeac79c6f"),
+    { clienteServing }
   );
   assertEquals(resGet.status, 200);
   assertEquals(resGet.headers.get("Cache-Control"), CABECALHO_CACHE_THUMBNAIL_OG);
+  assertEquals(resGet.headers.get("Cache-Tag"), "croqui-br_mg_serra_do_cipo");
   assertEquals(new Uint8Array(await resGet.arrayBuffer()), bytesWebp);
 
   const resHead = await processarRequisicao(
     new Request("https://aresta.cc/og/br_mg_serra_do_cipo.webp", {
       method: "HEAD",
     }),
-    { clienteThumbnail: clienteThumb }
+    { clienteServing }
   );
   assertEquals(resHead.status, 200);
+  assertEquals(resHead.headers.get("Cache-Tag"), "croqui-br_mg_serra_do_cipo");
   assertEquals(await resHead.text(), "");
 
   const res404 = await processarRequisicao(
     new Request("https://aresta.cc/og/croqui_inexistente.webp"),
-    { clienteThumbnail: clienteThumb }
+    { clienteServing }
   );
   assertEquals(res404.status, 404);
 
   const relatorFake = new RelatorSentryFake();
-  clienteThumb.configurarFalha("Falha na CDN de thumbnails");
+  clienteServing.configurarFalha("Falha na CDN de thumbnails");
   const res502 = await processarRequisicao(
     new Request("https://aresta.cc/og/br_mg_serra_do_cipo.webp"),
     {
-      clienteThumbnail: clienteThumb,
+      clienteServing,
       SENTRY_DSN: "https://pub@o1.ingest.sentry.io/1",
       relatorSentry: relatorFake,
     }
@@ -386,15 +389,21 @@ Deno.test("worker app-links: GET e HEAD /og/<id_slug>.webp servem miniatura com 
   assertEquals(res502.status, 502);
   assertEquals(relatorFake.eventos.length, 1);
 
-  const clienteComErroLiteral: ClienteThumbnailFake = {
+  const clienteComErroLiteral: ClienteServingCdn = {
+    obterSnapshotIndice() {
+      return Promise.reject("erro_rede_literal");
+    },
+    obterPacoteCroqui() {
+      return Promise.reject("erro_rede_literal");
+    },
     obterThumbnail() {
       return Promise.reject("erro_rede_literal");
     },
-  } as unknown as ClienteThumbnailFake;
+  };
   const res502Literal = await processarRequisicao(
     new Request("https://aresta.cc/og/br_mg_serra_do_cipo.webp"),
     {
-      clienteThumbnail: clienteComErroLiteral,
+      clienteServing: clienteComErroLiteral,
       SENTRY_DSN: "https://pub@o1.ingest.sentry.io/1",
       relatorSentry: relatorFake,
     }
@@ -403,44 +412,28 @@ Deno.test("worker app-links: GET e HEAD /og/<id_slug>.webp servem miniatura com 
   assertStringIncludes(await res502Literal.text(), "erro_rede_literal");
 });
 
-Deno.test("ClienteThumbnailHttp e criarOpcoesSentry: busca miniatura na CDN e higieniza cabecalhos sensiveis", async () => {
-  let urlRequisitada = "";
-  let metodoRequisitado = "";
-
-  const fetchSimulado: typeof fetch = (
-    input: RequestInfo | URL,
-    init?: RequestInit
-  ): Promise<Response> => {
-    urlRequisitada = String(input);
-    metodoRequisitado = init?.method || "GET";
-    return Promise.resolve(
-      new Response(
-        metodoRequisitado === "HEAD" ? null : new Uint8Array([1, 2, 3]),
-        { status: 200, headers: { "Content-Type": "image/webp" } }
-      )
-    );
-  };
-
-  const cliente = new ClienteThumbnailHttp(fetchSimulado);
-  const resOk = await cliente.obterThumbnail("br_mg_serra_do_cipo", "GET");
-  assertEquals(
-    urlRequisitada,
-    "https://serving.arestaclimb.com/v4/thumbnails/br_mg_serra_do_cipo.webp"
-  );
-  assertEquals(resOk.status, 200);
-
-  const resHead = await cliente.obterThumbnail("br_mg_serra_do_cipo", "HEAD");
-  assertEquals(resHead.corpo, null);
-
-  const fetchSemContentType: typeof fetch = (): Promise<Response> =>
-    Promise.resolve(new Response(new Uint8Array([9]), { status: 200 }));
-  const clienteSemHeader = new ClienteThumbnailHttp(fetchSemContentType);
-  const resPadrao = await clienteSemHeader.obterThumbnail("slug", "GET");
-  assertEquals(resPadrao.contentType, "image/webp");
-
+Deno.test("ClienteServingCdnHttp padrao e criarOpcoesSentry: instancia cliente HTTP por padrao quando env.clienteServing omitido e higieniza cabecalhos sensiveis", async () => {
+  const banco = criarBancoComVia();
   const fetchOriginal = globalThis.fetch;
-  globalThis.fetch = fetchSemContentType;
+  globalThis.fetch = ((input: RequestInfo | URL): Promise<Response> => {
+    const url = String(input);
+    if (url.endsWith("/indice.binarypb")) {
+      return Promise.resolve(new Response(null, { status: 404 }));
+    }
+    return Promise.resolve(
+      new Response(new Uint8Array([9]), {
+        status: 200,
+        headers: { "Content-Type": "image/webp" },
+      })
+    );
+  }) as typeof fetch;
   try {
+    const resIndiceDefault = await processarRequisicao(
+      new Request("https://arestaclimb.com/croquis"),
+      { DB: banco }
+    );
+    assertEquals(resIndiceDefault.status, 200);
+
     const resDefault = await processarRequisicao(
       new Request("https://aresta.cc/og/br_mg_serra_do_cipo.webp")
     );
@@ -471,6 +464,7 @@ Deno.test("ClienteThumbnailHttp e criarOpcoesSentry: busca miniatura na CDN e hi
 
 Deno.test("worker app-links e vitrine: retornam 404 para rotas invalidas ou UIDs ausentes e 500 com Sentry quando DB ausente ou falha", async () => {
   const banco = criarBancoComVia();
+  const clienteServing = new ClienteServingCdnFake();
 
   for (const url404 of [
     "https://aresta.cc/INEXISTENTE123",
@@ -478,7 +472,10 @@ Deno.test("worker app-links e vitrine: retornam 404 para rotas invalidas ou UIDs
     "https://arestaclimb.com/croquis/INEXISTENTE123/qualquer",
     "https://arestaclimb.com/croquis/invalido",
   ]) {
-    const res404 = await processarRequisicao(new Request(url404), { DB: banco });
+    const res404 = await processarRequisicao(new Request(url404), {
+      DB: banco,
+      clienteServing,
+    });
     assertEquals(res404.status, 404);
     assertStringIncludes(await res404.text(), "Link não encontrado");
   }
@@ -492,6 +489,7 @@ Deno.test("worker app-links e vitrine: retornam 404 para rotas invalidas ou UIDs
     "https://arestaclimb.com/croquis/ESCALA12345678/slug",
   ]) {
     const resSemDb = await processarRequisicao(new Request(url500), {
+      clienteServing,
       SENTRY_DSN: "https://pub@o1.ingest.sentry.io/1",
       relatorSentry: relatorFake,
     });
@@ -510,6 +508,7 @@ Deno.test("worker app-links e vitrine: retornam 404 para rotas invalidas ou UIDs
   ]) {
     const resErro = await processarRequisicao(new Request(urlErro), {
       DB: bancoComFalha,
+      clienteServing,
       SENTRY_DSN: "https://pub@o1.ingest.sentry.io/1",
       relatorSentry: relatorFake,
     });
@@ -533,6 +532,7 @@ Deno.test("worker app-links e vitrine: retornam 404 para rotas invalidas ou UIDs
     new Request("https://arestaclimb.com/croquis"),
     {
       DB: bancoComExcecaoLiteral,
+      clienteServing,
       SENTRY_DSN: "https://pub@o1.ingest.sentry.io/1",
       relatorSentry: relatorFake,
     }
@@ -541,8 +541,28 @@ Deno.test("worker app-links e vitrine: retornam 404 para rotas invalidas ou UIDs
   assertStringIncludes(await resErroLiteral.text(), "erro_literal_string");
 });
 
-Deno.test("worker vitrine: enriquece SSR com .binarypb do R2, inclui Cache-Tag e filtra placeholders com lastmod no sitemap.xml", async () => {
+Deno.test("worker vitrine: enriquece SSR via ClienteServingCdn, versiona og:image com ?v=<hash>, inclui Cache-Tag e filtra placeholders com lastmod no sitemap.xml", async () => {
   const banco = criarBancoComVia();
+  banco.inserirCroqui({
+    croqui_uid: "CROQUISEMIDSLG",
+    id_slug: "",
+    nome: "Pico Rascunho",
+    cidade: "Ouro Preto",
+    estado: "MG",
+    latitude_e7: null,
+    longitude_e7: null,
+    url_google_maps: null,
+  });
+  banco.inserirEntidade({
+    uid: "CROQUISEMIDSLG",
+    tipo: "croqui",
+    croqui_uid: "CROQUISEMIDSLG",
+    nome: "Pico Rascunho",
+    escalada_grau: null,
+    escalada_tipo: null,
+    setor_uid: null,
+    grupo_uid: null,
+  });
   banco.inserirEntidade({
     uid: "ESCPLACEHLDR12",
     tipo: "escalada",
@@ -554,19 +574,23 @@ Deno.test("worker vitrine: enriquece SSR com .binarypb do R2, inclui Cache-Tag e
     grupo_uid: null,
   });
 
-  const bucket = new BucketR2Fake();
-  bucket.inserirObjeto(
-    "v4/indice.binarypb",
+  const clienteServing = new ClienteServingCdnFake();
+  clienteServing.definirIndiceBytes(
     construirBytesIndiceTeste([
       {
         id: "br_mg_serra_do_cipo",
         croquiUid: "CROQUI12345678",
+        caminhoRelativo: "br_mg_serra_do_cipo/compilado.binarypb",
+        checksumSha256Croqui:
+          "168aa88571a5c011ea4ebb99a417e7736a311e8d4fa9677cf7d02fed12abe210",
+        checksumSha256Thumbnail:
+          "470aeac79c6fb93c1f0521b4bb5893477c221bf3a09f9b1a0131abf9f324e461",
         segundosUnix: 1764288000, // 2025-11-28
       },
     ])
   );
-  bucket.inserirObjeto(
-    "v4/br_mg_serra_do_cipo/compilado.binarypb",
+  clienteServing.inserirPacoteCroqui(
+    "br_mg_serra_do_cipo",
     construirBytesCroquiTeste({
       idSlug: "br_mg_serra_do_cipo",
       croquiUid: "CROQUI12345678",
@@ -576,7 +600,6 @@ Deno.test("worker vitrine: enriquece SSR com .binarypb do R2, inclui Cache-Tag e
         uid: "SETOR123456789",
         nome: "Setor Vale da Lua",
         descricao: "Parede sombreada à tarde.",
-        tempoAproximacao: "15 min",
         vias: [
           {
             uid: "ESCALA12345678",
@@ -603,19 +626,23 @@ Deno.test("worker vitrine: enriquece SSR com .binarypb do R2, inclui Cache-Tag e
 
   const resIndice = await processarRequisicao(
     new Request("https://arestaclimb.com/croquis"),
-    { DB: banco, SERVING_BUCKET: bucket }
+    { DB: banco, clienteServing }
   );
   assertEquals(resIndice.headers.get("Cache-Tag"), "vitrine-indice");
+  assertStringIncludes(
+    await resIndice.text(),
+    "https://aresta.cc/og/br_mg_serra_do_cipo.webp?v=470aeac79c6f"
+  );
 
   const resBusca = await processarRequisicao(
     new Request("https://arestaclimb.com/croquis/busca.json"),
-    { DB: banco, SERVING_BUCKET: bucket }
+    { DB: banco, clienteServing }
   );
   assertEquals(resBusca.headers.get("Cache-Tag"), "vitrine-indice");
 
   const resSitemap = await processarRequisicao(
     new Request("https://arestaclimb.com/croquis/sitemap.xml"),
-    { DB: banco, SERVING_BUCKET: bucket }
+    { DB: banco, clienteServing }
   );
   assertEquals(resSitemap.headers.get("Cache-Tag"), "vitrine-indice");
   const xml = await resSitemap.text();
@@ -626,22 +653,35 @@ Deno.test("worker vitrine: enriquece SSR com .binarypb do R2, inclui Cache-Tag e
     new Request(
       "https://arestaclimb.com/croquis/ESCALA12345678/mg-serra-do-cipo-rapa-nui"
     ),
-    { DB: banco, SERVING_BUCKET: bucket }
+    { DB: banco, clienteServing }
   );
   assertEquals(resVia.status, 200);
   assertEquals(resVia.headers.get("Cache-Tag"), "croqui-br_mg_serra_do_cipo");
   const htmlVia = await resVia.text();
+  assertStringIncludes(
+    htmlVia,
+    '<meta property="og:image" content="https://aresta.cc/og/br_mg_serra_do_cipo.webp?v=470aeac79c6f">'
+  );
   assertStringIncludes(htmlVia, "Crux atlético em agarras grandes.");
   assertStringIncludes(htmlVia, "6c+");
   assertStringIncludes(htmlVia, "5.11c");
   assertStringIncludes(htmlVia, "Fulano Silva");
   assertStringIncludes(htmlVia, "Lua Cheia");
 
+  const resSemSlugId = await processarRequisicao(
+    new Request(
+      "https://arestaclimb.com/croquis/CROQUISEMIDSLG/mg-ouro-preto-pico-rascunho"
+    ),
+    { DB: banco, clienteServing }
+  );
+  assertEquals(resSemSlugId.status, 200);
+  assertEquals(resSemSlugId.headers.get("Cache-Tag"), null);
+
   const resPlaceholder = await processarRequisicao(
     new Request(
       "https://arestaclimb.com/croquis/ESCPLACEHLDR12/mg-serra-do-cipo-sem-nome"
     ),
-    { DB: banco, SERVING_BUCKET: bucket }
+    { DB: banco, clienteServing }
   );
   assertEquals(resPlaceholder.status, 200);
   assertStringIncludes(
