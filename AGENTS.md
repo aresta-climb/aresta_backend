@@ -55,5 +55,9 @@ Toda funcionalidade de backend deve ser desenhada para execução enxuta na bord
 - Os handlers de Edge Functions e Workers devem atuar como uma camada fina de roteamento, autenticação JWT, validação de segurança e orquestração de acesso a dados (D1, R2, Supabase, GitHub).
 - Toda lógica de protocolo (como análise de `pkt-line` do Git Smart HTTP, regras de nomenclatura de branches `sugestao-*` e validação de escopo de arquivos) deve permanecer desacoplada em bibliotecas puras dentro de `compartilhado/` ou módulos de domínio dedicados.
 
+## X. Governança de Propostas de Evolução do Aresta (PEAs) e Pull Requests
+- **PEA Aprovada antes de Funcionalidades Novas**: é proibido iniciar mudanças OpenSpec ou código de funcionalidades novas ou alterações de contratos sem uma `PEA-NNNN` com `Status: Aprovada` em `aresta_api/peas/`. Caso não exista PEA aprovada, interrompa e conduza `/explorar-pea` (seguido de `/grill-me` e `/propor-pea`).
+- **Via Rápida para Correções**: bugfixes, issues do Sentry, otimizações de performance e refatorações internas sem mudança de contrato/produto dispensam PEA (sendo o OpenSpec técnico opcional), mas exigem TDD e envio via Pull Request (sem `git push` direto na `main`).
+
 ---
 > **Nota para Agentes Autônomos**: Vocês estão estritamente obrigados a considerar este documento como diretriz de mais alta prioridade ao planejar arquitetura, sugerir refatorações, ou implementar novas rotinas (incluindo o uso do OpenSpec).

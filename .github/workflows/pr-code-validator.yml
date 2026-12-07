@@ -1,0 +1,87 @@
+# SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
+# SPDX-License-Identifier: MPL-2.0
+
+name: Validador de Código e Governança (Pull Request)
+
+on:
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  governanca:
+    uses: aresta-climb/.github/.github/workflows/validar-governanca-pea.yml@main
+
+  testar-supabase-functions:
+    name: Testar Edge Functions e Migrações (${{ matrix.function }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        function:
+          - app-feedback
+          - git-proxy
+          - create-pr
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Setup Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Testar Migrações SQL, SPDX e ${{ matrix.function }}
+        run: |
+          deno test -A --config supabase/functions/deno.json \
+            --filter "/escopo migracoes SQL|escopo compartilhado|escopo function ${{ matrix.function }}/" \
+            supabase/functions/compartilhado/validador_cabecalhos_spdx_test.ts
+          deno test -A --config supabase/functions/deno.json \
+            --ignore=supabase/functions/compartilhado/validador_cabecalhos_spdx_test.ts \
+            supabase/functions/compartilhado/ \
+            "supabase/functions/${{ matrix.function }}/"
+          FUNCTION_UNDERSCORE="${{ matrix.function }}"
+          FUNCTION_UNDERSCORE="${FUNCTION_UNDERSCORE//-/_}"
+          TESTE_INTEGRACAO="supabase/functions/integracao_${FUNCTION_UNDERSCORE}_test.ts"
+          if [ -f "$TESTE_INTEGRACAO" ]; then
+            deno test -A --config supabase/functions/deno.json "$TESTE_INTEGRACAO"
+          fi
+
+  testar-cloudflare-workers:
+    name: Testar Cloudflare Worker (${{ matrix.worker }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        worker:
+          - alertas
+          - app-links
+          - catalogo
+          - feedback
+          - fixalog
+          - previa
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Setup Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Testar Conformidade SPDX e Worker (${{ matrix.worker }})
+        run: |
+          cd "cloudflare/${{ matrix.worker }}"
+          npm clean-install --dry-run
+          cd ../..
+          deno test -A --config supabase/functions/deno.json \
+            --filter "/escopo worker ${{ matrix.worker }}|todos os arquivos/" \
+            supabase/functions/compartilhado/validador_cabecalhos_spdx_test.ts
+          deno test -A --config supabase/functions/deno.json \
+            "cloudflare/${{ matrix.worker }}/test/"
