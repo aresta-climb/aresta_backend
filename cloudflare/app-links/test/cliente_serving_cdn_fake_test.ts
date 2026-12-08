@@ -1,0 +1,116 @@
+// SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
+// SPDX-License-Identifier: MPL-2.0
+
+import { assertEquals, assertRejects } from "jsr:@std/assert@1";
+import {
+  GrauVia_GrauVia,
+  TipoParede_TipoParede,
+} from "../../../aresta_api/proto/generated/ts/croqui.ts";
+import {
+  ClienteServingCdnFake,
+  construirBytesCroquiTeste,
+  construirBytesIndiceTeste,
+} from "./cliente_serving_cdn_fake.ts";
+
+Deno.test("ClienteServingCdnFake retorna estruturas vazias e 404 por padrão", async () => {
+  const fake = new ClienteServingCdnFake();
+  const snap = await fake.obterSnapshotIndice();
+  assertEquals(snap.mapaLastmodPorCroquiUid.size, 0);
+  assertEquals(snap.mapaChecksumThumbnailCurtoPorSlug.size, 0);
+
+  const pacote = await fake.obterPacoteCroqui("inexistente");
+  assertEquals(pacote, { croqui: null, checksumThumbnailCurto: null });
+
+  const thumb404 = await fake.obterThumbnail("inexistente", "GET");
+  assertEquals(thumb404.status, 404);
+});
+
+Deno.test("ClienteServingCdnFake decodifica índice, pacote croqui completo e miniatura GET/HEAD", async () => {
+  const fake = new ClienteServingCdnFake();
+  fake.definirIndiceBytes(
+    construirBytesIndiceTeste([
+      {
+        id: "br_mg_cipo",
+        croquiUid: "CROQUI12345678",
+        caminhoRelativo: "br_mg_cipo/compilado.binarypb",
+        checksumSha256Croqui: "aaaa1111bbbb2222cccc3333",
+        checksumSha256Thumbnail: "f07945364407d969d520d40a",
+        segundosUnix: 1764288000,
+      },
+      {
+        id: "br_sem_data",
+        croquiUid: "CROQUI87654321",
+      },
+    ])
+  );
+  fake.inserirPacoteCroqui(
+    "br_mg_cipo",
+    construirBytesCroquiTeste({
+      idSlug: "br_mg_cipo",
+      croquiUid: "CROQUI12345678",
+      nomeCroqui: "Serra do Cipó",
+      descricaoCroqui: "Calcário clássico",
+      descricaoPico: "Acesso MG-010",
+      creditos: ["Autor 1"],
+      nomeAssociacao: "ACECMG",
+      urlFiliacaoAssociacao: "https://acecmg.org",
+      setor: {
+        uid: "SETOR123456789",
+        nome: "Setor Grande",
+        descricao: "Sombra",
+        sinalCelular: true,
+        amigavelCriancas: true,
+        vias: [
+          {
+            uid: "ESCALA12345678",
+            nome: "Rapa Nui",
+            grauEnum: GrauVia_GrauVia.BR_7B,
+            paredeEnum: TipoParede_TipoParede.NEGATIVO,
+            extensao: 25,
+            protecoesIntermediarias: 10,
+            protecoesParada: 2,
+            tipoAncoragem: "Argola dupla",
+            conquistadores: ["Fulano"],
+            dataAbertura: "2004",
+            descricao: "Clássica",
+            destaque: true,
+          },
+        ],
+      },
+    })
+  );
+  fake.inserirThumbnail("br_mg_cipo", new Uint8Array([1, 2, 3]));
+
+  const snap = await fake.obterSnapshotIndice();
+  assertEquals(snap.mapaLastmodPorCroquiUid.get("CROQUI12345678"), "2025-11-28");
+  assertEquals(
+    snap.mapaChecksumThumbnailCurtoPorSlug.get("br_mg_cipo"),
+    "f07945364407"
+  );
+
+  const pacote = await fake.obterPacoteCroqui("br_mg_cipo");
+  assertEquals(pacote.croqui?.uid, "CROQUI12345678");
+  assertEquals(pacote.checksumThumbnailCurto, "f07945364407");
+
+  const thumbGet = await fake.obterThumbnail("br_mg_cipo", "GET");
+  assertEquals(thumbGet.status, 200);
+  assertEquals(thumbGet.corpo, new Uint8Array([1, 2, 3]));
+
+  const thumbHead = await fake.obterThumbnail("br_mg_cipo", "HEAD");
+  assertEquals(thumbHead.corpo, null);
+
+  fake.definirIndiceBytes(null);
+  assertEquals((await fake.obterSnapshotIndice()).mapaLastmodPorCroquiUid.size, 0);
+});
+
+Deno.test("ClienteServingCdnFake propaga falha determinística nos três métodos", async () => {
+  const fake = new ClienteServingCdnFake();
+  fake.configurarFalha("Falha CDN simulada");
+
+  await assertRejects(() => fake.obterSnapshotIndice(), Error, "Falha CDN simulada");
+  await assertRejects(() => fake.obterPacoteCroqui("cipo"), Error, "Falha CDN simulada");
+  await assertRejects(() => fake.obterThumbnail("cipo", "GET"), Error, "Falha CDN simulada");
+
+  fake.configurarFalha(null);
+  assertEquals((await fake.obterThumbnail("cipo", "GET")).status, 404);
+});

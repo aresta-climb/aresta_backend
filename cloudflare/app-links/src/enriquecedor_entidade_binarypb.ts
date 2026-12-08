@@ -32,8 +32,6 @@ export interface ItemEstatisticaModalidade {
 }
 
 export interface LogisticaSetorVitrine {
-  tempoAproximacao: string | null;
-  nomesTrilhas: string[];
   sinalDeCelular: boolean;
   amigavelACriancas: boolean;
   amigavelABebes: boolean;
@@ -567,13 +565,7 @@ function extrairDetalhesGrupo(grupo: Grupo): DetalhesEntidadeVitrine {
 
 function extrairDetalhesSetor(setor: Setor): DetalhesEntidadeVitrine {
   const html = renderizarMarkdownSeguroHtml(setor.descricao);
-  const nomesTrilhas = setor.trilhas.map((t) => t.nome.trim()).filter(Boolean);
-  const tempoAproximacao =
-    setor.trilhas.map((t) => t.tempo_aproximacao.trim()).find(Boolean) ?? null;
-
   const possuiLogistica =
-    Boolean(tempoAproximacao) ||
-    nomesTrilhas.length > 0 ||
     setor.sinal_de_celular ||
     setor.amigavel_a_criancas ||
     setor.amigavel_a_bebes;
@@ -585,8 +577,6 @@ function extrairDetalhesSetor(setor: Setor): DetalhesEntidadeVitrine {
     estatisticasModalidades: extrairContadoresModalidades(setor.precomputados),
     logisticaSetor: possuiLogistica
       ? {
-          tempoAproximacao,
-          nomesTrilhas,
           sinalDeCelular: setor.sinal_de_celular,
           amigavelACriancas: setor.amigavel_a_criancas,
           amigavelABebes: setor.amigavel_a_bebes,

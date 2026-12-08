@@ -12,10 +12,10 @@ import {
   SCRIPT_ALTERNANCIA_TEMA,
   SCRIPT_INICIALIZACAO_TEMA,
   TAGS_FAVICON_SITE,
-  URL_BASE_THUMBNAILS_OG,
   URL_IMAGEM_PADRAO_OG,
   URL_SCRIPT_UMAMI,
   URL_VITRINE_CROQUIS,
+  construirUrlThumbnailOg,
   escaparHtml,
   formatarLocalizacao,
   renderizarBotoesLojas,
@@ -91,7 +91,8 @@ interface PinoMapaCroqui {
  * busca instantânea client-side (`/croquis/busca.json` sob demanda) e diretório HTML por estado.
  */
 export function renderizarPaginaIndiceVitrine(
-  croquis: ResumoCroquiVitrine[]
+  croquis: ResumoCroquiVitrine[],
+  mapaChecksumThumbnailPorSlug?: ReadonlyMap<string, string>
 ): string {
   const totalCroquis = croquis.length;
   const totalEscaladasGlobal = croquis.reduce(
@@ -167,9 +168,10 @@ export function renderizarPaginaIndiceVitrine(
       const local =
         formatarLocalizacao(c.cidade ?? null, c.estado ?? null) ??
         "Brasil";
-      const thumb = c.id_slug
-        ? `${URL_BASE_THUMBNAILS_OG}/${encodeURIComponent(c.id_slug)}.webp`
-        : URL_IMAGEM_PADRAO_OG;
+      const thumb = construirUrlThumbnailOg(
+        c.id_slug,
+        mapaChecksumThumbnailPorSlug?.get(c.id_slug)
+      );
       const textoSetores =
         c.total_setores === 1 ? "1 setor" : `${c.total_setores} setores`;
       const textoEscaladas =

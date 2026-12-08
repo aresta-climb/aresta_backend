@@ -14,12 +14,6 @@
       "database_id": "7368d2d3-c69b-4cd5-9e2a-5ecc0ee3c830"
     }
   ],
-  "r2_buckets": [
-    {
-      "binding": "SERVING_BUCKET",
-      "bucket_name": "aresta-serving"
-    }
-  ],
   "routes": [
     {
       "pattern": "aresta.cc",
@@ -34,7 +28,19 @@
       "zone_name": "arestaclimb.com"
     },
     {
-      "pattern": "www.arestaclimb.com/croquis*",
+      "pattern": "www.arestaclimb.com/*",
+      "zone_name": "arestaclimb.com"
+    },
+    {
+      "pattern": "serving.arestaclimb.com/robots.txt",
+      "zone_name": "arestaclimb.com"
+    },
+    {
+      "pattern": "waha.arestaclimb.com/robots.txt",
+      "zone_name": "arestaclimb.com"
+    },
+    {
+      "pattern": "ntfy.arestaclimb.com/robots.txt",
       "zone_name": "arestaclimb.com"
     }
   ],

@@ -10,7 +10,7 @@ Worker em borda (Cloudflare Worker + Cloudflare D1) responsável por atender tan
    - **`GET /croquis`**: Renderiza o diretório público agrupado por estado unido ao **Mapão Nacional** (MapLibre GL JS + tiles vetoriais gratuitos do OpenFreeMap em modo claro/escuro, sem chave de API nem marca d'água) e barra de busca instantânea que consome `/croquis/busca.json` sob demanda no navegador.
    - **`GET /croquis/busca.json`**: Índice compacto cacheado na CDN por 7 dias com croquis, grupos, setores e escaladas para filtragem em `0ms` sem acionar o Worker a cada tecla digitada.
    - **`GET /croquis/sitemap.xml`**: Sitemap XML dinâmico das URLs canônicas elegíveis (excluindo escaladas com nome placeholder e injetando `<lastmod>` real de `v4/indice.binarypb`) para indexação orgânica no Google.
-   - **`GET /croquis/<uid>/<slug>`**: Página SSR enriquecida sob demanda com `v4/<id_slug>/compilado.binarypb` via R2 Binding (`SERVING_BUCKET`), exibindo descrições Markdown sanitizadas, ficha técnica completa, equivalência de graus BR/FR/YDS, logística, créditos, vias irmãs do setor (`noindex, follow` em vias placeholder), `<link rel="canonical">`, JSON-LD `BreadcrumbList` e CTAs de download/abertura do app.
+   - **`GET /croquis/<uid>/<slug>`**: Página SSR enriquecida sob demanda via CDN (`https://serving.arestaclimb.com/v4/<caminho_relativo>?v=<checksum_sha256_croqui>` com `cf.cacheEverything` e TTL de 1 ano, compartilhando exatamente o mesmo cache da borda com o `aresta_app`), exibindo descrições Markdown sanitizadas, ficha técnica completa, equivalência de graus BR/FR/YDS, logística, créditos, vias irmãs do setor (`noindex, follow` em vias placeholder), `og:image` versionada (`?v=<hash_curto>`) para invalidação imediata no WhatsApp/Telegram, `<link rel="canonical">`, JSON-LD `BreadcrumbList` e CTAs de download/abertura do app.
    - **`POST /croquis/purgar-cache`**: Endpoint autenticado por `VITRINE_CACHE_PURGE_TOKEN` (Bearer) acionado pelo pipeline `aresta_db` para purgar tags (`vitrine-indice` e `croqui-<id_slug>`) no Workers Cache via `ctx.cache.purge({ tags })`.
 2. **Redirecionamento Permanente de `aresta.cc` e `www.aresta.cc` (1 pulo direto)**:
    - Tanto a raiz (`/`) quanto as rotas curtas `/{uid}` e `/{prefixo}/{uid}` (`m`, `s`, `sm`, `ms`, `q`, `qm`, `mq`) em `aresta.cc` e `www.aresta.cc` emitem `301 Moved Permanently` em **1 único salto** direto para `https://arestaclimb.com/croquis*` preservando query strings, `?mapa=1`, `utm_source` e `utm_medium`.
@@ -26,9 +26,11 @@ Worker em borda (Cloudflare Worker + Cloudflare D1) responsável por atender tan
 | Domínio / Rota | Método | Descrição |
 | :--- | :--- | :--- |
 | `[www.]aresta.cc/` | `GET` | Redireciona (`301`) em 1 pulo para `https://arestaclimb.com/croquis` (preservando query string). |
+| `www.arestaclimb.com/*` | `GET`, `HEAD` | Redireciona (`301`) qualquer rota `www.` para `https://arestaclimb.com/*` com `Cache-Control: private` (evitando duplicatas SEO e colisão no Workers Cache). |
+| `{serving,waha,ntfy}.arestaclimb.com/robots.txt` | `GET` | Serve `robots.txt` dedicado por subdomínio (`Disallow: /` + `X-Robots-Tag: noindex, nofollow` nos serviços internos; regras de storage em `serving.`). |
 | `aresta.cc/health` | `GET` | Healthcheck operacional (`200 OK`, `Cache-Control: no-store`). |
 | `aresta.cc/.well-known/*` | `GET` | Declarações Digital Asset Links (Android) e AASA (iOS). |
-| `aresta.cc/og/<id_slug>.webp` | `GET`, `HEAD` | Proxy de miniatura OpenGraph `600x600` WebP com cache de 7 dias na borda. |
+| `aresta.cc/og/<id_slug>.webp` | `GET`, `HEAD` | Proxy de miniatura OpenGraph `600x600` WebP (`Cache-Tag: croqui-<id_slug>`, consumindo `thumbnails/<id_slug>.webp?v=<sha256>` na CDN). |
 | `[www.]aresta.cc/[<prefixo>/]<uid>` | `GET` | Redireciona (`301`) em 1 pulo para `https://arestaclimb.com/croquis/<uid>/<slug>` preservando CGI args/UTMs. |
 | `arestaclimb.com/croquis` | `GET` | Página índice com Mapão nacional, busca rápida e diretório por estado. |
 | `arestaclimb.com/croquis/busca.json` | `GET` | Índice JSON compacto para busca client-side instantânea. |

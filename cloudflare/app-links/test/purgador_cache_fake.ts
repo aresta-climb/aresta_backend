@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
 // SPDX-License-Identifier: MPL-2.0
 
-import { CacheWorkersPurga } from "../src/cliente_pacote_r2.ts";
+import { CacheWorkersPurga } from "../src/cliente_serving_cdn.ts";
 
 /**
  * Fake determinístico em memória do `ctx.cache` do Cloudflare Workers.
