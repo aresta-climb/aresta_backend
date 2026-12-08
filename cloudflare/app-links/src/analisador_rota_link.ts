@@ -85,9 +85,25 @@ const PREFIXOS_SUPORTADOS: Record<string, ConfiguracaoPrefixo> = {
 };
 
 /**
- * Analisa uma URL de App Link curto (`https://aresta.cc/...`) e extrai o UID da entidade,
- * o prefixo de contexto (`m`, `s`, `sm`, `ms`, `q`, `qm`, `mq`), a flag de abertura no mapa
- * e os parâmetros UTM.
+ * Mapeamento estático imutável das 8 placas físicas legadas existentes em Igarapé
+ * (`https://app.arestaclimb.com/br_mg_igarape_pedra_grande/...`) para seus respectivos UIDs.
+ */
+const MAPA_ROTAS_LEGADAS_PLACAS_IGARAPE: Record<string, string> = {
+  "br_mg_igarape_pedra_grande/bloco_democracia": "sQ7YgEG6ONsPXt",
+  "br_mg_igarape_pedra_grande/bloco_viva_o_climb": "xNOT4evG3tUx7A",
+  "br_mg_igarape_pedra_grande/grupo_sherpa": "cqT5nqQ4pvPub7",
+  "br_mg_igarape_pedra_grande/setor_estacionamento": "hv7YWgTBQGyWOX",
+  "br_mg_igarape_pedra_grande/setor_familia_i": "ZTPu3KeCXIJisV",
+  "br_mg_igarape_pedra_grande/setor_familia_ii": "4GJDAcwWEJb4Ca",
+  "br_mg_igarape_pedra_grande/bloco_fugitivos_i": "7TPrkAyBIkfebu",
+  "br_mg_igarape_pedra_grande/bloco_fugitivos_ii": "jPzv6byW0dO0Gj",
+};
+
+/**
+ * Analisa uma URL de App Link curto (`https://aresta.cc/...`) ou rota legada das 8 placas
+ * físicas de Igarapé (`https://app.arestaclimb.com/br_mg_igarape_pedra_grande/...`) e extrai
+ * o UID da entidade, o prefixo de contexto (`m`, `s`, `sm`, `ms`, `q`, `qm`, `mq`), a flag
+ * de abertura no mapa e os parâmetros UTM.
  */
 export function analisarRotaLink(url: URL): MetadadosRotaLink | null {
   const segmentos = url.pathname
@@ -109,12 +125,19 @@ export function analisarRotaLink(url: URL): MetadadosRotaLink | null {
   } else if (segmentos.length === 2) {
     const candidatoPrefixo = segmentos[0];
     const configEncontrada = PREFIXOS_SUPORTADOS[candidatoPrefixo];
-    if (!configEncontrada) {
-      return null;
+    if (configEncontrada) {
+      prefixo = candidatoPrefixo;
+      configPrefixo = configEncontrada;
+      uid = segmentos[1];
+    } else {
+      const chaveLegada = `${segmentos[0].toLowerCase()}/${segmentos[1].toLowerCase()}`;
+      const uidPlacaLegada = MAPA_ROTAS_LEGADAS_PLACAS_IGARAPE[chaveLegada];
+      if (!uidPlacaLegada) {
+        return null;
+      }
+      configPrefixo = PREFIXOS_SUPORTADOS.q;
+      uid = uidPlacaLegada;
     }
-    prefixo = candidatoPrefixo;
-    configPrefixo = configEncontrada;
-    uid = segmentos[1];
   } else {
     return null;
   }

@@ -195,13 +195,66 @@ Deno.test("worker app-links: GET /health retorna 200, aresta.cc e www.aresta.cc 
 });
 
 Deno.test("worker app-links: serve /.well-known/*, /robots.txt e /favicon.* com cache longo na borda", async () => {
-  const resAndroid = await processarRequisicao(
-    new Request("https://aresta.cc/.well-known/assetlinks.json")
+  for (const hostWellKnown of [
+    "aresta.cc",
+    "www.arestaclimb.com",
+    "app.arestaclimb.com",
+  ]) {
+    const resAndroid = await processarRequisicao(
+      new Request(`https://${hostWellKnown}/.well-known/assetlinks.json`)
+    );
+    assertEquals(resAndroid.status, 200);
+    assertEquals(
+      resAndroid.headers.get("Cache-Control"),
+      CABECALHO_CACHE_WELL_KNOWN
+    );
+    const jsonAndroid = await resAndroid.json();
+    assertEquals(jsonAndroid.length, 2);
+    assertEquals(jsonAndroid[0].target.package_name, "app.escalada.croquis");
+    assertEquals(jsonAndroid[0].target.sha256_cert_fingerprints.length, 6);
+    assertEquals(jsonAndroid[1].target.package_name, "com.arestaclimb.fixalog");
+    assertEquals(jsonAndroid[1].target.sha256_cert_fingerprints.length, 6);
+
+    const resIosHost = await processarRequisicao(
+      new Request(
+        `https://${hostWellKnown}/.well-known/apple-app-site-association`
+      )
+    );
+    assertEquals(resIosHost.status, 200);
+  }
+
+  const bancoPlacas = new BancoD1Fake();
+  bancoPlacas.inserirCroqui({
+    croqui_uid: "CROQUIIGARAPE1",
+    id_slug: "br_mg_igarape_pedra_grande",
+    nome: "Pedra Grande",
+    cidade: "Igarapé",
+    estado: "MG",
+    latitude_e7: -200700000,
+    longitude_e7: -443000000,
+    url_google_maps: null,
+  });
+  bancoPlacas.inserirEntidade({
+    uid: "sQ7YgEG6ONsPXt",
+    tipo: "setor",
+    croqui_uid: "CROQUIIGARAPE1",
+    nome: "Bloco Democracia",
+    escalada_grau: null,
+    escalada_tipo: null,
+    setor_uid: null,
+    grupo_uid: null,
+  });
+  const resPlacaIgarape = await processarRequisicao(
+    new Request(
+      "https://app.arestaclimb.com/br_mg_igarape_pedra_grande/bloco_democracia"
+    ),
+    { DB: bancoPlacas }
   );
-  assertEquals(resAndroid.status, 200);
-  assertEquals(resAndroid.headers.get("Cache-Control"), CABECALHO_CACHE_WELL_KNOWN);
-  const jsonAndroid = await resAndroid.json();
-  assertEquals(jsonAndroid[0].target.package_name, "app.escalada.croquis");
+  assertEquals(resPlacaIgarape.status, 301);
+  assertEquals(
+    resPlacaIgarape.headers.get("Location"),
+    "https://arestaclimb.com/croquis/sQ7YgEG6ONsPXt/mg-pedra-grande-bloco-democracia?utm_source=placa_rocha&utm_medium=qrcode"
+  );
 
   const resIos = await processarRequisicao(
     new Request("https://aresta.cc/.well-known/apple-app-site-association")

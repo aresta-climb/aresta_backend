@@ -122,6 +122,39 @@ Deno.test("analisador_rota_link: ignora barras finais na rota ao extrair segment
   assertEquals(resultado?.prefixo, "s");
 });
 
+Deno.test("analisador_rota_link: resolve as 8 rotas legadas das placas físicas de Igarapé para seus UIDs com origem qrcode", () => {
+  const placasEsperadas: Array<[string, string]> = [
+    ["br_mg_igarape_pedra_grande/bloco_democracia", "sQ7YgEG6ONsPXt"],
+    ["br_mg_igarape_pedra_grande/bloco_viva_o_climb", "xNOT4evG3tUx7A"],
+    ["br_mg_igarape_pedra_grande/grupo_sherpa", "cqT5nqQ4pvPub7"],
+    ["br_mg_igarape_pedra_grande/setor_estacionamento", "hv7YWgTBQGyWOX"],
+    ["br_mg_igarape_pedra_grande/setor_familia_i", "ZTPu3KeCXIJisV"],
+    ["br_mg_igarape_pedra_grande/setor_familia_ii", "4GJDAcwWEJb4Ca"],
+    ["br_mg_igarape_pedra_grande/bloco_fugitivos_i", "7TPrkAyBIkfebu"],
+    ["br_mg_igarape_pedra_grande/bloco_fugitivos_ii", "jPzv6byW0dO0Gj"],
+  ];
+
+  for (const [caminho, uidEsperado] of placasEsperadas) {
+    const resultado = analisarRotaLink(
+      new URL(`https://app.arestaclimb.com/${caminho}/`)
+    );
+    assertEquals(resultado, {
+      uid: uidEsperado,
+      prefixo: null,
+      abrir_mapa: false,
+      origem_link: "qrcode",
+      utm_source: "placa_rocha",
+      utm_medium: "qrcode",
+    });
+  }
+
+  const comMaiusculas = analisarRotaLink(
+    new URL("https://app.arestaclimb.com/BR_MG_IGARAPE_PEDRA_GRANDE/BLOCO_DEMOCRACIA")
+  );
+  assertEquals(comMaiusculas?.uid, "sQ7YgEG6ONsPXt");
+  assertEquals(comMaiusculas?.origem_link, "qrcode");
+});
+
 Deno.test("analisador_rota_link: retorna null para UIDs fora do padrao de 14 caracteres alfanumericos ou prefixos invalidos", () => {
   const urlsInvalidas = [
     "https://aresta.cc/",

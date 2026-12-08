@@ -24,6 +24,10 @@
       "custom_domain": true
     },
     {
+      "pattern": "app.arestaclimb.com",
+      "custom_domain": true
+    },
+    {
       "pattern": "arestaclimb.com/croquis*",
       "zone_name": "arestaclimb.com"
     },

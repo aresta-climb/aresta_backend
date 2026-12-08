@@ -148,6 +148,18 @@ Deno.test("fixalog-worker: fluxo ponta a ponta de upload v1 e v2, moderação as
   );
   assertEquals(resHealth.status, 200);
 
+  const resAssetlinks = await workerDefault.fetch(
+    new Request("https://fixalog.app/.well-known/assetlinks.json"),
+    {} as AmbienteFixalogFake,
+  );
+  assertEquals(resAssetlinks.status, 200);
+  const jsonAssetlinks = await resAssetlinks.json();
+  assertEquals(jsonAssetlinks.length, 2);
+  assertEquals(jsonAssetlinks[0].target.package_name, "app.escalada.croquis");
+  assertEquals(jsonAssetlinks[0].target.sha256_cert_fingerprints.length, 6);
+  assertEquals(jsonAssetlinks[1].target.package_name, "com.arestaclimb.fixalog");
+  assertEquals(jsonAssetlinks[1].target.sha256_cert_fingerprints.length, 6);
+
   // 2. Registro de chave pública
   const resChave = await workerDefault.fetch(
     new Request("https://fixalog.app/api/v1/chaves", {

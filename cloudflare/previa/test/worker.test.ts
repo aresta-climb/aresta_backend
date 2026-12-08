@@ -491,6 +491,12 @@ Deno.test("Worker HTTP - deve responder verificação de Android App Links e iOS
   const resAndroid = await worker.fetch(new Request("https://previa.arestaclimb.com/.well-known/assetlinks.json"));
   expect(resAndroid.status).toBe(200);
   expect(resAndroid.headers.get("X-Robots-Tag")).toBe("noindex, nofollow");
+  const jsonAndroid = await resAndroid.json();
+  expect(jsonAndroid).toHaveLength(2);
+  expect(jsonAndroid[0].target.package_name).toBe("app.escalada.croquis");
+  expect(jsonAndroid[0].target.sha256_cert_fingerprints).toHaveLength(6);
+  expect(jsonAndroid[1].target.package_name).toBe("com.arestaclimb.fixalog");
+  expect(jsonAndroid[1].target.sha256_cert_fingerprints).toHaveLength(6);
 
   const resHealth = await worker.fetch(new Request("https://previa.arestaclimb.com/health"));
   expect(resHealth.status).toBe(200);

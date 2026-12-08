@@ -29,7 +29,8 @@ Worker em borda (Cloudflare Worker + Cloudflare D1) responsável por atender tan
 | `www.arestaclimb.com/*` | `GET`, `HEAD` | Redireciona (`301`) qualquer rota `www.` para `https://arestaclimb.com/*` com `Cache-Control: private` (evitando duplicatas SEO e colisão no Workers Cache). |
 | `{serving,waha,ntfy}.arestaclimb.com/robots.txt` | `GET` | Serve `robots.txt` dedicado por subdomínio (`Disallow: /` + `X-Robots-Tag: noindex, nofollow` nos serviços internos; regras de storage em `serving.`). |
 | `aresta.cc/health` | `GET` | Healthcheck operacional (`200 OK`, `Cache-Control: no-store`). |
-| `aresta.cc/.well-known/*` | `GET` | Declarações Digital Asset Links (Android) e AASA (iOS). |
+| `aresta.cc/.well-known/*` | `GET` | Declarações Digital Asset Links (Android — Aresta e Fixalog) e AASA (iOS), também servidas diretamente (`200 OK`) em `www.arestaclimb.com` e `app.arestaclimb.com`. |
+| `app.arestaclimb.com/br_mg_igarape_pedra_grande/*` | `GET` | Redireciona (`301`) em 1 pulo as 8 placas físicas legadas de Igarapé para `https://arestaclimb.com/croquis/<uid>/<slug>?utm_source=placa_rocha&utm_medium=qrcode`. |
 | `aresta.cc/og/<id_slug>.webp` | `GET`, `HEAD` | Proxy de miniatura OpenGraph `600x600` WebP (`Cache-Tag: croqui-<id_slug>`, consumindo `thumbnails/<id_slug>.webp?v=<sha256>` na CDN). |
 | `[www.]aresta.cc/[<prefixo>/]<uid>` | `GET` | Redireciona (`301`) em 1 pulo para `https://arestaclimb.com/croquis/<uid>/<slug>` preservando CGI args/UTMs. |
 | `arestaclimb.com/croquis` | `GET` | Página índice com Mapão nacional, busca rápida e diretório por estado. |
