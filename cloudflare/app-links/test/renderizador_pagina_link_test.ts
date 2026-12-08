@@ -14,6 +14,10 @@ import {
   MetadadosRotaLink,
   ResumoEntidadeLink,
 } from "../../../aresta_api/openapi/generated/ts/app_links.ts";
+import {
+  LinhaTrajeto_EstiloTraco,
+  NoTrajeto_TipoNo,
+} from "../../../aresta_api/proto/generated/ts/croqui.ts";
 
 const ROTA_COMPARTILHAMENTO: MetadadosRotaLink = {
   uid: "ESCALA12345678",
@@ -626,4 +630,310 @@ Deno.test("renderizador_pagina_link: aplica noindex em vias placeholder e render
     }
   );
   assertEquals(htmlFichaVazia.includes("Ficha Técnica"), false);
+});
+
+Deno.test("renderizador_pagina_link: renderiza previa estatica de mapa na escalada com proporcao original, spotlight SVG, linhas, marcadores e formas, preservando og:image 600x600", () => {
+  const escalada: ResumoEntidadeLink = {
+    uid: "ESCALA12345678",
+    tipo: "escalada",
+    nome: "Rapa Nui",
+    croqui_uid: "CROQUI12345678",
+    id_slug: "br_mg_serra_do_cipo",
+    croqui_nome: "Serra do Cipó",
+    cidade: "Santana do Riacho",
+    estado: "MG",
+    escalada_grau: "7b",
+    escalada_tipo: "esportiva",
+    setor_uid: "SETOR123456789",
+    setor_nome: "Vale da Lua",
+    grupo_nome: null,
+  };
+
+  const htmlComSpotlight = renderizarPaginaEntidade(
+    escalada,
+    ROTA_COMPARTILHAMENTO,
+    {
+      descricoesHtml: [],
+      secoesExtras: [],
+      textoResumoPlano: null,
+      estatisticasModalidades: [],
+      previaMapaEscalada: {
+        urlImagem:
+          "https://serving.arestaclimb.com/v4/br_mg_serra_do_cipo/imagens/setor_p0.webp?v=sha256abc",
+        larguraMapa: 1200,
+        alturaMapa: 1800,
+        janelaSpotlight: {
+          x: 200,
+          y: 300,
+          largura: 500,
+          altura: 1100,
+          raioBorda: 48,
+          desfoque: 24,
+        },
+        elementosDestaque: [
+          {
+            tipo: "linha",
+            caminhoSvg: "M 400 1300 L 420 420",
+            estilo: LinhaTrajeto_EstiloTraco.TRACEJADO,
+            espessura: 4,
+            corBase: "#FFD600",
+            corDestaque: "#FF6D00",
+            marcadores: [
+              {
+                x: 400,
+                y: 1300,
+                anguloGraus: 0,
+                tipo: NoTrajeto_TipoNo.CIRCULO_IDENTIFICADOR,
+                rotulo: "01",
+                raio: 14,
+                tamanhoFonte: 10,
+              },
+              {
+                x: 420,
+                y: 420,
+                anguloGraus: 15,
+                tipo: NoTrajeto_TipoNo.TOP_PARADA,
+                rotulo: "",
+                raio: 12,
+                tamanhoFonte: 9,
+              },
+              {
+                x: 410,
+                y: 900,
+                anguloGraus: 0,
+                tipo: NoTrajeto_TipoNo.CIRCULO_IDENTIFICADOR,
+                rotulo: "",
+                raio: 10,
+                tamanhoFonte: 8,
+              },
+            ],
+          },
+          {
+            tipo: "linha",
+            caminhoSvg: "M 100 200 L 180 180",
+            estilo: LinhaTrajeto_EstiloTraco.PONTILHADO,
+            espessura: 3,
+            corBase: "#00E5FF",
+            corDestaque: "#FFD600",
+            marcadores: [],
+          },
+          {
+            tipo: "linha",
+            caminhoSvg: "M 100 250 L 180 250",
+            estilo: LinhaTrajeto_EstiloTraco.CAMINHADA,
+            espessura: 3,
+            corBase: "#00E5FF",
+            corDestaque: "#FFD600",
+            marcadores: [],
+          },
+          {
+            tipo: "linha",
+            caminhoSvg: "M 100 300 L 180 300",
+            estilo: LinhaTrajeto_EstiloTraco.SOLIDO,
+            espessura: 3,
+            corBase: "#00E5FF",
+            corDestaque: "#FFD600",
+            marcadores: [],
+          },
+          {
+            tipo: "circulo",
+            cx: 600,
+            cy: 700,
+            raio: 32,
+            corBase: "#FFD600",
+            corDestaque: "#FF6D00",
+            preenchido: true,
+            textoVisivel: "B1 <x>",
+            tamanhoFonte: 15,
+          },
+          {
+            tipo: "retangulo",
+            cx: 750,
+            cy: 800,
+            largura: 100,
+            altura: 50,
+            anguloGraus: 25,
+            corBase: "#3366FF",
+            corDestaque: "#FFD600",
+            preenchido: false,
+            textoVisivel: "Teto",
+            tamanhoFonte: 14,
+          },
+          {
+            tipo: "poligono",
+            pontosSvg: "800,900 860,920 830,980",
+            centroX: 830,
+            centroY: 933,
+            corBase: "#FF1744",
+            corDestaque: "#FFD600",
+            preenchido: true,
+            textoVisivel: " Diedro ",
+            tamanhoFonte: 14,
+          },
+        ],
+        textoBarraConversao:
+          "Prévia estática · Abra com zoom + mais 2 mapas desta escalada, 1 vídeo de beta e modo offline no App →",
+        totalMapasExtrasEscalada: 2,
+        totalOutrosMapasSetor: 3,
+        totalBetas: 1,
+      },
+      viasIrmasSetor: [],
+    },
+    "470aeac79c6f"
+  );
+
+  // Mantém og:image 600x600 para WhatsApp
+  assertStringIncludes(
+    htmlComSpotlight,
+    '<meta property="og:image" content="https://aresta.cc/og/br_mg_serra_do_cipo.webp?v=470aeac79c6f">'
+  );
+  assertStringIncludes(
+    htmlComSpotlight,
+    '<meta property="og:image:width" content="600">'
+  );
+
+  // Figura proporcional estática + SVG spotlight + formas + barra de conversão
+  assertStringIncludes(htmlComSpotlight, 'class="previa-mapa-escalada"');
+  assertStringIncludes(htmlComSpotlight, "aspect-ratio: 1200 / 1800");
+  assertStringIncludes(
+    htmlComSpotlight,
+    'src="https://serving.arestaclimb.com/v4/br_mg_serra_do_cipo/imagens/setor_p0.webp?v=sha256abc"'
+  );
+  assertStringIncludes(htmlComSpotlight, 'viewBox="0 0 1200 1800"');
+  assertStringIncludes(htmlComSpotlight, 'id="mascaraSpotlightMapa"');
+  assertStringIncludes(htmlComSpotlight, 'stroke-dasharray="12 6"');
+  assertStringIncludes(htmlComSpotlight, 'stroke-dasharray="3 5"');
+  assertStringIncludes(htmlComSpotlight, 'stroke-dasharray="8 4"');
+  assertStringIncludes(htmlComSpotlight, ">01</text>");
+  assertStringIncludes(htmlComSpotlight, ">XX</text>");
+  assertStringIncludes(htmlComSpotlight, "B1 &lt;x&gt;");
+  assertStringIncludes(htmlComSpotlight, "rotate(25 750 800)");
+  assertStringIncludes(htmlComSpotlight, 'points="800,900 860,920 830,980"');
+  assertStringIncludes(
+    htmlComSpotlight,
+    "Prévia estática · Abra com zoom + mais 2 mapas desta escalada, 1 vídeo de beta e modo offline no App →"
+  );
+  assertStringIncludes(
+    htmlComSpotlight,
+    'data-deep-link="aresta://arestaclimb.com/croquis/ESCALA12345678/mg-serra-do-cipo-rapa-nui?mapa=1"'
+  );
+  assertEquals(htmlComSpotlight.includes('class="miniatura"'), false);
+
+  // Mapa dedicado sem spotlight e formas sem texto/preenchimento/rotação
+  const htmlSemSpotlight = renderizarPaginaEntidade(
+    escalada,
+    ROTA_COMPARTILHAMENTO,
+    {
+      descricoesHtml: [],
+      secoesExtras: [],
+      textoResumoPlano: null,
+      estatisticasModalidades: [],
+      previaMapaEscalada: {
+        urlImagem:
+          "https://serving.arestaclimb.com/v4/br_mg_serra_do_cipo/imagens/via_p0.webp?v=sha256via",
+        larguraMapa: 1000,
+        alturaMapa: 1000,
+        janelaSpotlight: null,
+        elementosDestaque: [
+          {
+            tipo: "circulo",
+            cx: 300,
+            cy: 300,
+            raio: 20,
+            corBase: "#FFD600",
+            corDestaque: "#FF6D00",
+            preenchido: false,
+            textoVisivel: null,
+            tamanhoFonte: 14,
+          },
+          {
+            tipo: "retangulo",
+            cx: 500,
+            cy: 500,
+            largura: 80,
+            altura: 80,
+            anguloGraus: 0,
+            corBase: "#FFD600",
+            corDestaque: "#FF6D00",
+            preenchido: true,
+            textoVisivel: null,
+            tamanhoFonte: 14,
+          },
+          {
+            tipo: "poligono",
+            pontosSvg: "100,100 150,100 125,150",
+            centroX: 125,
+            centroY: 117,
+            corBase: "#FFD600",
+            corDestaque: "#FF6D00",
+            preenchido: false,
+            textoVisivel: null,
+            tamanhoFonte: 14,
+          },
+        ],
+        textoBarraConversao:
+          "Prévia estática · Abra com zoom, vias vizinhas clicáveis e modo offline no App →",
+        totalMapasExtrasEscalada: 0,
+        totalOutrosMapasSetor: 0,
+        totalBetas: 0,
+      },
+      viasIrmasSetor: [],
+    }
+  );
+  assertEquals(htmlSemSpotlight.includes("mascaraSpotlightMapa"), false);
+});
+
+Deno.test("renderizador_pagina_link: renderiza banner escurecido MapaThumbnail em croqui, grupo e setor quando disponivel e omite quando ausente", () => {
+  const setor: ResumoEntidadeLink = {
+    uid: "SETOR123456789",
+    tipo: "setor",
+    nome: "Setor Vale da Lua",
+    croqui_uid: "CROQUI12345678",
+    id_slug: "br_mg_serra_do_cipo",
+    croqui_nome: "Serra do Cipó",
+    cidade: "Santana do Riacho",
+    estado: "MG",
+    escalada_grau: null,
+    escalada_tipo: null,
+    setor_nome: null,
+    grupo_nome: null,
+  };
+
+  const htmlSemBanner = renderizarPaginaEntidade(setor, ROTA_COMPARTILHAMENTO);
+  assertEquals(
+    htmlSemBanner.includes('class="banner-mapa-thumbnail'),
+    false
+  );
+
+  const htmlComBanner = renderizarPaginaEntidade(
+    setor,
+    ROTA_COMPARTILHAMENTO,
+    {
+      descricoesHtml: [],
+      secoesExtras: [],
+      textoResumoPlano: null,
+      estatisticasModalidades: [],
+      bannerMapaThumbnail: {
+        urlImagemFundo:
+          "https://serving.arestaclimb.com/v4/br_mg_serra_do_cipo/imagens/capa_vale.webp?v=sha256capa",
+        totalMapasInterativos: 4,
+        textoBotao: "🗺 Abrir os 4 mapas interativos deste setor no App",
+      },
+      viasIrmasSetor: [],
+    }
+  );
+
+  assertStringIncludes(htmlComBanner, 'class="banner-mapa-thumbnail');
+  assertStringIncludes(
+    htmlComBanner,
+    'src="https://serving.arestaclimb.com/v4/br_mg_serra_do_cipo/imagens/capa_vale.webp?v=sha256capa"'
+  );
+  assertStringIncludes(
+    htmlComBanner,
+    "🗺 Abrir os 4 mapas interativos deste setor no App"
+  );
+  assertStringIncludes(
+    htmlComBanner,
+    'data-deep-link="aresta://arestaclimb.com/croquis/SETOR123456789/mg-serra-do-cipo-setor-vale-da-lua?mapa=1"'
+  );
 });

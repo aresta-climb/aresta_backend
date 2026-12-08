@@ -7,10 +7,20 @@ import {
   SubentidadeVitrine,
 } from "../../../aresta_api/openapi/generated/ts/app_links.ts";
 import {
+  LinhaTrajeto_EstiloTraco,
+  NoTrajeto_TipoNo,
+} from "../../../aresta_api/proto/generated/ts/croqui.ts";
+import {
   DetalhesEntidadeVitrine,
   FichaTecnicaEscaladaVitrine,
   ehNomeEscaladaPlaceholder,
 } from "./enriquecedor_entidade_binarypb.ts";
+import {
+  BannerMapaThumbnailVitrine,
+  ElementoDestaqueMapaVitrine,
+  MarcadorLinhaSvgVitrine,
+  PreviaMapaEscaladaVitrine,
+} from "./extrator_previa_mapa_vitrine.ts";
 import {
   DOMINIO_VITRINE_CANONICO,
   construirCaminhoVitrineEntidade,
@@ -807,6 +817,143 @@ function renderizarBlocosEnriquecidosBinaryPb(
   return secoes.join("\n          ");
 }
 
+const MAPA_DASH_ESTILO_TRACO = new Map<number, string>([
+  [LinhaTrajeto_EstiloTraco.TRACEJADO, ' stroke-dasharray="12 6"'],
+  [LinhaTrajeto_EstiloTraco.PONTILHADO, ' stroke-dasharray="3 5"'],
+  [LinhaTrajeto_EstiloTraco.CAMINHADA, ' stroke-dasharray="8 4"'],
+]);
+
+const MAPA_SIMBOLO_PADRAO_MARCADOR = new Map<number, string>([
+  [NoTrajeto_TipoNo.INICIO_AGACHADO, "SS"],
+  [NoTrajeto_TipoNo.FIM_TOP, "T"],
+  [NoTrajeto_TipoNo.PROTECAO_FIXA, "X"],
+  [NoTrajeto_TipoNo.PARADA_INTERMEDIARIA, "XX"],
+  [NoTrajeto_TipoNo.TOP_PARADA, "XX"],
+  [NoTrajeto_TipoNo.CRUX, "★"],
+  [NoTrajeto_TipoNo.PROTECAO_MOVEL, "△"],
+  [NoTrajeto_TipoNo.PROTECAO_PITON, "P"],
+  [NoTrajeto_TipoNo.PROTECAO_FITA, "O"],
+  [NoTrajeto_TipoNo.BURACO_CLIFF, "•"],
+  [NoTrajeto_TipoNo.SETA_DIRECIONAL, "▲"],
+]);
+
+function renderizarTextoRotuloSvg(
+  x: number,
+  y: number,
+  texto: string,
+  tamanhoFonte: number
+): string {
+  return `<text x="${x}" y="${y}" text-anchor="middle" dominant-baseline="central" fill="#ffffff" stroke="#000000" stroke-width="3" paint-order="stroke" font-size="${tamanhoFonte}" font-weight="800">${escaparHtml(texto)}</text>`;
+}
+
+function renderizarMarcadorLinhaSvg(
+  m: MarcadorLinhaSvgVitrine,
+  corBase: string,
+  corDestaque: string
+): string {
+  const attrTransform =
+    m.anguloGraus !== 0
+      ? ` transform="rotate(${m.anguloGraus} ${m.x} ${m.y})"`
+      : "";
+  const textoSimbolo =
+    m.rotulo || MAPA_SIMBOLO_PADRAO_MARCADOR.get(m.tipo) || "";
+  const tagTexto = textoSimbolo
+    ? `<text x="${m.x}" y="${m.y}" text-anchor="middle" dominant-baseline="central" fill="#11120f" font-size="${m.tamanhoFonte}" font-weight="900">${escaparHtml(textoSimbolo)}</text>`
+    : "";
+  return `<g${attrTransform}><circle cx="${m.x}" cy="${m.y}" r="${m.raio + 3}" fill="none" stroke="${corDestaque}" stroke-opacity="0.7" stroke-width="4" /><circle cx="${m.x}" cy="${m.y}" r="${m.raio}" fill="${corBase}" stroke="#11120f" stroke-width="2" />${tagTexto}</g>`;
+}
+
+function renderizarElementoDestaqueSvg(
+  el: ElementoDestaqueMapaVitrine
+): string {
+  if (el.tipo === "linha") {
+    const attrDash = MAPA_DASH_ESTILO_TRACO.get(el.estilo) ?? "";
+    const dEscapado = escaparHtml(el.caminhoSvg);
+    const marcadoresSvg = el.marcadores
+      .map((m) => renderizarMarcadorLinhaSvg(m, el.corBase, el.corDestaque))
+      .join("");
+    return `<g><path d="${dEscapado}" fill="none" stroke="${el.corDestaque}" stroke-opacity="0.55" stroke-width="${el.espessura + 6}" stroke-linecap="round" stroke-linejoin="round" /><path d="${dEscapado}" fill="none" stroke="#000000" stroke-opacity="0.72" stroke-width="${el.espessura + 2.5}" stroke-linecap="round" stroke-linejoin="round"${attrDash} /><path d="${dEscapado}" fill="none" stroke="${el.corBase}" stroke-width="${el.espessura}" stroke-linecap="round" stroke-linejoin="round"${attrDash} />${marcadoresSvg}</g>`;
+  }
+
+  if (el.tipo === "circulo") {
+    const opacidadeFill = el.preenchido ? "0.28" : "0";
+    const rotuloSvg = el.textoVisivel
+      ? renderizarTextoRotuloSvg(el.cx, el.cy, el.textoVisivel, el.tamanhoFonte)
+      : "";
+    return `<g><circle cx="${el.cx}" cy="${el.cy}" r="${el.raio + 2}" fill="none" stroke="${el.corDestaque}" stroke-opacity="0.65" stroke-width="6" /><circle cx="${el.cx}" cy="${el.cy}" r="${el.raio}" fill="${el.corBase}" fill-opacity="${opacidadeFill}" stroke="${el.corBase}" stroke-width="3" />${rotuloSvg}</g>`;
+  }
+
+  if (el.tipo === "retangulo") {
+    const x = el.cx - el.largura / 2;
+    const y = el.cy - el.altura / 2;
+    const attrRot =
+      el.anguloGraus !== 0
+        ? ` transform="rotate(${el.anguloGraus} ${el.cx} ${el.cy})"`
+        : "";
+    const opacidadeFill = el.preenchido ? "0.28" : "0";
+    const rotuloSvg = el.textoVisivel
+      ? renderizarTextoRotuloSvg(el.cx, el.cy, el.textoVisivel, el.tamanhoFonte)
+      : "";
+    return `<g${attrRot}><rect x="${x}" y="${y}" width="${el.largura}" height="${el.altura}" rx="4" fill="none" stroke="${el.corDestaque}" stroke-opacity="0.65" stroke-width="6" /><rect x="${x}" y="${y}" width="${el.largura}" height="${el.altura}" rx="4" fill="${el.corBase}" fill-opacity="${opacidadeFill}" stroke="${el.corBase}" stroke-width="3" />${rotuloSvg}</g>`;
+  }
+
+  const opacidadeFill = el.preenchido ? "0.28" : "0";
+  const pontosEscapados = escaparHtml(el.pontosSvg);
+  const rotuloSvg = el.textoVisivel
+    ? renderizarTextoRotuloSvg(
+        el.centroX,
+        el.centroY,
+        el.textoVisivel,
+        el.tamanhoFonte
+      )
+    : "";
+  return `<g><polygon points="${pontosEscapados}" fill="none" stroke="${el.corDestaque}" stroke-opacity="0.65" stroke-width="6" stroke-linejoin="round" /><polygon points="${pontosEscapados}" fill="${el.corBase}" fill-opacity="${opacidadeFill}" stroke="${el.corBase}" stroke-width="3" stroke-linejoin="round" />${rotuloSvg}</g>`;
+}
+
+function renderizarPreviaMapaEscaladaHtml(
+  previa: PreviaMapaEscaladaVitrine,
+  entidade: ResumoEntidadeLink,
+  deepLinkMapaApp: string
+): string {
+  const w = previa.larguraMapa;
+  const h = previa.alturaMapa;
+  const razao = (w / h).toFixed(5);
+  const j = previa.janelaSpotlight;
+  const camadaSpotlightSvg = j
+    ? `<defs><filter id="desfoqueSpotlightMapa" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="${j.desfoque}" /></filter><mask id="mascaraSpotlightMapa"><rect x="0" y="0" width="${w}" height="${h}" fill="#ffffff" /><rect x="${j.x}" y="${j.y}" width="${j.largura}" height="${j.altura}" rx="${j.raioBorda}" ry="${j.raioBorda}" fill="#000000" filter="url(#desfoqueSpotlightMapa)" /></mask></defs><rect x="0" y="0" width="${w}" height="${h}" fill="#000000" fill-opacity="0.44" mask="url(#mascaraSpotlightMapa)" />`
+    : "";
+  const elementosSvg = previa.elementosDestaque
+    .map(renderizarElementoDestaqueSvg)
+    .join("");
+  const altMapa = `Mapa estático da escalada ${entidade.nome} em ${entidade.croqui_nome}`;
+
+  return `<figure class="previa-mapa-escalada">
+          <div class="palco-mapa-estatico" style="aspect-ratio: ${w} / ${h}; --razao-mapa: ${razao};">
+            <img class="imagem-mapa-estatico" src="${escaparHtml(previa.urlImagem)}" width="${w}" height="${h}" alt="${escaparHtml(altMapa)}" loading="eager" decoding="async">
+            <svg class="camada-destaque-mapa" viewBox="0 0 ${w} ${h}" aria-hidden="true" focusable="false">${camadaSpotlightSvg}${elementosSvg}</svg>
+          </div>
+          <figcaption class="barra-conversao-mapa">
+            <a class="link-conversao-mapa link-abrir-mapa-app" href="#bannerDownloadApp" data-deep-link="${escaparHtml(deepLinkMapaApp)}">
+              <span class="texto-conversao-mapa">${escaparHtml(previa.textoBarraConversao)}</span>
+            </a>
+          </figcaption>
+        </figure>`;
+}
+
+function renderizarBannerMapaThumbnailHtml(
+  banner: BannerMapaThumbnailVitrine | undefined,
+  deepLinkMapaApp: string
+): string {
+  if (!banner) {
+    return "";
+  }
+  return `<a class="banner-mapa-thumbnail link-abrir-mapa-app" href="#bannerDownloadApp" data-deep-link="${escaparHtml(deepLinkMapaApp)}">
+            <img class="imagem-fundo-mapa-thumbnail" src="${escaparHtml(banner.urlImagemFundo)}" alt="" aria-hidden="true" loading="lazy" decoding="async">
+            <span class="velo-escuro-mapa-thumbnail" aria-hidden="true"></span>
+            <span class="botao-central-mapa-thumbnail">${escaparHtml(banner.textoBotao)}</span>
+          </a>`;
+}
+
 /**
  * Renderiza a página HTML SSR de uma entidade (`croqui`, `grupo`, `setor` ou `escalada`)
  * na rota canônica `https://arestaclimb.com/croquis/<uid>/<slug>`, enriquecida quando
@@ -843,6 +990,7 @@ export function renderizarPaginaEntidade(
   );
   const urlCanonico = construirUrlCanonicaVitrine(entidade);
   const deepLinkApp = `aresta://arestaclimb.com${caminhoCanonico}`;
+  const deepLinkMapaApp = `${deepLinkApp}?mapa=1`;
 
   const breadcrumbs = construirBreadcrumbs(entidade);
   const breadcrumbsHtml = breadcrumbs
@@ -999,6 +1147,23 @@ export function renderizarPaginaEntidade(
 
   const blocosEnriquecidosHtml =
     renderizarBlocosEnriquecidosBinaryPb(detalhesBinaryPb);
+  const previaMapa =
+    entidade.tipo === "escalada"
+      ? detalhesBinaryPb?.previaMapaEscalada
+      : undefined;
+  const classeCartao = previaMapa
+    ? "cartao-entidade cartao-com-previa-mapa"
+    : "cartao-entidade";
+  const blocoMidiaHeroHtml = previaMapa
+    ? renderizarPreviaMapaEscaladaHtml(previaMapa, entidade, deepLinkMapaApp)
+    : `<div class="hero-midia">
+          <img class="miniatura" src="${escaparHtml(imagemOg)}" alt="${tituloOg}">
+          <div class="hero-gradiente"></div>
+        </div>`;
+  const bannerMapaThumbnailHtml = renderizarBannerMapaThumbnailHtml(
+    detalhesBinaryPb?.bannerMapaThumbnail,
+    deepLinkMapaApp
+  );
 
   const listaRelacionadas =
     entidade.tipo === "escalada"
@@ -1098,6 +1263,103 @@ export function renderizarPaginaEntidade(
       display: flex;
       flex-direction: column;
       gap: 14px;
+    }
+    .cartao-com-previa-mapa .conteudo-entidade {
+      margin-top: 0;
+      padding-top: 20px;
+    }
+    .previa-mapa-escalada {
+      width: 100%;
+      background: #0d0e0b;
+      display: flex;
+      flex-direction: column;
+      border-bottom: 1px solid var(--line);
+    }
+    .palco-mapa-estatico {
+      position: relative;
+      width: 100%;
+      max-width: min(100%, calc(640px * var(--razao-mapa, 1)));
+      margin: 0 auto;
+      overflow: hidden;
+      background: #0d0e0b;
+      user-select: none;
+    }
+    .imagem-mapa-estatico {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+    .camada-destaque-mapa {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+    .barra-conversao-mapa {
+      background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+      border-top: 1px solid color-mix(in srgb, var(--accent) 36%, var(--line));
+    }
+    .link-conversao-mapa {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 11px 16px;
+      text-align: center;
+      font-size: 12.8px;
+      font-weight: 750;
+      line-height: 1.4;
+      color: var(--accent);
+      transition: background-color 0.15s ease;
+    }
+    .link-conversao-mapa:hover {
+      background: color-mix(in srgb, var(--accent) 22%, var(--surface));
+    }
+    .banner-mapa-thumbnail {
+      position: relative;
+      width: 100%;
+      height: 164px;
+      border-radius: var(--radius-md);
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      background: #141612;
+      border: 1px solid var(--line);
+      box-shadow: var(--shadow-sm);
+    }
+    .imagem-fundo-mapa-thumbnail {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      filter: blur(3px) brightness(0.62);
+      transform: scale(1.06);
+    }
+    .velo-escuro-mapa-thumbnail {
+      position: absolute;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.34);
+    }
+    .botao-central-mapa-thumbnail {
+      position: relative;
+      z-index: 1;
+      padding: 11px 20px;
+      border-radius: var(--radius-full);
+      background: color-mix(in srgb, var(--accent) 88%, #000000);
+      border: 1px solid rgba(255, 255, 255, 0.28);
+      color: #ffffff;
+      font-size: 13.5px;
+      font-weight: 800;
+      text-align: center;
+      box-shadow: 0 8px 22px rgba(0, 0, 0, 0.38);
+      transition: transform 0.15s ease, background-color 0.15s ease;
+    }
+    .banner-mapa-thumbnail:hover .botao-central-mapa-thumbnail {
+      transform: translateY(-1px);
+      background: var(--accent);
     }
     .breadcrumbs {
       display: flex;
@@ -1418,6 +1680,14 @@ export function renderizarPaginaEntidade(
         overflow: hidden;
         align-items: stretch;
       }
+      .cartao-entidade.cartao-com-previa-mapa {
+        grid-template-columns: minmax(360px, 460px) 1fr;
+        align-items: start;
+      }
+      .cartao-com-previa-mapa .previa-mapa-escalada {
+        border-bottom: none;
+        border-right: 1px solid var(--line);
+      }
       .hero-midia {
         height: 100%;
         min-height: 420px;
@@ -1453,11 +1723,8 @@ export function renderizarPaginaEntidade(
   ${renderizarCabecalhoSite()}
   <main class="pagina-main">
     <div class="envoltorio-vitrine">
-      <article class="cartao-entidade">
-        <div class="hero-midia">
-          <img class="miniatura" src="${escaparHtml(imagemOg)}" alt="${tituloOg}">
-          <div class="hero-gradiente"></div>
-        </div>
+      <article class="${classeCartao}">
+        ${blocoMidiaHeroHtml}
         <div class="conteudo-entidade">
           <nav class="breadcrumbs" aria-label="Navegação estrutural">${breadcrumbsHtml}</nav>
           <div class="cabecalho-entidade">
@@ -1465,8 +1732,9 @@ export function renderizarPaginaEntidade(
             <h1>${escaparHtml(entidade.nome)}${entidade.escalada_grau ? ` (${escaparHtml(entidade.escalada_grau)})` : ""}</h1>
           </div>
           <p class="subtitulo-entidade">${subtituloResumo}</p>
+          ${bannerMapaThumbnailHtml}
           ${blocosEnriquecidosHtml}
-          <section class="banner-app" aria-label="Download do aplicativo Aresta Climb">
+          <section class="banner-app" id="bannerDownloadApp" aria-label="Download do aplicativo Aresta Climb">
             <div class="banner-app-topo">
               <span aria-hidden="true">☁</span>
               <span>CROQUI OFFLINE NO APLICATIVO</span>
@@ -1507,6 +1775,13 @@ export function renderizarPaginaEntidade(
       var linkMobile = document.getElementById("linkAbrirAppMobile");
       if (linkMobile && queryAtual) {
         linkMobile.setAttribute("href", linkMobile.getAttribute("href") + "?" + queryAtual);
+      }
+      if (window.matchMedia && window.matchMedia("(max-width: 819px)").matches) {
+        var linksMapa = document.querySelectorAll(".link-abrir-mapa-app");
+        for (var i = 0; i < linksMapa.length; i++) {
+          var alvoApp = linksMapa[i].getAttribute("data-deep-link");
+          if (alvoApp) linksMapa[i].setAttribute("href", alvoApp);
+        }
       }
       function registrarTelemetria() {
         if (window.umami && typeof window.umami.track === "function") {

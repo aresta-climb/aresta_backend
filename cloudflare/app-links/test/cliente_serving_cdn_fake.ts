@@ -107,12 +107,28 @@ export function construirBytesCroquiTeste(opcoes: {
   creditos?: string[];
   nomeAssociacao?: string;
   urlFiliacaoAssociacao?: string;
+  arquivosExternos?: Array<{
+    caminho: string;
+    checksumSha256: string;
+  }>;
   setor?: {
     uid: string;
     nome: string;
     descricao?: string;
     sinalCelular?: boolean;
     amigavelCriancas?: boolean;
+    mapas?: Array<{
+      caminhoImagem: string;
+      largura: number;
+      altura: number;
+      destaquesVias?: Array<{
+        alvoUid: string;
+        pontoUid: string;
+        cx: number;
+        cy: number;
+        raio: number;
+      }>;
+    }>;
     vias?: Array<{
       uid: string;
       nome: string;
@@ -126,6 +142,7 @@ export function construirBytesCroquiTeste(opcoes: {
       dataAbertura?: string;
       descricao?: string;
       destaque?: boolean;
+      betasFontes?: number[];
     }>;
   };
 }): Uint8Array {
@@ -139,6 +156,17 @@ export function construirBytesCroquiTeste(opcoes: {
   }
   for (const credito of opcoes.creditos ?? []) {
     partesCroqui.push(campoWireString(4, credito));
+  }
+  for (const arq of opcoes.arquivosExternos ?? []) {
+    partesCroqui.push(
+      campoWireBytes(
+        7,
+        concatenarBytes(
+          campoWireString(1, arq.caminho),
+          campoWireString(2, arq.checksumSha256)
+        )
+      )
+    );
   }
 
   const partesPico: Uint8Array[] = [campoWireString(1, opcoes.nomeCroqui)];
@@ -161,6 +189,32 @@ export function construirBytesCroquiTeste(opcoes: {
     if (s.descricao) partesSetor.push(campoWireString(9, s.descricao));
     if (s.sinalCelular) partesSetor.push(campoWireVarint(6, 1));
     if (s.amigavelCriancas) partesSetor.push(campoWireVarint(7, 1));
+    for (const m of s.mapas ?? []) {
+      const partesMapa: Uint8Array[] = [
+        campoWireString(1, m.caminhoImagem),
+        campoWireVarint(2, m.largura),
+        campoWireVarint(3, m.altura),
+      ];
+      for (const d of m.destaquesVias ?? []) {
+        const circuloBytes = concatenarBytes(
+          campoWireVarint(1, d.cx),
+          campoWireVarint(2, d.cy),
+          campoWireVarint(3, d.raio)
+        );
+        const poiBytes = concatenarBytes(
+          campoWireString(13, d.pontoUid),
+          campoWireString(10, "#FFD600"),
+          campoWireBytes(6, circuloBytes)
+        );
+        const refBytes = concatenarBytes(
+          campoWireString(7, d.alvoUid),
+          campoWireString(8, d.pontoUid)
+        );
+        partesMapa.push(campoWireBytes(4, poiBytes));
+        partesMapa.push(campoWireBytes(6, refBytes));
+      }
+      partesSetor.push(campoWireBytes(13, concatenarBytes(...partesMapa)));
+    }
     for (const v of s.vias ?? []) {
       const partesVia: Uint8Array[] = [campoWireString(1, v.nome)];
       if (v.destaque) partesVia.push(campoWireVarint(18, 1));
@@ -180,11 +234,23 @@ export function construirBytesCroquiTeste(opcoes: {
       if (v.dataAbertura) partesVia.push(campoWireString(11, v.dataAbertura));
       if (v.descricao) partesVia.push(campoWireString(13, v.descricao));
 
-      const escaladaBytes = concatenarBytes(
+      const partesEscalada: Uint8Array[] = [
         campoWireString(8, v.uid),
-        campoWireBytes(1, concatenarBytes(...partesVia))
-      );
-      partesSetor.push(campoWireBytes(11, escaladaBytes));
+        campoWireBytes(1, concatenarBytes(...partesVia)),
+      ];
+      for (const [idxBeta, fonte] of (v.betasFontes ?? []).entries()) {
+        partesEscalada.push(
+          campoWireBytes(
+            6,
+            concatenarBytes(
+              campoWireString(1, `https://video.exemplo/${idxBeta}`),
+              campoWireString(2, `Beta ${idxBeta + 1}`),
+              campoWireVarint(3, fonte)
+            )
+          )
+        );
+      }
+      partesSetor.push(campoWireBytes(11, concatenarBytes(...partesEscalada)));
     }
 
     const arquivoSetor = campoWireBytes(2, concatenarBytes(...partesSetor));

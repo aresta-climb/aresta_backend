@@ -54,12 +54,34 @@ Deno.test("ClienteServingCdnFake decodifica índice, pacote croqui completo e mi
       creditos: ["Autor 1"],
       nomeAssociacao: "ACECMG",
       urlFiliacaoAssociacao: "https://acecmg.org",
+      arquivosExternos: [
+        {
+          caminho: "imagens/setor_grande.webp",
+          checksumSha256: "sha256_mapa_setor_grande",
+        },
+      ],
       setor: {
         uid: "SETOR123456789",
         nome: "Setor Grande",
         descricao: "Sombra",
         sinalCelular: true,
         amigavelCriancas: true,
+        mapas: [
+          {
+            caminhoImagem: "imagens/setor_grande.webp",
+            largura: 1600,
+            altura: 1200,
+            destaquesVias: [
+              {
+                alvoUid: "ESCALA12345678",
+                pontoUid: "POI_RAPA_NUI",
+                cx: 600,
+                cy: 500,
+                raio: 30,
+              },
+            ],
+          },
+        ],
         vias: [
           {
             uid: "ESCALA12345678",
@@ -74,6 +96,7 @@ Deno.test("ClienteServingCdnFake decodifica índice, pacote croqui completo e mi
             dataAbertura: "2004",
             descricao: "Clássica",
             destaque: true,
+            betasFontes: [1],
           },
         ],
       },
@@ -90,6 +113,11 @@ Deno.test("ClienteServingCdnFake decodifica índice, pacote croqui completo e mi
 
   const pacote = await fake.obterPacoteCroqui("br_mg_cipo");
   assertEquals(pacote.croqui?.uid, "CROQUI12345678");
+  assertEquals(pacote.croqui?.arquivos_externos.length, 1);
+  assertEquals(
+    pacote.croqui?.picos[0].setores_ou_grupos[0].setor?.conteudo?.mapas.length,
+    1
+  );
   assertEquals(pacote.checksumThumbnailCurto, "f07945364407");
 
   const thumbGet = await fake.obterThumbnail("br_mg_cipo", "GET");
