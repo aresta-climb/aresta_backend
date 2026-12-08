@@ -80,7 +80,57 @@ export interface ContextoExecucaoAppLinks extends ContextoExecucaoAssincrona {
 export const TAG_CACHE_VITRINE_INDICE = "vitrine-indice";
 
 const URL_FAVICON_ICO_OFICIAL = "https://arestaclimb.com/favicon.ico";
-const CONTEUDO_ROBOTS_TXT = `User-agent: *\nAllow: /\nSitemap: ${DOMINIO_VITRINE_CANONICO}${ROTA_OBTER_SITEMAP_VITRINE}\n`;
+const CONTEUDO_ROBOTS_TXT_ARESTA_CC = `User-agent: *\nDisallow: /cdn-cgi/\nAllow: /\nSitemap: ${DOMINIO_VITRINE_CANONICO}${ROTA_OBTER_SITEMAP_VITRINE}\n`;
+const CONTEUDO_ROBOTS_TXT_BLOQUEADO = "User-agent: *\nDisallow: /\n";
+const CONTEUDO_ROBOTS_TXT_SERVING = [
+  "User-agent: *",
+  "Disallow: /$",
+  "Disallow: /cdn-cgi/",
+  "Disallow: /*.binarypb$",
+  "Disallow: /*.binarypb?*",
+  "Disallow: /*.yaml$",
+  "Disallow: /*.yaml?*",
+  "Disallow: /*.yml$",
+  "Disallow: /*.yml?*",
+  "Disallow: /editor-macos/",
+  "Disallow: /editor-beta/",
+  "Disallow: /flatpak/",
+  "Allow: /",
+  "",
+].join("\n");
+
+const HOSTS_INTERNOS_ROBOTS_BLOQUEADO = new Set([
+  "waha.arestaclimb.com",
+  "ntfy.arestaclimb.com",
+]);
+
+function responderRobotsTxtPorHost(hostname: string): Response {
+  const cabecalhos: Record<string, string> = {
+    ...cabecalhosCors,
+    "Content-Type": "text/plain; charset=utf-8",
+    "Cache-Control": CABECALHO_CACHE_REDIRECIONAMENTO_HOST_PRIVADO,
+  };
+
+  if (HOSTS_INTERNOS_ROBOTS_BLOQUEADO.has(hostname)) {
+    cabecalhos["X-Robots-Tag"] = "noindex, nofollow";
+    return new Response(CONTEUDO_ROBOTS_TXT_BLOQUEADO, {
+      status: 200,
+      headers: cabecalhos,
+    });
+  }
+
+  if (hostname === "serving.arestaclimb.com") {
+    return new Response(CONTEUDO_ROBOTS_TXT_SERVING, {
+      status: 200,
+      headers: cabecalhos,
+    });
+  }
+
+  return new Response(CONTEUDO_ROBOTS_TXT_ARESTA_CC, {
+    status: 200,
+    headers: cabecalhos,
+  });
+}
 
 export const cabecalhosCors = {
   "Access-Control-Allow-Origin": "*",
@@ -516,6 +566,16 @@ export async function processarRequisicao(
     });
   }
 
+  if (url.hostname === "www.arestaclimb.com") {
+    const caminhoNormalizado =
+      caminho === "/croquis/" ? ROTA_LISTAR_VITRINE_CROQUIS : caminho;
+    return responderRedirecionamento(
+      `${DOMINIO_VITRINE_CANONICO}${caminhoNormalizado}${url.search}`,
+      301,
+      CABECALHO_CACHE_REDIRECIONAMENTO_HOST_PRIVADO
+    );
+  }
+
   if (caminho === ROTA_VERIFICAR_SAUDE_APP_LINKS) {
     return new Response("Aresta App Links operacional", {
       status: 200,
@@ -540,14 +600,7 @@ export async function processarRequisicao(
   }
 
   if (caminho === ROTA_OBTER_ROBOTS_TXT) {
-    return new Response(CONTEUDO_ROBOTS_TXT, {
-      status: 200,
-      headers: {
-        ...cabecalhosCors,
-        "Content-Type": "text/plain; charset=utf-8",
-        "Cache-Control": `public, max-age=86400, s-maxage=${TTL_BORDA_UM_ANO_SEGUNDOS}`,
-      },
-    });
+    return responderRobotsTxtPorHost(url.hostname);
   }
 
   if (caminho === ROTA_OBTER_FAVICON_SVG) {

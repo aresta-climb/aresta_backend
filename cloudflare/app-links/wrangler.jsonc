@@ -28,7 +28,19 @@
       "zone_name": "arestaclimb.com"
     },
     {
-      "pattern": "www.arestaclimb.com/croquis*",
+      "pattern": "www.arestaclimb.com/*",
+      "zone_name": "arestaclimb.com"
+    },
+    {
+      "pattern": "serving.arestaclimb.com/robots.txt",
+      "zone_name": "arestaclimb.com"
+    },
+    {
+      "pattern": "waha.arestaclimb.com/robots.txt",
+      "zone_name": "arestaclimb.com"
+    },
+    {
+      "pattern": "ntfy.arestaclimb.com/robots.txt",
       "zone_name": "arestaclimb.com"
     }
   ],

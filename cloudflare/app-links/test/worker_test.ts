@@ -129,6 +129,18 @@ Deno.test("worker app-links: GET /health retorna 200, aresta.cc e www.aresta.cc 
 
   const urlsNaoCanonicasMesmoCaminho = [
     [
+      "https://www.arestaclimb.com/",
+      "https://arestaclimb.com/",
+    ],
+    [
+      "https://www.arestaclimb.com/editor?utm_source=blog",
+      "https://arestaclimb.com/editor?utm_source=blog",
+    ],
+    [
+      "https://www.arestaclimb.com/robots.txt",
+      "https://arestaclimb.com/robots.txt",
+    ],
+    [
       "https://www.arestaclimb.com/croquis?uf=MG",
       "https://arestaclimb.com/croquis?uf=MG",
     ],
@@ -202,7 +214,40 @@ Deno.test("worker app-links: serve /.well-known/*, /robots.txt e /favicon.* com 
     new Request("https://aresta.cc/robots.txt")
   );
   assertEquals(resRobots.status, 200);
-  assertStringIncludes(await resRobots.text(), "User-agent: *");
+  assertEquals(
+    resRobots.headers.get("Cache-Control"),
+    CABECALHO_CACHE_REDIRECIONAMENTO_HOST_PRIVADO
+  );
+  const textoRobotsArestaCc = await resRobots.text();
+  assertStringIncludes(textoRobotsArestaCc, "User-agent: *");
+  assertStringIncludes(textoRobotsArestaCc, "Disallow: /cdn-cgi/");
+
+  for (const hostInterno of ["waha.arestaclimb.com", "ntfy.arestaclimb.com"]) {
+    const resInterno = await processarRequisicao(
+      new Request(`https://${hostInterno}/robots.txt`)
+    );
+    assertEquals(resInterno.status, 200);
+    assertEquals(
+      resInterno.headers.get("Cache-Control"),
+      CABECALHO_CACHE_REDIRECIONAMENTO_HOST_PRIVADO
+    );
+    assertEquals(resInterno.headers.get("X-Robots-Tag"), "noindex, nofollow");
+    assertEquals(await resInterno.text(), "User-agent: *\nDisallow: /\n");
+  }
+
+  const resServingRobots = await processarRequisicao(
+    new Request("https://serving.arestaclimb.com/robots.txt")
+  );
+  assertEquals(resServingRobots.status, 200);
+  assertEquals(
+    resServingRobots.headers.get("Cache-Control"),
+    CABECALHO_CACHE_REDIRECIONAMENTO_HOST_PRIVADO
+  );
+  const textoServingRobots = await resServingRobots.text();
+  assertStringIncludes(textoServingRobots, "Disallow: /$");
+  assertStringIncludes(textoServingRobots, "Disallow: /cdn-cgi/");
+  assertStringIncludes(textoServingRobots, "Disallow: /*.binarypb$");
+  assertStringIncludes(textoServingRobots, "Allow: /\n");
 
   const resSvg = await processarRequisicao(
     new Request("https://aresta.cc/favicon.svg")

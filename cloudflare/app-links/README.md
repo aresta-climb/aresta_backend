@@ -26,6 +26,8 @@ Worker em borda (Cloudflare Worker + Cloudflare D1) responsável por atender tan
 | Domínio / Rota | Método | Descrição |
 | :--- | :--- | :--- |
 | `[www.]aresta.cc/` | `GET` | Redireciona (`301`) em 1 pulo para `https://arestaclimb.com/croquis` (preservando query string). |
+| `www.arestaclimb.com/*` | `GET`, `HEAD` | Redireciona (`301`) qualquer rota `www.` para `https://arestaclimb.com/*` com `Cache-Control: private` (evitando duplicatas SEO e colisão no Workers Cache). |
+| `{serving,waha,ntfy}.arestaclimb.com/robots.txt` | `GET` | Serve `robots.txt` dedicado por subdomínio (`Disallow: /` + `X-Robots-Tag: noindex, nofollow` nos serviços internos; regras de storage em `serving.`). |
 | `aresta.cc/health` | `GET` | Healthcheck operacional (`200 OK`, `Cache-Control: no-store`). |
 | `aresta.cc/.well-known/*` | `GET` | Declarações Digital Asset Links (Android) e AASA (iOS). |
 | `aresta.cc/og/<id_slug>.webp` | `GET`, `HEAD` | Proxy de miniatura OpenGraph `600x600` WebP (`Cache-Tag: croqui-<id_slug>`, consumindo `thumbnails/<id_slug>.webp?v=<sha256>` na CDN). |
