@@ -19,6 +19,15 @@ import {
   ResumoEntidadeLink,
   SubentidadeVitrine,
 } from "../../../aresta_api/openapi/generated/ts/app_links.ts";
+import {
+  BannerMapaThumbnailVitrine,
+  ContextoExtracaoPreviaEscalada,
+  extrairBannerMapaThumbnailGrupo,
+  extrairBannerMapaThumbnailPico,
+  extrairBannerMapaThumbnailSetor,
+  extrairPreviaMapaEscaladaVitrine,
+  PreviaMapaEscaladaVitrine,
+} from "./extrator_previa_mapa_vitrine.ts";
 
 export interface EquivalenciaGrauVia {
   br: string;
@@ -85,6 +94,8 @@ export interface DetalhesEntidadeVitrine {
   logisticaSetor?: LogisticaSetorVitrine;
   institucionalPico?: InstitucionalPicoVitrine;
   fichaTecnicaEscalada?: FichaTecnicaEscaladaVitrine;
+  previaMapaEscalada?: PreviaMapaEscaladaVitrine;
+  bannerMapaThumbnail?: BannerMapaThumbnailVitrine;
   viasIrmasSetor: SubentidadeVitrine[];
 }
 
@@ -535,6 +546,8 @@ function extrairDetalhesCroqui(croqui: Croqui): DetalhesEntidadeVitrine {
   const possuiInstitucional =
     creditos.length > 0 || Boolean(nomeAssociacao) || patrocinadores.length > 0;
 
+  const bannerMapaThumbnail = extrairBannerMapaThumbnailPico(croqui) ?? undefined;
+
   return {
     descricoesHtml: textosBrutos.map(renderizarMarkdownSeguroHtml).filter(Boolean),
     secoesExtras,
@@ -548,22 +561,31 @@ function extrairDetalhesCroqui(croqui: Croqui): DetalhesEntidadeVitrine {
           patrocinadores,
         }
       : undefined,
+    bannerMapaThumbnail,
     viasIrmasSetor: [],
   };
 }
 
-function extrairDetalhesGrupo(grupo: Grupo): DetalhesEntidadeVitrine {
+function extrairDetalhesGrupo(
+  croqui: Croqui,
+  grupo: Grupo
+): DetalhesEntidadeVitrine {
   const html = renderizarMarkdownSeguroHtml(grupo.descricao);
   return {
     descricoesHtml: html ? [html] : [],
     secoesExtras: [],
     textoResumoPlano: extrairResumoPlano([grupo.descricao]),
     estatisticasModalidades: extrairContadoresModalidades(grupo.precomputados),
+    bannerMapaThumbnail:
+      extrairBannerMapaThumbnailGrupo(croqui, grupo) ?? undefined,
     viasIrmasSetor: [],
   };
 }
 
-function extrairDetalhesSetor(setor: Setor): DetalhesEntidadeVitrine {
+function extrairDetalhesSetor(
+  croqui: Croqui,
+  setor: Setor
+): DetalhesEntidadeVitrine {
   const html = renderizarMarkdownSeguroHtml(setor.descricao);
   const possuiLogistica =
     setor.sinal_de_celular ||
@@ -582,14 +604,17 @@ function extrairDetalhesSetor(setor: Setor): DetalhesEntidadeVitrine {
           amigavelABebes: setor.amigavel_a_bebes,
         }
       : undefined,
+    bannerMapaThumbnail:
+      extrairBannerMapaThumbnailSetor(croqui, setor) ?? undefined,
     viasIrmasSetor: [],
   };
 }
 
 function extrairDetalhesEscalada(
-  esc: Escalada,
-  setorPai: Setor
+  ctxMapa: ContextoExtracaoPreviaEscalada
 ): DetalhesEntidadeVitrine {
+  const esc = ctxMapa.escalada;
+  const setorPai = ctxMapa.setorPai;
   let descricaoPrincipal = "";
   const secoesExtras: SecaoMarkdownExtraVitrine[] = [];
   let ficha: FichaTecnicaEscaladaVitrine;
@@ -742,24 +767,33 @@ function extrairDetalhesEscalada(
     textoResumoPlano: extrairResumoPlano([descricaoPrincipal]),
     estatisticasModalidades: [],
     fichaTecnicaEscalada: ficha,
+    previaMapaEscalada: extrairPreviaMapaEscaladaVitrine(ctxMapa) ?? undefined,
     viasIrmasSetor,
   };
 }
 
-function listarSetoresEGrposDoCroqui(
-  croqui: Croqui
-): { grupos: Grupo[]; setores: Setor[] } {
+interface ContextoSetorHierarquia {
+  pico: Pico;
+  grupo: Grupo | null;
+  setor: Setor;
+}
+
+function listarHierarquiaCroqui(croqui: Croqui): {
+  grupos: Grupo[];
+  setores: ContextoSetorHierarquia[];
+} {
   const grupos: Grupo[] = [];
-  const setores: Setor[] = [];
+  const setores: ContextoSetorHierarquia[] = [];
   for (const pico of croqui.picos) {
     for (const item of pico.setores_ou_grupos) {
       if (item.setor?.conteudo) {
-        setores.push(item.setor.conteudo);
+        setores.push({ pico, grupo: null, setor: item.setor.conteudo });
       } else if (item.grupo?.conteudo) {
-        grupos.push(item.grupo.conteudo);
-        for (const arqSetor of item.grupo.conteudo.setores) {
+        const grupo = item.grupo.conteudo;
+        grupos.push(grupo);
+        for (const arqSetor of grupo.setores) {
           if (arqSetor.conteudo) {
-            setores.push(arqSetor.conteudo);
+            setores.push({ pico, grupo, setor: arqSetor.conteudo });
           }
         }
       }
@@ -781,22 +815,35 @@ export function extrairDetalhesEntidadeBinaryPb(
     return croqui.uid === uid ? extrairDetalhesCroqui(croqui) : null;
   }
 
-  const { grupos, setores } = listarSetoresEGrposDoCroqui(croqui);
+  const { grupos, setores } = listarHierarquiaCroqui(croqui);
 
   if (tipo === "grupo") {
     const grupo = grupos.find((g) => g.uid === uid);
-    return grupo ? extrairDetalhesGrupo(grupo) : null;
+    return grupo ? extrairDetalhesGrupo(croqui, grupo) : null;
   }
 
   if (tipo === "setor") {
-    const setor = setores.find((s) => s.uid === uid);
-    return setor ? extrairDetalhesSetor(setor) : null;
+    const ctxSetor = setores.find((s) => s.setor.uid === uid);
+    return ctxSetor ? extrairDetalhesSetor(croqui, ctxSetor.setor) : null;
   }
 
-  for (const setor of setores) {
-    const esc = setor.escaladas.find((e) => e.uid === uid);
-    if (esc && (esc.via_esportiva || esc.via_movel || esc.boulder || esc.via_multiplas_enfiadas || esc.highline)) {
-      return extrairDetalhesEscalada(esc, setor);
+  for (const ctxSetor of setores) {
+    const esc = ctxSetor.setor.escaladas.find((e) => e.uid === uid);
+    if (
+      esc &&
+      (esc.via_esportiva ||
+        esc.via_movel ||
+        esc.boulder ||
+        esc.via_multiplas_enfiadas ||
+        esc.highline)
+    ) {
+      return extrairDetalhesEscalada({
+        croqui,
+        picoPai: ctxSetor.pico,
+        grupoPai: ctxSetor.grupo,
+        setorPai: ctxSetor.setor,
+        escalada: esc,
+      });
     }
   }
   return null;

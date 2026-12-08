@@ -641,10 +641,41 @@ Deno.test("worker vitrine: enriquece SSR via ClienteServingCdn, versiona og:imag
       croquiUid: "CROQUI12345678",
       nomeCroqui: "Serra do Cipó",
       descricaoCroqui: "Calcário clássico de Minas Gerais.",
+      arquivosExternos: [
+        {
+          caminho: "imagens/vale_da_lua_1.webp",
+          checksumSha256: "sha256_vale_1",
+        },
+        {
+          caminho: "imagens/vale_da_lua_2.webp",
+          checksumSha256: "sha256_vale_2",
+        },
+      ],
       setor: {
         uid: "SETOR123456789",
         nome: "Setor Vale da Lua",
         descricao: "Parede sombreada à tarde.",
+        mapas: [
+          {
+            caminhoImagem: "imagens/vale_da_lua_1.webp",
+            largura: 1600,
+            altura: 1200,
+            destaquesVias: [
+              {
+                alvoUid: "ESCALA12345678",
+                pontoUid: "POI_RAPA_1",
+                cx: 650,
+                cy: 520,
+                raio: 36,
+              },
+            ],
+          },
+          {
+            caminhoImagem: "imagens/vale_da_lua_2.webp",
+            largura: 1600,
+            altura: 1200,
+          },
+        ],
         vias: [
           {
             uid: "ESCALA12345678",
@@ -658,6 +689,7 @@ Deno.test("worker vitrine: enriquece SSR via ClienteServingCdn, versiona og:imag
             dataAbertura: "2004",
             descricao: "Crux atlético em agarras grandes.",
             destaque: true,
+            betasFontes: [1],
           },
           {
             uid: "ESC_VIZINHA123",
@@ -712,6 +744,32 @@ Deno.test("worker vitrine: enriquece SSR via ClienteServingCdn, versiona og:imag
   assertStringIncludes(htmlVia, "5.11c");
   assertStringIncludes(htmlVia, "Fulano Silva");
   assertStringIncludes(htmlVia, "Lua Cheia");
+  assertStringIncludes(
+    htmlVia,
+    "https://serving.arestaclimb.com/v4/br_mg_serra_do_cipo/imagens/vale_da_lua_1.webp?v=sha256_vale_1"
+  );
+  assertStringIncludes(htmlVia, 'id="mascaraSpotlightMapa"');
+  assertStringIncludes(
+    htmlVia,
+    "Prévia estática · Abra com zoom + mais 1 mapa deste setor, 1 vídeo de beta e modo offline no App →"
+  );
+
+  const resSetor = await processarRequisicao(
+    new Request(
+      "https://arestaclimb.com/croquis/SETOR123456789/mg-serra-do-cipo-setor-vale-da-lua"
+    ),
+    { DB: banco, clienteServing }
+  );
+  assertEquals(resSetor.status, 200);
+  const htmlSetor = await resSetor.text();
+  assertStringIncludes(
+    htmlSetor,
+    "🗺 Abrir os 2 mapas interativos deste setor no App"
+  );
+  assertStringIncludes(
+    htmlSetor,
+    "https://serving.arestaclimb.com/v4/br_mg_serra_do_cipo/imagens/vale_da_lua_1.webp?v=sha256_vale_1"
+  );
 
   const resSemSlugId = await processarRequisicao(
     new Request(

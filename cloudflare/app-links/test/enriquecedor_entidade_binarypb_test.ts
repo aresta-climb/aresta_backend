@@ -606,3 +606,131 @@ Deno.test("extrairDetalhesEntidadeBinaryPb lida com entidades sem opcionais, res
   assertEquals(detHighMin?.secoesExtras, []);
   assertEquals(detHighMin?.viasIrmasSetor[0].escalada_grau, "5");
 });
+
+Deno.test("extrairDetalhesEntidadeBinaryPb propaga bannerMapaThumbnail em croqui/grupo/setor e previaMapaEscalada na escalada", () => {
+  const croqui = criarCroquiBase();
+  croqui.id = "serra-do-cipo";
+  croqui.uid = "CROQUI_MAPAS_1";
+  croqui.arquivos_externos = [
+    { caminho: "imagens/setor_a.webp", checksum_sha256: "sha_setor_a" },
+  ];
+  croqui.picos = [
+    {
+      nome: "Serra do Cipó",
+      descricao: "",
+      cidade: "Santana do Riacho",
+      estado: "MG",
+      url_google_maps: "",
+      nome_associacao: "",
+      url_filiacao_associacao: "",
+      chave_pix_manutencao: "",
+      patrocinadores: [],
+      setores_ou_grupos: [
+        {
+          grupo: {
+            conteudo: {
+              uid: "GRUPO_MAPAS_01",
+              nome: "Grupo Principal",
+              caminho_imagem_capa: "",
+              descricao: "",
+              mapas: [],
+              setores: [
+                {
+                  conteudo: {
+                    uid: "SETOR_MAPAS_01",
+                    nome: "Setor A",
+                    caminho_imagem_capa: "",
+                    descricao: "",
+                    sinal_de_celular: false,
+                    amigavel_a_criancas: false,
+                    amigavel_a_bebes: false,
+                    mapas: [
+                      {
+                        caminho_imagem_mapa: "imagens/setor_a.webp",
+                        largura_mapa: 1600,
+                        altura_mapa: 1200,
+                        pontos_de_interesse: [
+                          {
+                            uid: "POI_1",
+                            id: "1",
+                            label: "",
+                            rotulo: "1",
+                            texto_visivel: "",
+                            tamanho_fonte: 0,
+                            cor: "#FFD600",
+                            preenchido: false,
+                            circulo: { x: 400, y: 600, raio: 20 },
+                          },
+                        ],
+                        referencias: [
+                          {
+                            alvo_uid: "ESC_MAPAS_0001",
+                            pontos_uids: ["POI_1"],
+                            ids: [],
+                            grupo: "",
+                            setor: "",
+                            escalada: "",
+                          },
+                        ],
+                      },
+                    ],
+                    escaladas: [
+                      {
+                        uid: "ESC_MAPAS_0001",
+                        betas: [],
+                        mapas: [],
+                        via_esportiva: {
+                          nome: "Via com Mapa",
+                          destaque: false,
+                          dificuldade: GrauVia_GrauVia.BR_6,
+                          dificuldade_artificial: 0,
+                          exposicao: 0,
+                          tipo_parede: 0,
+                          extensao: 20,
+                          quantidade_protecoes_intermediarias: 8,
+                          quantidade_protecoes_parada: 2,
+                          tipo_ancoragem: "",
+                          conquistadores: [],
+                          data_abertura: "",
+                          data_manutencao: "",
+                          descricao: "",
+                          url_video_beta: "",
+                          chave_pix_manutencao: "",
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          },
+        },
+      ],
+    },
+  ];
+
+  const detCroqui = extrairDetalhesEntidadeBinaryPb(croqui, "croqui", "CROQUI_MAPAS_1");
+  assertEquals(
+    detCroqui?.bannerMapaThumbnail?.textoBotao,
+    "🗺 Abrir 1 mapa interativo deste pico no App"
+  );
+
+  const detGrupo = extrairDetalhesEntidadeBinaryPb(croqui, "grupo", "GRUPO_MAPAS_01");
+  assertEquals(
+    detGrupo?.bannerMapaThumbnail?.textoBotao,
+    "🗺 Abrir 1 mapa interativo deste grupo no App"
+  );
+
+  const detSetor = extrairDetalhesEntidadeBinaryPb(croqui, "setor", "SETOR_MAPAS_01");
+  assertEquals(
+    detSetor?.bannerMapaThumbnail?.textoBotao,
+    "🗺 Abrir 1 mapa interativo deste setor no App"
+  );
+
+  const detEscalada = extrairDetalhesEntidadeBinaryPb(croqui, "escalada", "ESC_MAPAS_0001");
+  assert(detEscalada?.previaMapaEscalada !== undefined);
+  assertEquals(
+    detEscalada?.previaMapaEscalada?.urlImagem,
+    "https://serving.arestaclimb.com/v4/serra-do-cipo/imagens/setor_a.webp?v=sha_setor_a"
+  );
+});
