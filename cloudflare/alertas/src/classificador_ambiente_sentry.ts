@@ -149,6 +149,7 @@ export function resolverRepositorioPorServicoSentry(servicoTag: string): string 
     tagNormalizada.includes("worker") ||
     tagNormalizada.includes("alertas") ||
     tagNormalizada.includes("supabase") ||
+    tagNormalizada.includes("cloudflare") ||
     tagNormalizada === "4512313384239104"
   ) {
     return "aresta-climb/aresta_backend";
@@ -157,6 +158,7 @@ export function resolverRepositorioPorServicoSentry(servicoTag: string): string 
     tagNormalizada.includes("arestaclimb-com") ||
     tagNormalizada.includes("arestaclimb.com") ||
     tagNormalizada.includes("aresta-web") ||
+    tagNormalizada.includes("editor-web") ||
     tagNormalizada.includes("site") ||
     tagNormalizada === "4512313437913088"
   ) {
@@ -361,6 +363,7 @@ export async function classificarOcorrenciaSentry(
       issue?.project?.name ||
       issue?.project?.id ||
       tags.get("service") ||
+      tags.get("servico") ||
       entrada.projetoPadrao ||
       "aresta-app",
   ).trim();

@@ -1397,9 +1397,57 @@ Deno.test("Clientes HTTP reais (Discord, ntfy, WAHA, Resend, Sentry e GitHub App
   envBorda.ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY = pemPkcs8;
   envBorda.ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID = "1";
   envBorda.APPSTORE_APP_IDS_JSON = JSON.stringify({ "app.escalada.croquis": "123" });
+  envBorda.ANDROID_PLAY_STORE_CONFIG_JSON_VIEW_ONLY = JSON.stringify({
+    client_email: "leitor@aresta.iam.gserviceaccount.com",
+    private_key: pemPkcs8,
+  });
+  const kvMemoriaBorda = new Map<string, string>([
+    [
+      "loja:producao:android:app.escalada.croquis",
+      JSON.stringify({ builds: ["999"], versoes: [] }),
+    ],
+  ]);
+  envBorda.FILA_RETENTATIVAS_ALERTAS = {
+    async get(chave: string) {
+      return kvMemoriaBorda.get(chave) ?? null;
+    },
+    async put(chave: string, valor: string) {
+      kvMemoriaBorda.set(chave, valor);
+    },
+    async delete(chave: string) {
+      kvMemoriaBorda.delete(chave);
+    },
+    async list() {
+      return { keys: [] };
+    },
+  };
   envBorda.filaRetentativas = filaMemoria;
   envBorda.clienteGithubApp = githubFakeBorda;
   envBorda.clienteNtfy = new ClienteNtfyFake();
+
+  // Android build 100 fora da track production (cache KV [999]) usando ANDROID_PLAY_STORE_CONFIG_JSON_VIEW_ONLY -> TESTE
+  const rawAndroidPreProd = JSON.stringify({
+    action: "created",
+    data: {
+      issue: { id: "8799", title: "Bug faixa interna Android", level: "error", project: { slug: "aresta-app" } },
+      event: {
+        release: "app.escalada.croquis@0.7.2+100",
+        dist: "100",
+        environment: "production",
+        tags: [["os.name", "Android"]],
+      },
+    },
+  });
+  const sAndroidPreProd = await assinarHmacSha256Hex(envBorda.SENTRY_WEBHOOK_SECRET, rawAndroidPreProd);
+  await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/sentry", {
+      method: "POST",
+      headers: { "sentry-hook-signature": sAndroidPreProd, "sentry-hook-resource": "issue" },
+      body: rawAndroidPreProd,
+    }),
+    envBorda,
+  );
+  assertEquals(githubFakeBorda.issuesCriadas[0].titulo, "🟡 [TESTE • ERRO] Bug faixa interna Android");
 
   // resolved sem idIssueSentry -> ignorado
   for (const payloadIgn of [
@@ -1460,7 +1508,7 @@ Deno.test("Clientes HTTP reais (Discord, ntfy, WAHA, Resend, Sentry e GitHub App
     envBorda,
   );
   assertEquals(resEvProd.status, 200);
-  assertEquals(githubFakeBorda.issuesCriadas[0].titulo, "🔴 [PROD • ERRO] Bug escalavel");
+  assertEquals(githubFakeBorda.issuesCriadas[1].titulo, "🔴 [PROD • ERRO] Bug escalavel");
   assertEquals(discordFakeBorda.mensagensEnviadas.at(-1)?.urlWebhook, envBorda.DISCORD_WEBHOOK_EMERGENCIAS_URL);
 
   // Issue aberta no GitHub sem campo labels e instancia default de ClienteGithubAppHttp via globalThis.fetch isolado

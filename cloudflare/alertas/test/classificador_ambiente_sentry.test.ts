@@ -376,3 +376,34 @@ Deno.test("classificador_ambiente_sentry: promove monotonicamente titulo e label
   assertEquals(protecaoTesteFatal.houvePromocao, false);
   assertEquals(protecaoTesteFatal.ordemEfetiva, 4);
 });
+
+Deno.test("classificador_ambiente_sentry: roteia tag aresta-editor-web para arestaclimb.com e aceita tag servico em portugues", async () => {
+  assertEquals(
+    resolverRepositorioPorServicoSentry("aresta-editor-web"),
+    "aresta-climb/arestaclimb.com",
+  );
+
+  const webEditorEvento = await classificarOcorrenciaSentry({
+    evento: {
+      issue_id: "9911",
+      title: "ReferenceError: editor web",
+      level: "error",
+      environment: "production",
+      tags: [["service", "aresta-editor-web"]],
+    },
+  });
+  assertEquals(webEditorEvento.projetoSlug, "aresta-editor-web");
+  assertEquals(webEditorEvento.repositorio, "aresta-climb/arestaclimb.com");
+
+  const backendWorkerEvento = await classificarOcorrenciaSentry({
+    evento: {
+      issue_id: "9912",
+      title: "TypeError: Cannot read properties of undefined",
+      level: "error",
+      environment: "producao",
+      tags: [["servico", "cloudflare-app-links"]],
+    },
+  });
+  assertEquals(backendWorkerEvento.projetoSlug, "cloudflare-app-links");
+  assertEquals(backendWorkerEvento.repositorio, "aresta-climb/aresta_backend");
+});

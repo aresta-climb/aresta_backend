@@ -102,7 +102,7 @@ export interface AmbienteAlertas {
   ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID?: string;
   ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY?: string;
   ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID?: string;
-  ANDROID_PLAY_STORE_CONFIG_JSON?: string;
+  ANDROID_PLAY_STORE_CONFIG_JSON_VIEW_ONLY?: string;
   APPSTORE_KEY_ID?: string;
   APPSTORE_ISSUER_ID?: string;
   APPSTORE_PRIVATE_KEY?: string;
@@ -1291,7 +1291,7 @@ function obterVerificadorLojas(env: AmbienteAlertas): InterfaceVerificadorLojasP
     ? (JSON.parse(env.APPSTORE_APP_IDS_JSON) as Record<string, string>)
     : undefined;
   return new VerificadorLojasPublicacaoHttp({
-    googlePlayServiceAccountJson: env.ANDROID_PLAY_STORE_CONFIG_JSON,
+    googlePlayServiceAccountJson: env.ANDROID_PLAY_STORE_CONFIG_JSON_VIEW_ONLY,
     appStoreKeyId: env.APPSTORE_KEY_ID,
     appStoreIssuerId: env.APPSTORE_ISSUER_ID,
     appStorePrivateKey: env.APPSTORE_PRIVATE_KEY,
