@@ -58,6 +58,7 @@ jobs:
           - app-feedback
           - git-proxy
           - create-pr
+          - sincronizar-clima-picos
 
     env:
       SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
