@@ -173,7 +173,7 @@ Deno.test("validador_cabecalhos_spdx: escopo compartilhado em supabase/functions
   assertEquals(semSpdx, []);
 });
 
-for (const nomeFuncao of ["app-feedback", "git-proxy", "create-pr"]) {
+for (const nomeFuncao of ["app-feedback", "git-proxy", "create-pr", "sincronizar-clima-picos"]) {
   Deno.test(`validador_cabecalhos_spdx: escopo function ${nomeFuncao} possui cabecalho SPDX MPL-2.0`, async () => {
     const semSpdx = await validarCabecalhosSpdxRepositorio(
       `${RAIZ_REPOSITORIO}/supabase/functions/${nomeFuncao}`,

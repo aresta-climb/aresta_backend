@@ -9,7 +9,10 @@ Este repositório contém a infraestrutura de backend e as Edge Functions do **A
    - `create-pr`: API REST para validação de escopo de pastas (`database/` restrito) e abertura de Pull Requests automatizados via Bot no GitHub (`aresta-climb/aresta_db`).
 2. **Sistema de Feedback In-App**:
    - `app-feedback`: Processamento seguro de relatórios, capturas de tela e diagnósticos do app móvel (com validação via Firebase App Check) para abertura de Issues no GitHub e persistência restrita no Supabase.
-3. **Cloudflare Workers em Borda (`cloudflare/`)**:
+3. **Clima Regional, Incêndios, Altimetria SRTM, Malha Viária e Contas/Comunidade**:
+   - `sincronizar-clima-picos`: Coletor servidor-a-servidor acionado a cada 10 minutos (`3-59/10 * * * *` via `pg_cron` + `pg_net`) que funde radar Doppler (`RainViewer`), pluviômetros (`CEMADEN`), vento/histórico (`Open-Meteo`), focos termais orbitais (`NASA FIRMS` / `INPE`), altimetria DEM `30m` (`NASA SRTM`) e rodovias pavimentadas (`OpenStreetMap`), rotacionando atomicamente `atual` $\rightarrow$ `copia_seguranca` em `estado_clima_picos`, `snapshots_altimetria_picos` e `snapshots_malha_viaria_picos` (contratos em `aresta_api/openapi/clima.yaml`).
+   - Esquemas PostgreSQL/RLS e PowerSync (`supabase/migrations/` e `supabase/powersync_sync_rules.yaml`): tabelas `perfis`, `cadenas`, `fila_interacoes`, bucket `avatars` e RPC `excluir_minha_conta` (contratos em `aresta_api/openapi/{perfil,caderneta,interacoes_comunidade}.yaml`).
+4. **Cloudflare Workers em Borda (`cloudflare/`)**:
    - `catalogo` (`catalogo.arestaclimb.com`): Sincronização incremental (Delta Squash) do catálogo SQLite (`catalogo.db`) via Cloudflare D1.
    - `feedback` (`feedback.arestaclimb.com`): Proxy com cache imutável para anexos de feedback e redirecionamento para diagnóstico no Supabase.
    - `app-links` (`aresta.cc` e `arestaclimb.com/croquis*`): Verificação de Android App Links / iOS Universal Links (`.well-known`), redirecionamento `301` de links curtos preservando CGI args/UTMs e vitrine web SSR indexável (Mapão nacional, `/croquis/busca.json`, `/croquis/sitemap.xml`, teasers hierárquicos com OpenGraph e telemetria Umami).
@@ -32,25 +35,16 @@ cloudflare/
 docs/
 └── acompanhamento_alertas_celular.md # Instruções públicas para acompanhar alertas no celular via ntfy e Discord
 supabase/
-├── config.toml           # Configuração principal do Supabase CLI
-├── migrations/           # Scripts SQL de controle de versão do banco de dados
-│   ├── 20260617002731_create_processed_feedbacks.sql
-│   ├── 20260617013500_grant_service_role_processed_feedbacks.sql
-│   └── 20260823000000_criar_tabela_sugestoes_branches.sql
-└── functions/            # Edge Functions (Deno / TypeScript)
-    ├── deno.json         # Import map compartilhado
-    ├── compartilhado/    # Bibliotecas modulares e autocontidas (Library-First)
-    │   ├── analisador_pkt_line.ts
-    │   ├── cliente_github_bot.ts
-    │   ├── cliente_supabase_controle.ts
-    │   ├── relator_sentry.ts
-    │   ├── relator_sentry_fake.ts
-    │   ├── validador_cabecalhos_spdx.ts
-    │   ├── validador_escopo_arquivos.ts
-    │   └── validador_regras_branch.ts
-    ├── git-proxy/        # Função de proxy Git Smart HTTP
-    ├── create-pr/        # Função de criação de Pull Requests
-    └── app-feedback/     # Função de recebimento de feedbacks In-App
+├── config.toml                  # Configuração principal do Supabase CLI
+├── powersync_sync_rules.yaml    # Regras declarativas de replicação PowerSync (perfis e cadenas)
+├── migrations/                  # Scripts SQL idempotentes de controle de versão do banco PostgreSQL
+└── functions/                   # Edge Functions (Deno / TypeScript)
+    ├── deno.json                # Import map compartilhado
+    ├── compartilhado/           # Bibliotecas modulares e autocontidas (Library-First)
+    ├── git-proxy/               # Função de proxy Git Smart HTTP
+    ├── create-pr/               # Função de criação de Pull Requests
+    ├── app-feedback/            # Função de recebimento de feedbacks In-App
+    └── sincronizar-clima-picos/ # Coletor periódico (10 min) de clima, fogo, altimetria SRTM e malha viária
 ```
 
 ---

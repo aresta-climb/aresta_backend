@@ -23,6 +23,7 @@ jobs:
           - app-feedback
           - git-proxy
           - create-pr
+          - sincronizar-clima-picos
 
     steps:
       - uses: actions/checkout@v7

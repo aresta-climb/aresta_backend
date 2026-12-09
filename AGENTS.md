@@ -1,6 +1,6 @@
 # Princípios de Engenharia Aresta (`aresta_backend`)
 
-Para garantir que o nosso código, seja ele escrito por humanos ou por agentes autônomos de IA (como Google Antigravity e OPSX), se mantenha coeso, testável, sustentável e simples, adotamos nove princípios basilares e inegociáveis.
+Para garantir que o nosso código, seja ele escrito por humanos ou por agentes autônomos de IA (como Google Antigravity e OPSX), se mantenha coeso, testável, sustentável e simples, adotamos onze princípios basilares e inegociáveis.
 
 Estes princípios devem guiar toda e qualquer nova implementação, revisão ou refatoração no repositório de backend (Supabase Edge Functions, migrações SQL e Cloudflare Workers).
 
@@ -58,6 +58,11 @@ Toda funcionalidade de backend deve ser desenhada para execução enxuta na bord
 ## X. Governança de Propostas de Evolução do Aresta (PEAs) e Pull Requests
 - **PEA Aprovada antes de Funcionalidades Novas**: é proibido iniciar mudanças OpenSpec ou código de funcionalidades novas ou alterações de contratos sem uma `PEA-NNNN` com `Status: Aprovada` em `aresta_api/peas/`. Caso não exista PEA aprovada, interrompa e conduza `/explorar-pea` (seguido de `/grill-me` e `/propor-pea`).
 - **Via Rápida para Correções**: bugfixes, issues do Sentry, otimizações de performance e refatorações internas sem mudança de contrato/produto dispensam PEA (sendo o OpenSpec técnico opcional), mas exigem TDD e envio via Pull Request (sem `git push` direto na `main`).
+
+## XI. Fronteiras de Repositório e Contratos Canônicos Obrigatórios em `aresta_api`
+- **Contrato Obrigatório para Toda Comunicação Entre Processos**: nenhuma rota HTTP, Edge Function, Cloudflare Worker, WebSocket, payload binário na CDN ou superfície de tabelas/RPCs/Storage/Auth (PostgREST / Supabase Auth) exposta a clientes pode existir sem especificação formal em `aresta_api` (`proto/`, `sql/` ou `openapi/`).
+- **Consumo Direto dos Artefatos Gerados (Zero Duplicação Manual)**: os módulos do `aresta_backend` DEVEM importar diretamente as constantes de rota, interfaces e decodificadores compilados em `aresta_api/{proto,sql,openapi}/generated/ts/`, sendo proibido recriar DTOs JSON ou parsers Protobuf manualmente.
+- **Sede Exclusiva de Infraestrutura Serverless**: o `aresta_backend` é o único repositório autorizado a manter diretórios `supabase/` e `cloudflare/`, migrations PostgreSQL/RLS/RPCs e regras `powersync` (enquanto 100% dos `.proto` e esquemas SQLite/D1 compartilhados vivem em `aresta_api`).
 
 ---
 > **Nota para Agentes Autônomos**: Vocês estão estritamente obrigados a considerar este documento como diretriz de mais alta prioridade ao planejar arquitetura, sugerir refatorações, ou implementar novas rotinas (incluindo o uso do OpenSpec).
