@@ -1,205 +1,154 @@
+// SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
 // SPDX-License-Identifier: MPL-2.0
-// Copyright (C) 2026 Aresta Contributors
 
 import { assertEquals, assertThrows } from "@std/assert";
 import {
+  atualizarMetadadosPr,
   extrairChaveSecretaSupabase,
   obterClienteSupabaseAdmin,
-  validarTokenJwt,
   obterRegistroBranch,
   registrarNovaBranch,
-  atualizarMetadadosPr,
+  validarTokenJwt,
 } from "./cliente_supabase_controle.ts";
+import { ClienteSupabaseControleFake } from "./cliente_supabase_controle_fake.ts";
 
-Deno.test("cliente_supabase_controle: validarTokenJwt extrai id, email e nome dos metadados", async () => {
-  const clienteMock: any = {
-    auth: {
-      getUser: async (token: string) => {
-        if (token === "token-valido") {
-          return {
-            data: {
-              user: {
-                id: "user-123",
-                email: "escalador@teste.com",
-                user_metadata: {
-                  nome_completo: "Renato Utsch",
-                },
-              },
-            },
-            error: null,
-          };
-        }
-        return { data: { user: null }, error: { message: "Invalid token" } };
-      },
+Deno.test("cliente_supabase_controle: validarTokenJwt prioriza autor_nome_publico de public.perfis e aceita formatos Bearer/Basic", async () => {
+  const fake = new ClienteSupabaseControleFake();
+  fake.registrarTokenUsuario("token-valido", {
+    id: "user-123",
+    email: "escalador@teste.com",
+    user_metadata: {
+      full_name: "Antônio Carlos",
     },
-  };
+  });
+  fake.salvarPerfil({
+    user_id: "user-123",
+    autor_id_publico: "hv7YWgTBQGyWOX",
+    autor_nome_publico: "Tonico",
+  });
+  const cliente = fake.comoSupabaseClient();
 
-  const resultadoValido = await validarTokenJwt("token-valido", clienteMock);
+  const resultadoValido = await validarTokenJwt("token-valido", cliente);
   assertEquals(resultadoValido?.idUsuario, "user-123");
   assertEquals(resultadoValido?.email, "escalador@teste.com");
-  assertEquals(resultadoValido?.nomeCompleto, "Renato Utsch");
+  assertEquals(resultadoValido?.nomeCompleto, "Tonico");
 
-  // Testa formato Bearer
-  const resultadoBearer = await validarTokenJwt("Bearer token-valido", clienteMock);
-  assertEquals(resultadoBearer?.idUsuario, "user-123");
-
-  // Testa formato Basic bearer:<token>
-  const basicBearer = `Basic ${btoa("bearer:token-valido")}`;
-  const resultadoBasicBearer = await validarTokenJwt(basicBearer, clienteMock);
-  assertEquals(resultadoBasicBearer?.idUsuario, "user-123");
-
-  // Testa formato Basic x-access-token:<token>
-  const basicXAccess = `Basic ${btoa("x-access-token:token-valido")}`;
-  const resultadoBasicXAccess = await validarTokenJwt(basicXAccess, clienteMock);
-  assertEquals(resultadoBasicXAccess?.idUsuario, "user-123");
-
-  // Testa formato Basic sem prefixo user:token
-  const basicUser = `Basic ${btoa("user:token-valido")}`;
-  const resultadoBasicUser = await validarTokenJwt(basicUser, clienteMock);
-  assertEquals(resultadoBasicUser?.idUsuario, "user-123");
-
-  // Testa formato Basic com apenas token
-  const basicPuro = `Basic ${btoa("token-valido")}`;
-  const resultadoBasicPuro = await validarTokenJwt(basicPuro, clienteMock);
-  assertEquals(resultadoBasicPuro?.idUsuario, "user-123");
-
-  // Testa string vazia ou base64 invalido
-  const resultadoVazio = await validarTokenJwt("", clienteMock);
-  assertEquals(resultadoVazio, null);
-
-  const resultadoInvalido = await validarTokenJwt("token-invalido", clienteMock);
-  assertEquals(resultadoInvalido, null);
+  assertEquals((await validarTokenJwt("Bearer token-valido", cliente))?.idUsuario, "user-123");
+  assertEquals(
+    (await validarTokenJwt(`Basic ${btoa("bearer:token-valido")}`, cliente))?.idUsuario,
+    "user-123",
+  );
+  assertEquals(
+    (await validarTokenJwt(`Basic ${btoa("x-access-token:token-valido")}`, cliente))?.idUsuario,
+    "user-123",
+  );
+  assertEquals(
+    (await validarTokenJwt(`Basic ${btoa("user:token-valido")}`, cliente))?.idUsuario,
+    "user-123",
+  );
+  assertEquals(
+    (await validarTokenJwt(`Basic ${btoa("token-valido")}`, cliente))?.idUsuario,
+    "user-123",
+  );
+  assertEquals(await validarTokenJwt("Basic %%%invalido%%%", cliente), null);
+  assertEquals(await validarTokenJwt("", cliente), null);
+  assertEquals(await validarTokenJwt("token-invalido", cliente), null);
 });
 
-Deno.test("cliente_supabase_controle: validarTokenJwt usa fallback de nome quando nome_completo esta ausente", async () => {
-  const clienteMock: any = {
-    auth: {
-      getUser: async () => ({
-        data: {
-          user: {
-            id: "user-456",
-            email: "escalador_sem_nome@teste.com",
-            user_metadata: {},
-          },
-        },
-        error: null,
-      }),
-    },
-  };
+Deno.test("cliente_supabase_controle: validarTokenJwt usa metadados OAuth ou prefixo de e-mail quando public.perfis ainda não possui linha", async () => {
+  const fake = new ClienteSupabaseControleFake();
+  fake.registrarTokenUsuario("token-sem-perfil", {
+    id: "user-456",
+    email: "escalador_sem_nome@teste.com",
+    user_metadata: {},
+  });
+  fake.registrarTokenUsuario("token-meta-publico", {
+    id: "user-789",
+    email: "outro@teste.com",
+    user_metadata: { autor_nome_publico: "Renato Utsch" },
+  });
+  const cliente = fake.comoSupabaseClient();
 
-  const resultado = await validarTokenJwt("token-sem-nome", clienteMock);
-  assertEquals(resultado?.nomeCompleto, "escalador_sem_nome");
+  const semNome = await validarTokenJwt("token-sem-perfil", cliente);
+  assertEquals(semNome?.nomeCompleto, "escalador_sem_nome");
+
+  const comMeta = await validarTokenJwt("token-meta-publico", cliente);
+  assertEquals(comMeta?.nomeCompleto, "Renato Utsch");
 });
 
-Deno.test("cliente_supabase_controle: obterRegistroBranch consulta registro na tabela", async () => {
-  const clienteMock: any = {
-    from: (_tabela: string) => ({
-      select: (_campos: string) => ({
-        eq: (_campo: string, valor: string) => ({
-          maybeSingle: async () => {
-            if (valor === "sugestao-existente") {
-              return {
-                data: {
-                  id: "uuid-1",
-                  branch_name: "sugestao-existente",
-                  author_id: "user-123",
-                  author_email: "autor@teste.com",
-                  author_name: "Autor Teste",
-                  pr_number: 10,
-                  pr_url: "https://github.com/aresta-climb/aresta_db/pull/10",
-                  status: "aberta",
-                },
-                error: null,
-              };
-            }
-            return { data: null, error: null };
-          },
-        }),
-      }),
-    }),
-  };
+Deno.test("cliente_supabase_controle: obterRegistroBranch, registrarNovaBranch e atualizarMetadadosPr operam com Fake determinístico", async () => {
+  const fake = new ClienteSupabaseControleFake();
+  const cliente = fake.comoSupabaseClient();
 
-  const existente = await obterRegistroBranch("sugestao-existente", clienteMock);
-  assertEquals(existente?.branch_name, "sugestao-existente");
-  assertEquals(existente?.author_email, "autor@teste.com");
+  assertEquals(await obterRegistroBranch("sugestao-inexistente", cliente), null);
 
-  const inexistente = await obterRegistroBranch("sugestao-inexistente", clienteMock);
-  assertEquals(inexistente, null);
-});
-
-Deno.test("cliente_supabase_controle: registrarNovaBranch e atualizarMetadadosPr realizam operacoes no banco", async () => {
-  let inserido: any = null;
-  let atualizado: any = null;
-
-  const clienteMock: any = {
-    from: (_tabela: string) => ({
-      insert: (dados: any) => {
-        inserido = dados;
-        return {
-          select: () => ({
-            single: async () => ({ data: { id: "novo-id", ...dados }, error: null }),
-          }),
-        };
-      },
-      update: (dados: any) => ({
-        eq: (_campo: string, _valor: string) => {
-          atualizado = dados;
-          return Promise.resolve({ error: null });
-        },
-      }),
-    }),
-  };
-
-  await registrarNovaBranch(
+  const criada = await registrarNovaBranch(
     {
       branchName: "sugestao-nova",
       authorId: "user-123",
       authorEmail: "autor@teste.com",
-      authorName: "Autor Teste",
+      authorName: "Tonico",
     },
-    clienteMock,
+    cliente,
   );
+  assertEquals(criada?.branch_name, "sugestao-nova");
+  assertEquals(criada?.author_name, "Tonico");
 
-  assertEquals(inserido.branch_name, "sugestao-nova");
-  assertEquals(inserido.author_email, "autor@teste.com");
-
-  await atualizarMetadadosPr(
+  const atualizada = await atualizarMetadadosPr(
     "sugestao-nova",
     {
       prNumber: 99,
       prUrl: "https://github.com/aresta-climb/aresta_db/pull/99",
     },
-    clienteMock,
+    cliente,
   );
+  assertEquals(atualizada, true);
 
-  assertEquals(atualizado.pr_number, 99);
-  assertEquals(atualizado.pr_url, "https://github.com/aresta-climb/aresta_db/pull/99");
+  const lida = await obterRegistroBranch("sugestao-nova", cliente);
+  assertEquals(lida?.pr_number, 99);
+  assertEquals(lida?.pr_url, "https://github.com/aresta-climb/aresta_db/pull/99");
+
+  fake.forcarErroBanco = true;
+  assertEquals(await obterRegistroBranch("sugestao-nova", cliente), null);
+  assertEquals(
+    await registrarNovaBranch(
+      {
+        branchName: "sugestao-falha",
+        authorId: "user-123",
+        authorEmail: "autor@teste.com",
+        authorName: "Tonico",
+      },
+      cliente,
+    ),
+    null,
+  );
+  assertEquals(
+    await atualizarMetadadosPr("sugestao-nova", { prNumber: 100, prUrl: "https://x" }, cliente),
+    false,
+  );
 });
 
-
-Deno.test("cliente_supabase_controle: obterClienteSupabaseAdmin inicializa cliente com SUPABASE_SECRET_KEYS no formato JSON", () => {
+Deno.test("cliente_supabase_controle: obterClienteSupabaseAdmin e extrairChaveSecretaSupabase tratam JSON, string e ausência", () => {
   Deno.env.set("SUPABASE_URL", "http://localhost:54321");
   Deno.env.set("SUPABASE_SECRET_KEYS", JSON.stringify({ default: "sb_secret_chave_json" }));
-  const cliente = obterClienteSupabaseAdmin();
-  assertEquals(typeof cliente.from, "function");
-  Deno.env.delete("SUPABASE_SECRET_KEYS");
-});
+  assertEquals(typeof obterClienteSupabaseAdmin().from, "function");
 
-Deno.test("cliente_supabase_controle: obterClienteSupabaseAdmin aceita SUPABASE_SECRET_KEYS como string direta", () => {
-  Deno.env.set("SUPABASE_URL", "http://localhost:54321");
+  Deno.env.set("SUPABASE_SECRET_KEYS", JSON.stringify({ service_role: "sb_secret_sr" }));
+  assertEquals(extrairChaveSecretaSupabase(), "sb_secret_sr");
+
+  Deno.env.set("SUPABASE_SECRET_KEYS", JSON.stringify({ custom: "sb_secret_custom" }));
+  assertEquals(extrairChaveSecretaSupabase(), "sb_secret_custom");
+
+  Deno.env.set("SUPABASE_SECRET_KEYS", JSON.stringify("sb_secret_json_string"));
+  assertEquals(extrairChaveSecretaSupabase(), "sb_secret_json_string");
+
+  Deno.env.set("SUPABASE_SECRET_KEYS", "12345");
+  assertEquals(extrairChaveSecretaSupabase(), "");
+
   Deno.env.set("SUPABASE_SECRET_KEYS", "sb_secret_chave_direta");
-  const cliente = obterClienteSupabaseAdmin();
-  assertEquals(typeof cliente.from, "function");
-  Deno.env.delete("SUPABASE_SECRET_KEYS");
-});
+  assertEquals(typeof obterClienteSupabaseAdmin().from, "function");
 
-Deno.test("cliente_supabase_controle: extrairChaveSecretaSupabase retorna string vazia quando SUPABASE_SECRET_KEYS ausente", () => {
   Deno.env.delete("SUPABASE_SECRET_KEYS");
   assertEquals(extrairChaveSecretaSupabase(), "");
-});
-
-Deno.test("cliente_supabase_controle: obterClienteSupabaseAdmin lanca erro quando SUPABASE_SECRET_KEYS ausente", () => {
-  Deno.env.set("SUPABASE_URL", "http://localhost:54321");
-  Deno.env.delete("SUPABASE_SECRET_KEYS");
   assertThrows(() => obterClienteSupabaseAdmin(), Error, "supabaseKey is required");
 });

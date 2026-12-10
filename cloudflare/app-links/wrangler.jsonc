@@ -14,6 +14,16 @@
       "database_id": "7368d2d3-c69b-4cd5-9e2a-5ecc0ee3c830"
     }
   ],
+  "r2_buckets": [
+    {
+      "binding": "SERVING_BUCKET",
+      "bucket_name": "aresta-serving"
+    }
+  ],
+  "vars": {
+    "SUPABASE_URL": "https://yzkhiaoqtxvvcyyuwmqg.supabase.co",
+    "SUPABASE_PUBLISHABLE_KEY": "sb_publishable_dHPpa5I1hOmKQ9RiNcaXWA_TP5edNam"
+  },
   "routes": [
     {
       "pattern": "aresta.cc",
@@ -37,6 +47,10 @@
     },
     {
       "pattern": "serving.arestaclimb.com/robots.txt",
+      "zone_name": "arestaclimb.com"
+    },
+    {
+      "pattern": "serving.arestaclimb.com/api/v1/perfil/midia*",
       "zone_name": "arestaclimb.com"
     },
     {

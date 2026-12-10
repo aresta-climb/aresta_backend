@@ -28,19 +28,17 @@ export function extrairChaveSecretaSupabase(): string {
   try {
     const analisado = JSON.parse(chavesSecretas);
     if (typeof analisado === "object" && analisado !== null) {
-      return (
+      return String(
         analisado.default ||
-        analisado.service_role ||
-        Object.values(analisado)[0] ||
-        ""
+          analisado.service_role ||
+          Object.values(analisado)[0] ||
+          "",
       );
-    } else if (typeof analisado === "string") {
-      return analisado;
     }
+    return typeof analisado === "string" ? analisado : "";
   } catch {
     return chavesSecretas;
   }
-  return "";
 }
 
 export function obterClienteSupabaseAdmin(): SupabaseClient {
@@ -92,8 +90,19 @@ export async function validarTokenJwt(
 
   const usuario = data.user;
   const email = usuario.email ?? "";
+  let nomePerfilPublico = "";
+  const { data: perfilData, error: perfilErro } = await cliente
+    .from("perfis")
+    .select("autor_nome_publico")
+    .eq("user_id", usuario.id)
+    .maybeSingle();
+  if (!perfilErro && perfilData && typeof perfilData.autor_nome_publico === "string") {
+    nomePerfilPublico = perfilData.autor_nome_publico.trim();
+  }
+
   const nomeCompleto =
-    usuario.user_metadata?.nome_completo ||
+    nomePerfilPublico ||
+    usuario.user_metadata?.autor_nome_publico ||
     usuario.user_metadata?.full_name ||
     usuario.user_metadata?.name ||
     email.split("@")[0] ||

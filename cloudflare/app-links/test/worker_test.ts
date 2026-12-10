@@ -15,6 +15,8 @@ import workerDefault, {
   processarRequisicao,
 } from "../src/index.ts";
 import { BancoD1Fake } from "./banco_d1_fake.ts";
+import { BucketR2MidiaFake } from "./bucket_r2_midia_fake.ts";
+import { VerificadorPerfilSupabaseFake } from "./verificador_perfil_supabase_fake.ts";
 import { ClienteServingCdn } from "../src/cliente_serving_cdn.ts";
 import {
   ClienteServingCdnFake,
@@ -299,6 +301,7 @@ Deno.test("worker app-links: serve /.well-known/*, /robots.txt e /favicon.* com 
   const textoServingRobots = await resServingRobots.text();
   assertStringIncludes(textoServingRobots, "Disallow: /$");
   assertStringIncludes(textoServingRobots, "Disallow: /cdn-cgi/");
+  assertStringIncludes(textoServingRobots, "Disallow: /perfil/");
   assertStringIncludes(textoServingRobots, "Disallow: /*.binarypb$");
   assertStringIncludes(textoServingRobots, "Allow: /\n");
 
@@ -956,4 +959,34 @@ Deno.test("worker vitrine: POST /croquis/purgar-cache autentica Bearer token, va
     { waitUntil() {}, cache: purgador }
   );
   assertEquals(resFalhaPurga.status, 500);
+});
+
+Deno.test("worker app-links: roteia PUT e DELETE de /api/v1/perfil/midia* para o bucket R2 aresta-serving", async () => {
+  const bucket = new BucketR2MidiaFake();
+  const verificador = new VerificadorPerfilSupabaseFake();
+  verificador.registrarSessao("jwt-perfil-1", "hv7YWgTBQGyWOX");
+  const webp = new Uint8Array([
+    0x52, 0x49, 0x46, 0x46, 0x10, 0x00, 0x00, 0x00,
+    0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x20,
+  ]);
+
+  const resPut = await processarRequisicao(
+    new Request("https://serving.arestaclimb.com/api/v1/perfil/midia/avatar.webp", {
+      method: "PUT",
+      headers: { Authorization: "Bearer jwt-perfil-1" },
+      body: webp,
+    }),
+    { SERVING_BUCKET: bucket, verificadorPerfil: verificador },
+  );
+  assertEquals(resPut.status, 200);
+
+  const resDel = await processarRequisicao(
+    new Request("https://serving.arestaclimb.com/api/v1/perfil/midia", {
+      method: "DELETE",
+      headers: { Authorization: "Bearer jwt-perfil-1" },
+    }),
+    { SERVING_BUCKET: bucket, verificadorPerfil: verificador },
+  );
+  assertEquals(resDel.status, 200);
+  assertEquals((await resDel.json()).arquivos_removidos, 1);
 });

@@ -15,6 +15,14 @@ import {
   RespostaPurgarCacheVitrine,
 } from "../../../aresta_api/openapi/generated/ts/app_links.ts";
 import {
+  ROTA_ENVIAR_AVATAR_MIDIA_PERFIL,
+  ROTA_REMOVER_MIDIA_PERFIL,
+} from "../../../aresta_api/openapi/generated/ts/midia_perfil.ts";
+import {
+  AmbienteMidiaPerfil,
+  processarRequisicaoMidiaPerfil,
+} from "./servico_midia_perfil_r2.ts";
+import {
   analisarRotaLink,
   analisarRotaVitrineEntidade,
   extrairSlugThumbnailOg,
@@ -61,7 +69,7 @@ const TTL_BORDA_TRINTA_DIAS_SEGUNDOS = 2592000;
 const TTL_BORDA_SETE_DIAS_SEGUNDOS = 604800;
 const TTL_BORDA_UM_DIA_SEGUNDOS = 86400;
 
-export interface AmbienteAppLinks {
+export interface AmbienteAppLinks extends AmbienteMidiaPerfil {
   DB?: BancoD1;
   VITRINE_CACHE_PURGE_TOKEN?: string;
   SENTRY_DSN?: string;
@@ -86,6 +94,7 @@ const CONTEUDO_ROBOTS_TXT_SERVING = [
   "User-agent: *",
   "Disallow: /$",
   "Disallow: /cdn-cgi/",
+  "Disallow: /perfil/",
   "Disallow: /*.binarypb$",
   "Disallow: /*.binarypb?*",
   "Disallow: /*.yaml$",
@@ -568,6 +577,13 @@ export async function processarRequisicao(
 ): Promise<Response> {
   const url = new URL(req.url);
   const caminho = url.pathname;
+
+  if (
+    caminho === ROTA_ENVIAR_AVATAR_MIDIA_PERFIL ||
+    caminho === ROTA_REMOVER_MIDIA_PERFIL
+  ) {
+    return processarRequisicaoMidiaPerfil(req, env, ctx);
+  }
 
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: cabecalhosCors, status: 204 });

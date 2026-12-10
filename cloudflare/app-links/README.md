@@ -27,7 +27,9 @@ Worker em borda (Cloudflare Worker + Cloudflare D1) responsável por atender tan
 | :--- | :--- | :--- |
 | `[www.]aresta.cc/` | `GET` | Redireciona (`301`) em 1 pulo para `https://arestaclimb.com/croquis` (preservando query string). |
 | `www.arestaclimb.com/*` | `GET`, `HEAD` | Redireciona (`301`) qualquer rota `www.` para `https://arestaclimb.com/*` com `Cache-Control: private` (evitando duplicatas SEO e colisão no Workers Cache). |
-| `{serving,waha,ntfy}.arestaclimb.com/robots.txt` | `GET` | Serve `robots.txt` dedicado por subdomínio (`Disallow: /` + `X-Robots-Tag: noindex, nofollow` nos serviços internos; regras de storage em `serving.`). |
+| `{serving,waha,ntfy}.arestaclimb.com/robots.txt` | `GET` | Serve `robots.txt` dedicado por subdomínio (`Disallow: /` + `X-Robots-Tag: noindex, nofollow` nos serviços internos; `Disallow: /perfil/` e regras de storage em `serving.`). |
+| `serving.arestaclimb.com/api/v1/perfil/midia/avatar.webp` | `PUT` | Upload autenticado de avatar `512x512` WebP (`<= 512 KB`, magic bytes `RIFF....WEBP`) gravado em `perfil/{autor_id_publico}/avatar.webp` no bucket R2 `aresta-serving` sob validação RLS de `public.perfis`. |
+| `serving.arestaclimb.com/api/v1/perfil/midia` | `DELETE` | Limpa todos os objetos sob `perfil/{autor_id_publico}/` no bucket R2 `aresta-serving` antes de remover foto ou excluir conta. |
 | `aresta.cc/health` | `GET` | Healthcheck operacional (`200 OK`, `Cache-Control: no-store`). |
 | `aresta.cc/.well-known/*` | `GET` | Declarações Digital Asset Links (Android — Aresta e Fixalog) e AASA (iOS), também servidas diretamente (`200 OK`) em `www.arestaclimb.com` e `app.arestaclimb.com`. |
 | `app.arestaclimb.com/br_mg_igarape_pedra_grande/*` | `GET` | Redireciona (`301`) em 1 pulo as 8 placas físicas legadas de Igarapé para `https://arestaclimb.com/croquis/<uid>/<slug>?utm_source=placa_rocha&utm_medium=qrcode`. |
