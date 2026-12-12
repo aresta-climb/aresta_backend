@@ -1,12 +1,21 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
 // SPDX-License-Identifier: MPL-2.0
 
-import type { RegistroSaudeFontes } from "./saude_fontes.ts";
+import {
+  type EstadoFonteJson,
+  limparCarimboAlertaSentry,
+  type RegistroSaudeFontes,
+} from "./saude_fontes.ts";
 import {
   type EventoChuvaJson,
   type PicoCoordenada,
   URL_OPEN_METEO_FORECAST,
 } from "./tipos_clima.ts";
+
+/** Janela padrão (`60 minutos`) de backoff persistido após falha ou `HTTP 429` no Open-Meteo. */
+export const JANELA_BACKOFF_FALHA_OPEN_METEO_MIN = 60;
+
+const REGEX_PREFIXO_BACKOFF = /^backoff\s+\d+m\s+ativo\s+\([^)]+\)\s+—\s+/i;
 
 /** Amostra meteorológica pontual (precipitação confirmada por código WMO e vetor de vento 10m). */
 export interface AmostraGradeClima {
@@ -39,6 +48,83 @@ export interface OpcoesMalhaOpenMeteo {
   saude?: RegistroSaudeFontes;
 }
 
+export interface EstadoBackoffOpenMeteo {
+  emBackoff: boolean;
+  verificadoEmOriginal: string | null;
+  detalhePreservado: string;
+  idadeMinutos: number;
+}
+
+/**
+ * Avalia se uma subfonte do Open-Meteo (`open_meteo_historico` ou `open_meteo_malha`) encontra-se
+ * dentro da janela de backoff persistido de `60 minutos` após uma falha anterior, evitando martelar
+ * o provedor externo a cada 10 minutos mesmo quando o Edge Runtime recicla isolates.
+ */
+export function avaliarBackoffFalhaOpenMeteo(
+  estadoAnterior: EstadoFonteJson | undefined,
+  agoraMs: number = Date.now(),
+  janelaMinutos: number = JANELA_BACKOFF_FALHA_OPEN_METEO_MIN,
+): EstadoBackoffOpenMeteo {
+  if (
+    estadoAnterior?.status === "falha" &&
+    typeof estadoAnterior.verificado_em === "string"
+  ) {
+    const instanteFalhaMs = Date.parse(estadoAnterior.verificado_em);
+    const idadeMinutos = (agoraMs - instanteFalhaMs) / 60_000;
+    if (
+      Number.isFinite(idadeMinutos) &&
+      idadeMinutos >= 0 &&
+      idadeMinutos < janelaMinutos
+    ) {
+      const semCarimbo = limparCarimboAlertaSentry(estadoAnterior.detalhe);
+      const motivoBase =
+        semCarimbo.replace(REGEX_PREFIXO_BACKOFF, "").trim() ||
+        "falha anterior no Open-Meteo";
+      return {
+        emBackoff: true,
+        verificadoEmOriginal: estadoAnterior.verificado_em,
+        detalhePreservado: `backoff ${janelaMinutos}m ativo (${Math.round(
+          idadeMinutos,
+        )}/${janelaMinutos} min) — ${motivoBase}`,
+        idadeMinutos,
+      };
+    }
+  }
+  return {
+    emBackoff: false,
+    verificadoEmOriginal: null,
+    detalhePreservado: "",
+    idadeMinutos: Infinity,
+  };
+}
+
+/**
+ * Extrai a razão diagnóstica de respostas HTTP de erro do Open-Meteo (ex.: campo JSON `reason`
+ * diferenciando limite por minuto de limite diário), truncada de forma segura para telemetria.
+ */
+export async function extrairDetalheErroOpenMeteo(
+  resp: Response,
+): Promise<string> {
+  try {
+    const bruto = (await resp.text()).trim();
+    if (!bruto) return "";
+    try {
+      const json = JSON.parse(bruto) as { reason?: unknown; message?: unknown };
+      if (typeof json?.reason === "string" && json.reason.trim().length > 0) {
+        return json.reason.trim().slice(0, 240);
+      }
+      if (typeof json?.message === "string" && json.message.trim().length > 0) {
+        return json.message.trim().slice(0, 240);
+      }
+    } catch {
+      // Corpo não-JSON (ex.: HTML de proxy/gateway)
+    }
+    return bruto.replace(/\s+/g, " ").slice(0, 240);
+  } catch {
+    return "";
+  }
+}
+
 /**
  * Consulta o histórico horário observado dos últimos 5 dias até o instante civil local atual
  * (`timezone=auto`) de cada pico, descartando horas futuras e filtrando condensação de modelo NWP
@@ -58,10 +144,15 @@ export async function coletarHistoricoChuvaPicosOpenMeteo(
     const url = `${urlOpenMeteo}?latitude=${lats}&longitude=${lons}&hourly=precipitation,weather_code&current=precipitation&past_days=5&forecast_days=1&timezone=auto`;
 
     const resp = await fetch(url, {
-      headers: { "User-Agent": "ArestaSupabaseClimaSync/2.5" },
+      headers: { "User-Agent": "ArestaSupabaseClimaSync/2.6" },
     });
     if (!resp.ok) {
-      throw new Error(`Open-Meteo (histórico) retornou HTTP ${resp.status}`);
+      const detalhe = await extrairDetalheErroOpenMeteo(resp);
+      throw new Error(
+        `Open-Meteo (histórico) retornou HTTP ${resp.status}${
+          detalhe ? `: ${detalhe}` : ""
+        }`,
+      );
     }
     const json = await resp.json();
     const entradas = Array.isArray(json) ? json : [json];
@@ -126,14 +217,17 @@ export async function coletarHistoricoChuvaPicosOpenMeteo(
   return chuvaPorPico;
 }
 
-/** Cria uma malha mesoescala zerada (sem vento ou chuva sintéticos) quando o Open-Meteo está indisponível. */
+/**
+ * Cria uma malha mesoescala sinótica enxuta (`5×5` para regiões compactas e no máximo `6×6 = 36` pontos
+ * para envelopes amplos), mantendo o orçamento diário em `< 60%` da cota gratuita do Open-Meteo.
+ */
 export function criarGradeMesoescalaZerada(
   regiao: EnvelopeRegiaoMeteo,
 ): GradeMesoescalaOpenMeteo {
   const spanLat = regiao.maxLat - regiao.minLat;
   const spanLon = regiao.maxLon - regiao.minLon;
-  const rows = Math.max(10, Math.min(18, Math.round(spanLat / 0.42) + 1));
-  const cols = Math.max(10, Math.min(18, Math.round(spanLon / 0.42) + 1));
+  const rows = spanLat > 6.5 ? 6 : 5;
+  const cols = spanLon > 6.5 ? 6 : 5;
   return {
     minLat: regiao.minLat,
     minLon: regiao.minLon,
@@ -151,8 +245,9 @@ export function criarGradeMesoescalaZerada(
 }
 
 /**
- * Coleta a malha mesoescala (`~0,42° ≈ 46 km`, até `18×18`) do Open-Meteo para vento real a 10m
- * e precipitação convectiva em zonas cegas sem radar, convertendo `current.interval` (`900 s`) em `mm/h`.
+ * Coleta a malha mesoescala enxuta (até `6×6 = 36` coordenadas por região sinótica) do Open-Meteo
+ * para vento real a 10m e precipitação convectiva em zonas cegas sem radar, convertendo
+ * `current.interval` (`900 s`) em `mm/h`.
  */
 export async function coletarGradeMesoescalaOpenMeteo(
   regiao: EnvelopeRegiaoMeteo,
@@ -184,16 +279,21 @@ export async function coletarGradeMesoescalaOpenMeteo(
     const url = `${urlOpenMeteo}?latitude=${latsStr}&longitude=${lonsStr}&current=precipitation,rain,showers,weather_code,cloud_cover,wind_speed_10m,wind_direction_10m&timezone=UTC`;
 
     let resp = await fetch(url, {
-      headers: { "User-Agent": "ArestaSupabaseClimaSync/2.5" },
+      headers: { "User-Agent": "ArestaSupabaseClimaSync/2.6" },
     });
     if (resp.status === 429 && atraso429Ms > 0) {
       await new Promise((r) => setTimeout(r, atraso429Ms));
       resp = await fetch(url, {
-        headers: { "User-Agent": "ArestaSupabaseClimaSync/2.5" },
+        headers: { "User-Agent": "ArestaSupabaseClimaSync/2.6" },
       });
     }
     if (!resp.ok) {
-      throw new Error(`Open-Meteo (malha ao vivo) retornou HTTP ${resp.status}`);
+      const detalhe = await extrairDetalheErroOpenMeteo(resp);
+      throw new Error(
+        `Open-Meteo (malha ao vivo) retornou HTTP ${resp.status}${
+          detalhe ? `: ${detalhe}` : ""
+        }`,
+      );
     }
     const json = await resp.json();
     const entradas = Array.isArray(json) ? json : [json];
@@ -280,7 +380,9 @@ export function interpolarGradeMesoescalaOpenMeteo(
   const a10 = grade[r1][c0];
   const a11 = grade[r1][c1];
   const bilerp = (v00: number, v01: number, v10: number, v11: number): number =>
-    v00 + (v01 - v00) * tc + (v10 + (v11 - v10) * tc - (v00 + (v01 - v00) * tc)) * tr;
+    v00 +
+    (v01 - v00) * tc +
+    (v10 + (v11 - v10) * tc - (v00 + (v01 - v00) * tc)) * tr;
 
   return {
     mmHora: bilerp(a00.mmHora, a01.mmHora, a10.mmHora, a11.mmHora),

@@ -3,6 +3,7 @@
 
 import {
   type AmostraGradeClima,
+  avaliarBackoffFalhaOpenMeteo,
   coletarGradeMesoescalaOpenMeteo,
   criarGradeMesoescalaZerada,
   type GradeMesoescalaOpenMeteo,
@@ -27,7 +28,7 @@ import {
   carregarMetadadosRadarRainViewer,
   carregarMosaicoRadarRegiao,
 } from "./radar_chuva_rainviewer.ts";
-import type { RegistroSaudeFontes } from "./saude_fontes.ts";
+import type { EstadoFonteJson, RegistroSaudeFontes } from "./saude_fontes.ts";
 import {
   type BolhaChuvaJson,
   type EventoChuvaJson,
@@ -48,6 +49,10 @@ export interface OpcoesColetaContornosChuva {
   atrasoRetentativa429Ms?: number;
   /** Registro de saúde das fontes; falhas de radar e de malha ficam gravadas no snapshot. */
   saude?: RegistroSaudeFontes;
+  /** Estado de saúde persistido no snapshot anterior para aplicação de backoff de 60 minutos. */
+  saudeFontesAnterior?: Record<string, EstadoFonteJson>;
+  /** Relógio em milissegundos injetável para testes determinísticos de backoff. */
+  agoraMs?: number;
 }
 
 /**
@@ -91,21 +96,38 @@ export async function coletarContornosChuvaAoVivo(
       : null;
 
     let malhaMeteo: GradeMesoescalaOpenMeteo;
-    try {
-      malhaMeteo = await coletarGradeMesoescalaOpenMeteo(regiao, {
-        urlOpenMeteoForecast: opcoes.urlOpenMeteoForecast,
-        atrasoRetentativa429Ms: opcoes.atrasoRetentativa429Ms,
-        saude,
-      });
-    } catch (erroMalha) {
-      if (mosaicoRadar === null && estacoesCemaden.length === 0) {
-        throw erroMalha;
-      }
-      saude?.registrarFalha("open_meteo_malha", erroMalha);
-      console.warn(
-        `[sincronizar-clima-picos] Malha Open-Meteo indisponível (${erroMalha}); mantendo observações físicas (radar/CEMADEN) com vento 0.`,
+    const backoffMalha = avaliarBackoffFalhaOpenMeteo(
+      opcoes.saudeFontesAnterior?.open_meteo_malha,
+      opcoes.agoraMs,
+    );
+    if (
+      backoffMalha.emBackoff &&
+      backoffMalha.verificadoEmOriginal &&
+      (mosaicoRadar !== null || estacoesCemaden.length > 0)
+    ) {
+      saude?.registrarFalhaPreservada(
+        "open_meteo_malha",
+        backoffMalha.verificadoEmOriginal,
+        backoffMalha.detalhePreservado,
       );
       malhaMeteo = criarGradeMesoescalaZerada(regiao);
+    } else {
+      try {
+        malhaMeteo = await coletarGradeMesoescalaOpenMeteo(regiao, {
+          urlOpenMeteoForecast: opcoes.urlOpenMeteoForecast,
+          atrasoRetentativa429Ms: opcoes.atrasoRetentativa429Ms,
+          saude,
+        });
+      } catch (erroMalha) {
+        if (mosaicoRadar === null && estacoesCemaden.length === 0) {
+          throw erroMalha;
+        }
+        saude?.registrarFalha("open_meteo_malha", erroMalha);
+        console.warn(
+          `[sincronizar-clima-picos] Malha Open-Meteo indisponível (${erroMalha}); mantendo observações físicas (radar/CEMADEN) com vento 0.`,
+        );
+        malhaMeteo = criarGradeMesoescalaZerada(regiao);
+      }
     }
 
     const rowsInt = Math.max(32, Math.min(136, Math.round(spanLat / 0.075) + 1));
@@ -393,4 +415,42 @@ export function associarPicosAsTempestadesAtivas(
     resultado[pico.id] = existentes;
   }
   return resultado;
+}
+
+/**
+ * Poda deterministicamente eventos de precipitação anteriores à janela móvel de `[dataReferenciaIso - diasPassados, dataReferenciaIso]`,
+ * impedindo acúmulo indefinido de datas antigas em `chuva_por_pico` durante janelas de contingência/backoff do histórico horário.
+ */
+export function podarChuvaPorPicoJanelaDias(
+  chuvaPorPico: Record<string, EventoChuvaJson[]>,
+  dataReferenciaIso: string,
+  diasPassados = 5,
+): Record<string, EventoChuvaJson[]> {
+  const partes = dataReferenciaIso.split("-").map(Number);
+  if (partes.length !== 3 || partes.some((n) => !Number.isFinite(n))) {
+    return chuvaPorPico;
+  }
+  const [ano, mes, dia] = partes;
+  const msReferencia = Date.UTC(ano, mes - 1, dia);
+  const dataMinimaIso = new Date(msReferencia - diasPassados * 86_400_000)
+    .toISOString()
+    .slice(0, 10);
+
+  const podado: Record<string, EventoChuvaJson[]> = {};
+  for (const [idPico, eventos] of Object.entries(chuvaPorPico)) {
+    if (!Array.isArray(eventos) || eventos.length === 0) continue;
+    const dentroJanela = eventos
+      .filter(
+        (ev) =>
+          typeof ev?.data === "string" &&
+          ev.data.length === 10 &&
+          ev.data >= dataMinimaIso &&
+          ev.data <= dataReferenciaIso,
+      )
+      .sort((a, b) => a.data.localeCompare(b.data));
+    if (dentroJanela.length > 0) {
+      podado[idPico] = dentroJanela;
+    }
+  }
+  return podado;
 }

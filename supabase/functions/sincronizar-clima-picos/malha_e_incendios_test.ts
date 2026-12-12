@@ -256,3 +256,96 @@ test(
     }
   },
 );
+
+test(
+  "Incêndios: sem NASA_FIRMS_MAP_KEY opera direto no INPE sem falha falsa; com chave configurada e erro HTTP na NASA registra falha e faz contingência para o INPE",
+  async () => {
+    let chamadasNasa = 0;
+    const servidor = http.createServer((req, res) => {
+      const u = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (u.pathname.startsWith("/api/area/csv/")) {
+        chamadasNasa++;
+        res.writeHead(403, { "content-type": "text/plain" });
+        res.end("Invalid MAP_KEY");
+        return;
+      }
+      if (u.pathname.startsWith("/inpe/focos_diario_br_")) {
+        res.writeHead(200, { "content-type": "text/csv" });
+        res.end(
+          [
+            "lat,lon,frp,satelite,confidence",
+            "-19.3400,-43.6200,19.0,NPP-375,nominal",
+            "-19.3490,-43.6280,15.5,NOAA-20,high",
+          ].join("\n"),
+        );
+        return;
+      }
+      if (u.pathname === "/v1/forecast") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            current: {
+              wind_speed_10m: 12,
+              wind_direction_10m: 90,
+              precipitation: 0,
+              rain: 0,
+              showers: 0,
+              weather_code: 0,
+            },
+          }),
+        );
+        return;
+      }
+      res.writeHead(404).end();
+    });
+
+    await new Promise<void>((r) => servidor.listen(0, "127.0.0.1", r));
+    const base = `http://127.0.0.1:${(servidor.address() as { port: number }).port}`;
+
+    try {
+      // 1. Sem chave configurada -> vai direto ao INPE sem registrar falha falsa em nasa_firms
+      const saudeSemChave = new RegistroSaudeFontes();
+      const bolhasSemChave = await coletarIncendiosFlorestaisContornos(
+        PICOS_MG,
+        "",
+        [],
+        saudeSemChave,
+        {
+          urlBaseNasaFirms: `${base}/api/area/csv`,
+          urlBaseInpe: `${base}/inpe`,
+          urlOpenMeteoForecast: `${base}/v1/forecast`,
+        },
+      );
+      assert.equal(chamadasNasa, 0);
+      assert.equal(bolhasSemChave.length, 1);
+      assert.equal(saudeSemChave.paraJson()["nasa_firms"], undefined);
+      assert.equal(saudeSemChave.paraJson()["inpe_bdqueimadas"]?.status, "ok");
+
+      // 2. Com chave configurada e erro HTTP 403 -> registra falha real em nasa_firms e usa contingência INPE
+      const saudeComChaveInvalida = new RegistroSaudeFontes();
+      const bolhasFallback = await coletarIncendiosFlorestaisContornos(
+        PICOS_MG,
+        "CHAVE_INVALIDA",
+        [],
+        saudeComChaveInvalida,
+        {
+          urlBaseNasaFirms: `${base}/api/area/csv`,
+          urlBaseInpe: `${base}/inpe`,
+          urlOpenMeteoForecast: `${base}/v1/forecast`,
+        },
+      );
+      assert.equal(chamadasNasa, 3);
+      assert.equal(bolhasFallback.length, 1);
+      assert.equal(
+        saudeComChaveInvalida.paraJson()["nasa_firms"]?.status,
+        "falha",
+      );
+      assert.equal(
+        saudeComChaveInvalida.paraJson()["inpe_bdqueimadas"]?.status,
+        "ok",
+      );
+    } finally {
+      servidor.close();
+    }
+  },
+);

@@ -80,9 +80,10 @@ Para o envio de códigos de autenticação (OTP de 6 dígitos) do Aresta Editor:
 
 As Edge Functions utilizam as seguintes variáveis de ambiente:
 
-* `GITHUB_BOT_TOKEN`: **(Obrigatório)** Token de acesso pessoal (PAT Fine-Grained ou Classic) ou de GitHub App com permissão de escrita (`Contents: Read & Write`, `Pull Requests: Read & Write`) no repositório `aresta-climb/aresta_db`.
-* `SUPABASE_URL`: **(Automático)** Injetada automaticamente pelo Supabase nas Edge Functions.
-* `SUPABASE_SECRET_KEYS`: **(Automático)** Dicionário JSON de chaves secretas injetado automaticamente pelo Supabase.
+* `GITHUB_BOT_TOKEN`: **(Obrigatório em `git-proxy`/`create-pr`)** Token de acesso pessoal ou de GitHub App com permissão de escrita (`Contents: Read & Write`, `Pull Requests: Read & Write`) no repositório `aresta-climb/aresta_db`.
+* `SENTRY_DSN`: **(Obrigatório em produção)** DSN de ingestão HTTP Envelope do Sentry usado por todas as Supabase Edge Functions e Cloudflare Workers (`relator_sentry.ts`) para reporte imediato de falhas críticas e alertas deduplicados de contingência.
+* `NASA_FIRMS_MAP_KEY`: **(Produção — `sincronizar-clima-picos`)** Chave da API NASA FIRMS para consulta direta aos 3 satélites polares `VIIRS 375m` (`SNPP`, `NOAA-20` e `NOAA-21`), com contingência monitorada para o catálogo diário `INPE BDQueimadas`.
+* `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY`: **(Automáticos)** Injetadas automaticamente pelo runtime do Supabase nas Edge Functions.
 
 ---
 

@@ -3,6 +3,7 @@
 
 import {
   type CotaAltimetricaDem,
+  type EstadoFonteJson,
   type EventoChuvaJson,
   type LinhaEstadoClimaPicos,
   type LinhaSnapshotAltimetriaPicos,
@@ -15,6 +16,7 @@ import {
 export interface EstadoClimaPersistido {
   chuvaPorPico: Record<string, EventoChuvaJson[]>;
   ultimoHistoricoMeteoEm: string | null;
+  saudeFontesAnterior: Record<string, EstadoFonteJson>;
 }
 
 /** Lê o snapshot de altimetria já consolidado no Supabase (`atual`, com fallback para `copia_seguranca`). */
@@ -113,18 +115,29 @@ export async function lerEstadoClimaExistenteSupabase(
       const brutoChuva = linhas[0].chuva_por_pico;
       const chuvaPorPico =
         brutoChuva && typeof brutoChuva === "object" ? brutoChuva : {};
-      const histFonte = linhas[0]?.saude_fontes?.open_meteo_historico;
+      const brutoSaude = linhas[0].saude_fontes;
+      const saudeFontesAnterior: Record<string, EstadoFonteJson> =
+        brutoSaude && typeof brutoSaude === "object" ? brutoSaude : {};
+      const histFonte = saudeFontesAnterior.open_meteo_historico;
       const ultimoHistoricoMeteoEm =
         histFonte?.status === "ok" &&
           typeof histFonte?.verificado_em === "string"
           ? histFonte.verificado_em
           : null;
-      if (Object.keys(chuvaPorPico).length > 0 || ultimoHistoricoMeteoEm) {
-        return { chuvaPorPico, ultimoHistoricoMeteoEm };
+      if (
+        Object.keys(chuvaPorPico).length > 0 ||
+        Object.keys(saudeFontesAnterior).length > 0 ||
+        ultimoHistoricoMeteoEm
+      ) {
+        return { chuvaPorPico, ultimoHistoricoMeteoEm, saudeFontesAnterior };
       }
     }
   }
-  return { chuvaPorPico: {}, ultimoHistoricoMeteoEm: null };
+  return {
+    chuvaPorPico: {},
+    ultimoHistoricoMeteoEm: null,
+    saudeFontesAnterior: {},
+  };
 }
 
 /** Invoca uma rota RPC PostgREST transacional no Supabase para rotacionar os slots `atual` -> `copia_seguranca`. */

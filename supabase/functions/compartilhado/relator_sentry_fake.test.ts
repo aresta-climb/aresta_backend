@@ -51,14 +51,20 @@ Deno.test("RelatorSentryFake: armazena evento com cabecalhos sanitizados e agend
   assertEquals(ev.nivel, "error");
 });
 
-Deno.test("RelatorSentryFake: preserva o nivel fatal quando informado nas opcoes", async () => {
+Deno.test("RelatorSentryFake: preserva os niveis warning e fatal quando informados nas opcoes", async () => {
   const fake = new RelatorSentryFake();
+  await fake.relatarErro(new Error("Fonte externa em contingencia"), {
+    dsn: "https://public@o1.ingest.sentry.io/123",
+    servico: "supabase-sincronizar-clima-picos",
+    nivel: "warning",
+  });
   await fake.relatarErro(new Error("Emergencia fatal"), {
     dsn: "https://public@o1.ingest.sentry.io/123",
     servico: "fixalog-worker",
     nivel: "fatal",
   });
-  assertEquals(fake.eventos[0].nivel, "fatal");
+  assertEquals(fake.eventos[0].nivel, "warning");
+  assertEquals(fake.eventos[1].nivel, "fatal");
 });
 
 Deno.test("RelatorSentryFake: ignora envio quando DSN esta vazio e respeita simularFalhaRede e limpar", async () => {

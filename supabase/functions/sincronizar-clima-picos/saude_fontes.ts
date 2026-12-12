@@ -2,19 +2,64 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import type { EstadoFonteJson } from "../../../aresta_api/openapi/generated/ts/clima.ts";
+import {
+  type InterfaceRelatorSentry,
+  obterDsnSentryPadrao,
+  relatarErroSentry,
+} from "../compartilhado/relator_sentry.ts";
 
 export type { EstadoFonteJson };
 
 /** Estado de uma fonte externa em uma execução do coletor. */
 export type StatusFonte = EstadoFonteJson["status"];
 
+/** Intervalo mínimo (`6 horas`) entre reenvios ao Sentry quando uma subfonte permanece degradada. */
+export const INTERVALO_BATIMENTO_PERSISTENCIA_SENTRY_MS = 6 * 60 * 60 * 1000;
+
 const PESO_STATUS: Record<StatusFonte, number> = { ok: 0, parcial: 1, falha: 2 };
+const REGEX_CARIMBO_ALERTA_SENTRY = /\s*\[alerta_sentry_em=([^\]]+)\]/g;
+const REGEX_EXTRAIR_ALERTA_SENTRY = /\[alerta_sentry_em=([^\]]+)\]/;
+
+export interface OpcoesReporteTransicoesSaudeSentry {
+  saudeAtual: RegistroSaudeFontes;
+  saudeAnterior: Record<string, EstadoFonteJson>;
+  relator?: InterfaceRelatorSentry;
+  dsn?: string;
+  servico?: string;
+  ambiente?: string;
+  agora?: Date;
+}
+
+/**
+ * Extrai o timestamp ISO-8601 do último envio ao Sentry embutido no campo `detalhe` de uma subfonte degradada.
+ */
+export function extrairUltimoAlertaSentryIso(detalhe?: string): string | null {
+  if (!detalhe) return null;
+  const correspondencia = REGEX_EXTRAIR_ALERTA_SENTRY.exec(detalhe);
+  if (!correspondencia) return null;
+  const iso = correspondencia[1].trim();
+  return Number.isFinite(Date.parse(iso)) ? iso : null;
+}
+
+/**
+ * Remove marcadores internos `[alerta_sentry_em=...]` para preservar a mensagem diagnóstica limpa.
+ */
+export function limparCarimboAlertaSentry(detalhe?: string): string {
+  if (!detalhe) return "";
+  return detalhe.replace(REGEX_CARIMBO_ALERTA_SENTRY, "").trim();
+}
+
+function anexarCarimboAlertaSentry(detalheLimpo: string, alertaIso: string): string {
+  return detalheLimpo.length > 0
+    ? `${detalheLimpo} [alerta_sentry_em=${alertaIso}]`
+    : `[alerta_sentry_em=${alertaIso}]`;
+}
 
 /**
  * Registro de saúde das fontes externas de uma execução do coletor.
  *
  * Existe para eliminar degradações silenciosas (Princípio VIII do `AGENTS.md`): toda falha
- * ou substituição de fonte fica gravada no snapshot e pode ser exibida no app e alertada.
+ * ou substituição de fonte fica gravada no snapshot, exposta aos clientes e reportada ao Sentry.
  * O pior status de uma fonte na execução prevalece — um sucesso posterior nunca apaga uma falha.
  */
 export class RegistroSaudeFontes {
@@ -53,6 +98,34 @@ export class RegistroSaudeFontes {
     this.registrar(fonte, "falha", detalhe);
   }
 
+  /**
+   * Preserva o `verificado_em` original de uma falha anterior durante a janela de backoff ativo,
+   * garantindo que a janela de espera expire exatamente após o prazo configurado.
+   */
+  registrarFalhaPreservada(
+    fonte: string,
+    verificadoEmIso: string,
+    detalhe: string,
+  ): void {
+    const anterior = this.estados.get(fonte);
+    if (anterior && PESO_STATUS[anterior.status] >= PESO_STATUS.falha) return;
+    this.estados.set(fonte, {
+      status: "falha",
+      verificado_em: verificadoEmIso,
+      detalhe,
+    });
+  }
+
+  /** Atualiza apenas o texto diagnóstico de uma fonte já registrada (ex.: anexando carimbo de alerta Sentry). */
+  atualizarDetalhe(fonte: string, novoDetalhe: string): void {
+    const atual = this.estados.get(fonte);
+    if (!atual) return;
+    this.estados.set(fonte, {
+      ...atual,
+      detalhe: novoDetalhe,
+    });
+  }
+
   possuiFalha(fonte: string): boolean {
     return this.estados.get(fonte)?.status === "falha";
   }
@@ -77,4 +150,89 @@ export class RegistroSaudeFontes {
       detalhe,
     });
   }
+}
+
+/**
+ * Reporta ao Sentry subfontes degradadas (`falha` ou `parcial`) imediatamente na transição de queda
+ * (`ok`/ausente -> degradado) e em batimentos espaçados a cada 6 horas caso a indisponibilidade persista,
+ * evitando tanto falhas silenciosas quanto exaustão da cota do Sentry em execuções de `pg_cron` de 10 minutos.
+ */
+export async function reportarTransicoesSaudeSentry(
+  opcoes: OpcoesReporteTransicoesSaudeSentry,
+): Promise<number> {
+  const agora = opcoes.agora ?? new Date();
+  const agoraIso = agora.toISOString();
+  const agoraMs = agora.getTime();
+  const servico = opcoes.servico ?? "supabase-sincronizar-clima-picos";
+  const dsn = obterDsnSentryPadrao(opcoes.dsn);
+  const atualJson = opcoes.saudeAtual.paraJson();
+  let alertasEnviados = 0;
+
+  for (const [fonte, estadoAtual] of Object.entries(atualJson)) {
+    if (estadoAtual.status === "ok") {
+      continue;
+    }
+
+    const detalheLimpo = limparCarimboAlertaSentry(estadoAtual.detalhe);
+    const anterior = opcoes.saudeAnterior[fonte];
+    const estavaDegradada = Boolean(anterior && anterior.status !== "ok");
+    const ultimoAlertaIso = estavaDegradada
+      ? extrairUltimoAlertaSentryIso(anterior?.detalhe)
+      : null;
+    const idadeUltimoAlertaMs = ultimoAlertaIso
+      ? agoraMs - Date.parse(ultimoAlertaIso)
+      : Infinity;
+
+    const deveAlertar =
+      !estavaDegradada ||
+      idadeUltimoAlertaMs >= INTERVALO_BATIMENTO_PERSISTENCIA_SENTRY_MS;
+
+    if (!deveAlertar && ultimoAlertaIso) {
+      opcoes.saudeAtual.atualizarDetalhe(
+        fonte,
+        anexarCarimboAlertaSentry(detalheLimpo, ultimoAlertaIso),
+      );
+      continue;
+    }
+
+    const transicao = !estavaDegradada ? "queda" : "persistencia_6h";
+    const erroAlerta = new Error(
+      `[${servico}] Subfonte '${fonte}' degradada (${estadoAtual.status}): ${
+        detalheLimpo || "sem detalhe"
+      }`,
+    );
+    const enviado = await relatarErroSentry(
+      erroAlerta,
+      {
+        dsn,
+        servico,
+        ambiente: opcoes.ambiente,
+        nivel: "warning",
+        tags: {
+          fonte,
+          status_fonte: estadoAtual.status,
+          transicao,
+        },
+        extras: {
+          fonte,
+          status: estadoAtual.status,
+          verificado_em: estadoAtual.verificado_em,
+          detalhe: detalheLimpo,
+        },
+      },
+      opcoes.relator,
+    );
+
+    if (enviado) {
+      alertasEnviados++;
+      opcoes.saudeAtual.atualizarDetalhe(
+        fonte,
+        anexarCarimboAlertaSentry(detalheLimpo, agoraIso),
+      );
+    } else {
+      opcoes.saudeAtual.atualizarDetalhe(fonte, detalheLimpo);
+    }
+  }
+
+  return alertasEnviados;
 }

@@ -13,7 +13,7 @@ import {
 test(
   "Leituras de slots falham explicitamente em erro HTTP (ex.: 403 sem GRANT) em vez de fingir que não há dados",
   async () => {
-    let modo: "negado" | "vazio" | "com_dados" = "negado";
+    let modo: "negado" | "vazio" | "com_dados" | "em_falha_sem_chuva" = "negado";
     const servidor = http.createServer((req, res) => {
       if (modo === "negado") {
         res.writeHead(403, { "content-type": "application/json" });
@@ -23,6 +23,28 @@ test(
       res.writeHead(200, { "content-type": "application/json" });
       if (modo === "vazio") {
         res.end("[]");
+        return;
+      }
+      if (modo === "em_falha_sem_chuva") {
+        res.end(
+          JSON.stringify([
+            {
+              chuva_por_pico: {},
+              saude_fontes: {
+                open_meteo_historico: {
+                  status: "falha",
+                  verificado_em: "2026-12-12T15:00:00.000Z",
+                  detalhe: "HTTP 429: Daily API request limit exceeded",
+                },
+                open_meteo_malha: {
+                  status: "falha",
+                  verificado_em: "2026-12-12T15:00:00.000Z",
+                  detalhe: "HTTP 429: Daily API request limit exceeded",
+                },
+              },
+            },
+          ]),
+        );
         return;
       }
       const url = req.url ?? "";
@@ -73,6 +95,7 @@ test(
       assert.deepEqual(await lerEstadoClimaExistenteSupabase(base, "chave"), {
         chuvaPorPico: {},
         ultimoHistoricoMeteoEm: null,
+        saudeFontesAnterior: {},
       });
 
       modo = "com_dados";
@@ -82,6 +105,31 @@ test(
       assert.deepEqual(await lerEstadoClimaExistenteSupabase(base, "chave"), {
         chuvaPorPico: { cipo: [{ data: "2026-12-06", mm: 14.2 }] },
         ultimoHistoricoMeteoEm: "2026-12-06T20:00:00.000Z",
+        saudeFontesAnterior: {
+          open_meteo_historico: {
+            status: "ok",
+            verificado_em: "2026-12-06T20:00:00.000Z",
+            detalhe: "31 picos",
+          },
+        },
+      });
+
+      modo = "em_falha_sem_chuva";
+      assert.deepEqual(await lerEstadoClimaExistenteSupabase(base, "chave"), {
+        chuvaPorPico: {},
+        ultimoHistoricoMeteoEm: null,
+        saudeFontesAnterior: {
+          open_meteo_historico: {
+            status: "falha",
+            verificado_em: "2026-12-12T15:00:00.000Z",
+            detalhe: "HTTP 429: Daily API request limit exceeded",
+          },
+          open_meteo_malha: {
+            status: "falha",
+            verificado_em: "2026-12-12T15:00:00.000Z",
+            detalhe: "HTTP 429: Daily API request limit exceeded",
+          },
+        },
       });
     } finally {
       servidor.close();
