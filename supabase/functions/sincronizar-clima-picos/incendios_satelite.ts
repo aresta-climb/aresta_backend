@@ -77,8 +77,6 @@ export async function coletarIncendiosFlorestaisContornos(
         `[sincronizar-clima-picos] NASA FIRMS indisponível (${erroNasa}); usando INPE BDQueimadas (registrado em saude_fontes).`,
       );
     }
-  } else {
-    saude?.registrarFalha("nasa_firms", "NASA_FIRMS_MAP_KEY não configurada");
   }
 
   if (usarInpe) {
@@ -342,7 +340,10 @@ async function buscarFocosNasaFirmsViirs(
           headers: { "User-Agent": "ArestaSupabaseClimaSync/2.5" },
         });
         if (!resp.ok) {
-          throw new Error(`${sensor} HTTP ${resp.status}`);
+          const corpo = (await resp.text()).trim().replace(/\s+/g, " ").slice(0, 120);
+          throw new Error(
+            `${sensor} HTTP ${resp.status}${corpo ? `: ${corpo}` : ""}`,
+          );
         }
         const csv = await resp.text();
         return extrairFocosDeCsv(

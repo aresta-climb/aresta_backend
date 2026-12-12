@@ -15,7 +15,7 @@ export interface OpcoesRelatoSentry {
   dsn?: string;
   servico: string;
   ambiente?: string;
-  nivel?: "error" | "fatal";
+  nivel?: "warning" | "error" | "fatal";
   requisicao?: Request;
   tags?: Record<string, string>;
   extras?: Record<string, unknown>;
@@ -32,7 +32,7 @@ export interface EventoCapturadoSentry {
   pilha?: string;
   servico: string;
   ambiente: string;
-  nivel: "error" | "fatal";
+  nivel: "warning" | "error" | "fatal";
   urlRequisicao?: string;
   metodoRequisicao?: string;
   cabecalhosSanitizados?: Record<string, string>;

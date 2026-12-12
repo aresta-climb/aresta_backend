@@ -3,7 +3,13 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { RegistroSaudeFontes } from "./saude_fontes.ts";
+import { RelatorSentryFake } from "../compartilhado/relator_sentry_fake.ts";
+import {
+  extrairUltimoAlertaSentryIso,
+  limparCarimboAlertaSentry,
+  RegistroSaudeFontes,
+  reportarTransicoesSaudeSentry,
+} from "./saude_fontes.ts";
 
 test(
   "RegistroSaudeFontes registra sucesso, falha e degradação parcial com horário e mensagem, sem perder a primeira falha",
@@ -50,5 +56,172 @@ test(
       "cobertura_radar",
       "nasa_firms",
     ]);
+  },
+);
+
+test(
+  "registrarFalhaPreservada mantém verificado_em original do início do backoff sem sobrescrever falha prévia",
+  () => {
+    const registro = new RegistroSaudeFontes(
+      () => new Date("2026-12-12T15:30:00Z"),
+    );
+    registro.registrarFalhaPreservada(
+      "open_meteo_malha",
+      "2026-12-12T15:00:00.000Z",
+      "backoff ativo (30 min < 60 min): HTTP 429 Daily API request limit exceeded",
+    );
+    registro.registrarSucesso("open_meteo_malha", "ignorado");
+
+    assert.deepEqual(registro.paraJson()["open_meteo_malha"], {
+      status: "falha",
+      verificado_em: "2026-12-12T15:00:00.000Z",
+      detalhe:
+        "backoff ativo (30 min < 60 min): HTTP 429 Daily API request limit exceeded",
+    });
+  },
+);
+
+test(
+  "reportarTransicoesSaudeSentry alerta na transição de queda, suprime duplicatas abaixo de 6h e reemite batimento após 6h",
+  async () => {
+    const sentryFake = new RelatorSentryFake();
+    const dsn = "https://chave@o1.ingest.sentry.io/999";
+
+    // Ciclo 1 (10:00Z): transição ok -> falha dispara alerta imediato ("queda") e grava carimbo
+    const t0 = new Date("2026-12-12T10:00:00.000Z");
+    const saudeCiclo1 = new RegistroSaudeFontes(() => t0);
+    saudeCiclo1.registrarSucesso("radar_rainviewer", "24 tiles");
+    saudeCiclo1.registrarFalha(
+      "open_meteo_malha",
+      new Error("HTTP 429: Daily API request limit exceeded"),
+    );
+
+    const enviados1 = await reportarTransicoesSaudeSentry({
+      saudeAtual: saudeCiclo1,
+      saudeAnterior: {
+        open_meteo_malha: {
+          status: "ok",
+          verificado_em: "2026-12-12T09:50:00.000Z",
+          detalhe: "36 pontos",
+        },
+      },
+      relator: sentryFake,
+      dsn,
+      agora: t0,
+    });
+
+    assert.equal(enviados1, 1);
+    assert.equal(sentryFake.eventos.length, 1);
+    assert.equal(sentryFake.eventos[0].nivel, "warning");
+    assert.equal(
+      sentryFake.eventos[0].servico,
+      "supabase-sincronizar-clima-picos",
+    );
+    assert.deepEqual(sentryFake.eventos[0].tags, {
+      fonte: "open_meteo_malha",
+      status_fonte: "falha",
+      transicao: "queda",
+    });
+    assert.equal(
+      extrairUltimoAlertaSentryIso(
+        saudeCiclo1.paraJson()["open_meteo_malha"].detalhe,
+      ),
+      "2026-12-12T10:00:00.000Z",
+    );
+
+    // Ciclo 2 (10:20Z, 20 min depois): falha persiste em backoff -> NÃO envia alerta duplicado e preserva carimbo 10:00Z
+    const t1 = new Date("2026-12-12T10:20:00.000Z");
+    const saudeCiclo2 = new RegistroSaudeFontes(() => t1);
+    saudeCiclo2.registrarFalhaPreservada(
+      "open_meteo_malha",
+      "2026-12-12T10:00:00.000Z",
+      "backoff 60m ativo: HTTP 429",
+    );
+
+    const enviados2 = await reportarTransicoesSaudeSentry({
+      saudeAtual: saudeCiclo2,
+      saudeAnterior: saudeCiclo1.paraJson(),
+      relator: sentryFake,
+      dsn,
+      agora: t1,
+    });
+
+    assert.equal(enviados2, 0);
+    assert.equal(sentryFake.eventos.length, 1);
+    assert.equal(
+      extrairUltimoAlertaSentryIso(
+        saudeCiclo2.paraJson()["open_meteo_malha"].detalhe,
+      ),
+      "2026-12-12T10:00:00.000Z",
+    );
+    assert.equal(
+      limparCarimboAlertaSentry(
+        saudeCiclo2.paraJson()["open_meteo_malha"].detalhe,
+      ),
+      "backoff 60m ativo: HTTP 429",
+    );
+
+    // Ciclo 3 (16:05Z, > 6h depois): falha ainda persiste -> reemite batimento "persistencia_6h" e atualiza carimbo
+    const t2 = new Date("2026-12-12T16:05:00.000Z");
+    const saudeCiclo3 = new RegistroSaudeFontes(() => t2);
+    saudeCiclo3.registrarFalha(
+      "open_meteo_malha",
+      new Error("HTTP 429: Daily API request limit exceeded"),
+    );
+
+    const enviados3 = await reportarTransicoesSaudeSentry({
+      saudeAtual: saudeCiclo3,
+      saudeAnterior: saudeCiclo2.paraJson(),
+      relator: sentryFake,
+      dsn,
+      agora: t2,
+    });
+
+    assert.equal(enviados3, 1);
+    assert.equal(sentryFake.eventos.length, 2);
+    assert.equal(sentryFake.eventos[1].tags["transicao"], "persistencia_6h");
+    assert.equal(
+      extrairUltimoAlertaSentryIso(
+        saudeCiclo3.paraJson()["open_meteo_malha"].detalhe,
+      ),
+      "2026-12-12T16:05:00.000Z",
+    );
+
+    // Ciclo 4 (17:10Z): fonte se recupera para "ok" -> remove qualquer carimbo Sentry, rearmando próximas quedas
+    const t3 = new Date("2026-12-12T17:10:00.000Z");
+    const saudeCiclo4 = new RegistroSaudeFontes(() => t3);
+    saudeCiclo4.registrarSucesso("open_meteo_malha", "36 pontos");
+    const enviados4 = await reportarTransicoesSaudeSentry({
+      saudeAtual: saudeCiclo4,
+      saudeAnterior: saudeCiclo3.paraJson(),
+      relator: sentryFake,
+      dsn,
+      agora: t3,
+    });
+    assert.equal(enviados4, 0);
+    assert.equal(
+      extrairUltimoAlertaSentryIso(
+        saudeCiclo4.paraJson()["open_meteo_malha"].detalhe,
+      ),
+      null,
+    );
+
+    // Sem DSN configurado (modo dev local), não grava carimbo falso de envio e trata carimbos inválidos com segurança
+    const saudeSemDsn = new RegistroSaudeFontes(() => t3);
+    saudeSemDsn.registrarParcial("cobertura_radar", "");
+    const enviadosSemDsn = await reportarTransicoesSaudeSentry({
+      saudeAtual: saudeSemDsn,
+      saudeAnterior: {},
+      relator: sentryFake,
+      dsn: "",
+      agora: t3,
+    });
+    assert.equal(enviadosSemDsn, 0);
+    assert.equal(saudeSemDsn.paraJson()["cobertura_radar"].detalhe, "");
+    assert.equal(
+      extrairUltimoAlertaSentryIso("[alerta_sentry_em=data-invalida]"),
+      null,
+    );
+    assert.equal(limparCarimboAlertaSentry(undefined), "");
   },
 );
