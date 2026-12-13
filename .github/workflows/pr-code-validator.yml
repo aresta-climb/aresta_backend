@@ -86,3 +86,25 @@ jobs:
             supabase/functions/compartilhado/validador_cabecalhos_spdx_test.ts
           deno test -A --config supabase/functions/deno.json \
             "cloudflare/${{ matrix.worker }}/test/"
+
+  validacao-geral:
+    name: Validação Geral do Backend (PR)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs:
+      - governanca
+      - testar-supabase-functions
+      - testar-cloudflare-workers
+    if: always()
+    steps:
+      - name: Verificar Resultado de Todos os Jobs
+        env:
+          RES_GOV: ${{ needs.governanca.result }}
+          RES_FN: ${{ needs.testar-supabase-functions.result }}
+          RES_WK: ${{ needs.testar-cloudflare-workers.result }}
+        run: |
+          echo "governanca=$RES_GOV | supabase-functions=$RES_FN | cloudflare-workers=$RES_WK"
+          if [ "$RES_GOV" != "success" ] || [ "$RES_FN" != "success" ] || [ "$RES_WK" != "success" ]; then
+            echo "::error::Uma ou mais checagens obrigatórias do backend falharam."
+            exit 1
+          fi
