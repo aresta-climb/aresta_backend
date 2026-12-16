@@ -13,6 +13,10 @@ import type { RegistroSaudeFontes } from "./saude_fontes.ts";
 export interface MetadadosRadarAoVivo {
   host: string;
   caminhoQuadroAtual: string;
+  /** Quadro de ~20 min antes (ou o imediatamente anterior), usado para medir o deslocamento das células. */
+  caminhoQuadroAnterior: string | null;
+  /** Intervalo real (minutos) entre o quadro anterior e o atual, a partir dos campos `time`. */
+  intervaloMinutos: number | null;
 }
 
 /** Mosaico regional decodificado de refletividade (`mm/h`) e máscara física de alcance de radares Doppler. */
@@ -59,7 +63,21 @@ export async function carregarMetadadosRadarRainViewer(
     const ultimo = quadrosPassados[quadrosPassados.length - 1];
     const caminho = String(ultimo?.path ?? "");
     if (!caminho) throw new Error("Quadro de radar sem caminho");
-    return { host, caminhoQuadroAtual: caminho };
+    const anterior = quadrosPassados.length >= 3
+      ? quadrosPassados[quadrosPassados.length - 3]
+      : quadrosPassados.length === 2
+      ? quadrosPassados[0]
+      : null;
+    const caminhoAnterior = anterior ? String(anterior?.path ?? "") : "";
+    const intervaloSegundos = Number(ultimo?.time) - Number(anterior?.time);
+    return {
+      host,
+      caminhoQuadroAtual: caminho,
+      caminhoQuadroAnterior: caminhoAnterior || null,
+      intervaloMinutos: caminhoAnterior && intervaloSegundos > 0
+        ? intervaloSegundos / 60
+        : null,
+    };
   } catch (erro) {
     saude?.registrarFalha("radar_rainviewer", erro);
     console.warn(
@@ -72,6 +90,8 @@ export async function carregarMetadadosRadarRainViewer(
 /**
  * Baixa e decodifica com concorrência controlada os tiles de refletividade `z=7` (`~1,1 km/px`)
  * e a máscara leve `z=5` de cobertura física das estações de radar (`DECEA/REDEMET` + `CEMADEN`).
+ * `opcoes.caminhoQuadro` permite carregar outro quadro (ex.: o anterior) registrando sua saúde
+ * sob `opcoes.chaveSaude`.
  */
 export async function carregarMosaicoRadarRegiao(
   meta: MetadadosRadarAoVivo,
@@ -79,7 +99,10 @@ export async function carregarMosaicoRadarRegiao(
   cacheCompartilhado: Map<string, Float32Array>,
   cacheCoberturaCompartilhado: Map<string, Uint8Array> = new Map(),
   saude?: RegistroSaudeFontes,
+  opcoes: { caminhoQuadro?: string; chaveSaude?: string } = {},
 ): Promise<MosaicoRadarRegiao | null> {
+  const caminhoQuadro = opcoes.caminhoQuadro ?? meta.caminhoQuadroAtual;
+  const chaveSaude = opcoes.chaveSaude ?? "radar_rainviewer";
   const z = ZOOM_RADAR_RAINVIEWER;
   const maxTile = (1 << z) - 1;
   const txMin = Math.max(0, Math.min(maxTile, lonParaTileX(regiao.minLon, z)));
@@ -120,7 +143,7 @@ export async function carregarMosaicoRadarRegiao(
   const tarefasDownload: Array<() => Promise<void>> = [
     ...chavesRadarPendentes.map(({ chave, tx, ty }) => async () => {
       try {
-        const url = `${meta.host}${meta.caminhoQuadroAtual}/256/${z}/${tx}/${ty}/2/1_0.png`;
+        const url = `${meta.host}${caminhoQuadro}/256/${z}/${tx}/${ty}/2/1_0.png`;
         const resp = await fetch(url, {
           headers: { "User-Agent": "ArestaSupabaseClimaSync/2.4" },
         });
@@ -163,15 +186,15 @@ export async function carregarMosaicoRadarRegiao(
   const totalRadar = chavesRadarPendentes.length;
   if (totalRadar > 0) {
     if (falhasRadar === 0) {
-      saude?.registrarSucesso("radar_rainviewer", `${totalRadar} tiles z=${z}`);
+      saude?.registrarSucesso(chaveSaude, `${totalRadar} tiles z=${z}`);
     } else if (falhasRadar < totalRadar) {
       saude?.registrarParcial(
-        "radar_rainviewer",
+        chaveSaude,
         `${falhasRadar} de ${totalRadar} tiles de radar falharam`,
       );
     } else {
       saude?.registrarFalha(
-        "radar_rainviewer",
+        chaveSaude,
         `todos os ${totalRadar} tiles de radar falharam`,
       );
     }

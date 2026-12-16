@@ -1,14 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
 // SPDX-License-Identifier: MPL-2.0
 
-import {
-  type AmostraGradeClima,
-  avaliarBackoffFalhaOpenMeteo,
-  coletarGradeMesoescalaOpenMeteo,
-  criarGradeMesoescalaZerada,
-  type GradeMesoescalaOpenMeteo,
-  interpolarGradeMesoescalaOpenMeteo,
-} from "./cliente_open_meteo.ts";
+import { medirDeslocamentoCelula } from "./deslocamento_radar.ts";
 import {
   agruparRegioesSinoticas,
   arredondar,
@@ -27,11 +20,11 @@ import {
   amostrarRadarComCobertura,
   carregarMetadadosRadarRainViewer,
   carregarMosaicoRadarRegiao,
+  type MosaicoRadarRegiao,
 } from "./radar_chuva_rainviewer.ts";
-import type { EstadoFonteJson, RegistroSaudeFontes } from "./saude_fontes.ts";
+import type { RegistroSaudeFontes } from "./saude_fontes.ts";
 import {
   type BolhaChuvaJson,
-  type EventoChuvaJson,
   LIMIAR_FRENTE_AO_VIVO_MM_H,
   LIMIAR_NUCLEO_EXTREMO_MM_H,
   LIMIAR_NUCLEO_FORTE_MM_H,
@@ -42,24 +35,20 @@ import {
 
 export interface OpcoesColetaContornosChuva {
   urlRainViewerMapas?: string;
-  urlOpenMeteoForecast?: string;
   /** Leituras físicas recentes de pluviômetros telemétricos CEMADEN para cobrir chuva rasa sob feixe alto. */
   estacoesCemaden?: ReadonlyArray<EstacaoPluviometricaCemaden>;
-  /** Atraso antes de 1 retentativa quando o Open-Meteo retorna HTTP 429. */
-  atrasoRetentativa429Ms?: number;
-  /** Registro de saúde das fontes; falhas de radar e de malha ficam gravadas no snapshot. */
+  /** Registro de saúde das fontes; falhas de radar ficam gravadas no snapshot. */
   saude?: RegistroSaudeFontes;
-  /** Estado de saúde persistido no snapshot anterior para aplicação de backoff de 60 minutos. */
-  saudeFontesAnterior?: Record<string, EstadoFonteJson>;
-  /** Relógio em milissegundos injetável para testes determinísticos de backoff. */
-  agoraMs?: number;
 }
 
 /**
- * Extrai contornos vetoriais precisos de chuva ao vivo fundindo observações físicas:
- * 1. Radar Doppler terrestre (`RainViewer z=7`, `~1,1 km/px`) com ciência da altura do feixe (`z=5`),
- * 2. Pluviômetros telemétricos de báscula em solo (`CEMADEN`, leituras de 10 min via IDW contido), e
- * 3. Malha mesoescala `Open-Meteo` exclusivamente para vento a 10 m, zonas cegas e franja de feixe alto.
+ * Extrai contornos vetoriais de chuva ao vivo exclusivamente a partir de observações físicas
+ * (PEA-0015, sem modelo de previsão):
+ * 1. Radar Doppler terrestre (`RainViewer z=7`, `~1,1 km/px`) onde há cobertura física de radar;
+ * 2. Pluviômetros telemétricos em solo (`CEMADEN`, leituras de 10 min via IDW contido).
+ *
+ * O deslocamento de cada célula é medido por correlação entre o quadro atual e o quadro de
+ * ~20 min antes; sem medição confiável, `fonte_deslocamento = indisponivel`.
  */
 export async function coletarContornosChuvaAoVivo(
   picos: PicoCoordenada[],
@@ -74,7 +63,14 @@ export async function coletarContornosChuvaAoVivo(
     urlMapasRadar,
     saude,
   );
+  if (metadadosRadar && !metadadosRadar.caminhoQuadroAnterior) {
+    saude?.registrarFalha(
+      "radar_quadro_anterior",
+      "catálogo do radar sem quadro anterior; deslocamento indisponível",
+    );
+  }
   const cacheTilesRadar = new Map<string, Float32Array>();
+  const cacheTilesRadarAnterior = new Map<string, Float32Array>();
   const cacheCoberturaRadar = new Map<string, Uint8Array>();
   const candidatosGlobais: Array<{
     bolha: Omit<BolhaChuvaJson, "id">;
@@ -87,48 +83,27 @@ export async function coletarContornosChuvaAoVivo(
 
     const mosaicoRadar = metadadosRadar
       ? await carregarMosaicoRadarRegiao(
+        metadadosRadar,
+        regiao,
+        cacheTilesRadar,
+        cacheCoberturaRadar,
+        saude,
+      )
+      : null;
+    const mosaicoAnterior =
+      mosaicoRadar && metadadosRadar?.caminhoQuadroAnterior
+        ? await carregarMosaicoRadarRegiao(
           metadadosRadar,
           regiao,
-          cacheTilesRadar,
+          cacheTilesRadarAnterior,
           cacheCoberturaRadar,
           saude,
+          {
+            caminhoQuadro: metadadosRadar.caminhoQuadroAnterior,
+            chaveSaude: "radar_quadro_anterior",
+          },
         )
-      : null;
-
-    let malhaMeteo: GradeMesoescalaOpenMeteo;
-    const backoffMalha = avaliarBackoffFalhaOpenMeteo(
-      opcoes.saudeFontesAnterior?.open_meteo_malha,
-      opcoes.agoraMs,
-    );
-    if (
-      backoffMalha.emBackoff &&
-      backoffMalha.verificadoEmOriginal &&
-      (mosaicoRadar !== null || estacoesCemaden.length > 0)
-    ) {
-      saude?.registrarFalhaPreservada(
-        "open_meteo_malha",
-        backoffMalha.verificadoEmOriginal,
-        backoffMalha.detalhePreservado,
-      );
-      malhaMeteo = criarGradeMesoescalaZerada(regiao);
-    } else {
-      try {
-        malhaMeteo = await coletarGradeMesoescalaOpenMeteo(regiao, {
-          urlOpenMeteoForecast: opcoes.urlOpenMeteoForecast,
-          atrasoRetentativa429Ms: opcoes.atrasoRetentativa429Ms,
-          saude,
-        });
-      } catch (erroMalha) {
-        if (mosaicoRadar === null && estacoesCemaden.length === 0) {
-          throw erroMalha;
-        }
-        saude?.registrarFalha("open_meteo_malha", erroMalha);
-        console.warn(
-          `[sincronizar-clima-picos] Malha Open-Meteo indisponível (${erroMalha}); mantendo observações físicas (radar/CEMADEN) com vento 0.`,
-        );
-        malhaMeteo = criarGradeMesoescalaZerada(regiao);
-      }
-    }
+        : null;
 
     const rowsInt = Math.max(32, Math.min(136, Math.round(spanLat / 0.075) + 1));
     const colsInt = Math.max(32, Math.min(136, Math.round(spanLon / 0.075) + 1));
@@ -142,72 +117,49 @@ export async function coletarContornosChuvaAoVivo(
     for (let r = 0; r < R; r++) latsGrade.push(regiao.minLat + (r - 1) * passoLat);
     for (let c = 0; c < C; c++) lonsGrade.push(regiao.minLon + (c - 1) * passoLon);
 
-    const campoFino: AmostraGradeClima[][] = Array.from({ length: R }, () =>
-      Array.from({ length: C }, () => ({
-        mmHora: 0,
-        tempestadeSeveraMmHora: 0,
-        ventoWx: 0,
-        ventoWy: 0,
-      })),
-    );
+    const gradeZerada = () =>
+      Array.from({ length: R }, () => new Array<number>(C).fill(0));
+    const campoFino = gradeZerada();
+    const radarAtual = gradeZerada();
+    const radarAnterior = gradeZerada();
+
+    const amostrarRadar = (
+      mosaico: MosaicoRadarRegiao,
+      lat: number,
+      lon: number,
+    ) => amostrarRadarComCobertura(mosaico, lat, lon, passoLat * 0.5, passoLon * 0.5);
 
     for (let r = 1; r <= rowsInt; r++) {
       const lat = latsGrade[r];
       for (let c = 1; c <= colsInt; c++) {
         const lon = lonsGrade[c];
-        const interp = interpolarGradeMesoescalaOpenMeteo(malhaMeteo, lat, lon);
         const mmPluviometroSolo = interpolarChuvaPluviometrosCemaden(
           estacoesCemaden,
           lat,
           lon,
         );
         if (mosaicoRadar) {
-          const amostraRadar = amostrarRadarComCobertura(
-            mosaicoRadar,
-            lat,
-            lon,
-            passoLat * 0.5,
-            passoLon * 0.5,
-          );
-          const mmRadarOuMeteo = amostraRadar.cobertoPorRadar
-            ? amostraRadar.mmHora > 0
-              ? amostraRadar.mmHora
-              : amostraRadar.coberturaBaixaAltitude
-                ? interp.tempestadeSeveraMmHora >= 2.2
-                  ? interp.tempestadeSeveraMmHora * 0.80
-                  : 0
-                : interp.mmHora * 0.85
-            : Math.max(amostraRadar.mmHora, interp.mmHora * 0.85);
-          campoFino[r][c] = {
-            mmHora: Math.max(mmRadarOuMeteo, mmPluviometroSolo),
-            tempestadeSeveraMmHora: interp.tempestadeSeveraMmHora,
-            ventoWx: interp.ventoWx,
-            ventoWy: interp.ventoWy,
-          };
-        } else {
-          campoFino[r][c] = {
-            ...interp,
-            mmHora: Math.max(interp.mmHora, mmPluviometroSolo),
-          };
+          // Leitura observada do radar; onde não há cobertura física, a amostra é 0 e apenas
+          // os pluviômetros contribuem (nenhuma estimativa de modelo)
+          radarAtual[r][c] = amostrarRadar(mosaicoRadar, lat, lon).mmHora;
         }
+        if (mosaicoAnterior) {
+          radarAnterior[r][c] = amostrarRadar(mosaicoAnterior, lat, lon).mmHora;
+        }
+        campoFino[r][c] = Math.max(radarAtual[r][c], mmPluviometroSolo);
       }
     }
 
-    const matrizSuave: number[][] = Array.from({ length: R }, () =>
-      new Array<number>(C).fill(0),
-    );
+    const matrizSuave = gradeZerada();
     for (let r = 1; r < R - 1; r++) {
       for (let c = 1; c < C - 1; c++) {
-        const centro = campoFino[r][c].mmHora;
-        if (centro <= 0.05) {
-          matrizSuave[r][c] = 0;
-          continue;
-        }
+        const centro = campoFino[r][c];
+        if (centro <= 0.05) continue;
         const mediaCardinais =
-          (campoFino[r - 1][c].mmHora +
-            campoFino[r + 1][c].mmHora +
-            campoFino[r][c - 1].mmHora +
-            campoFino[r][c + 1].mmHora) *
+          (campoFino[r - 1][c] +
+            campoFino[r + 1][c] +
+            campoFino[r][c - 1] +
+            campoFino[r][c + 1]) *
           0.25;
         matrizSuave[r][c] = Math.max(
           centro * 0.96,
@@ -276,49 +228,45 @@ export async function coletarContornosChuvaAoVivo(
       let somaPeso = 0;
       let somaLat = 0;
       let somaLon = 0;
-      let somaWx = 0;
-      let somaWy = 0;
+      const mascaraCelula: Array<[number, number]> = [];
 
       for (let r = rIni; r <= rFim; r++) {
         for (let c = cIni; c <= cFim; c++) {
           const lon = lonsGrade[c];
           const lat = latsGrade[r];
           if (!pontoEmPoligono(lon, lat, contornoSuave)) continue;
-          const val = Math.max(matrizSuave[r][c], campoFino[r][c].mmHora);
+          mascaraCelula.push([r, c]);
+          const val = Math.max(matrizSuave[r][c], campoFino[r][c]);
           if (val > picoMmH) picoMmH = val;
           const peso = Math.max(0.1, val);
           somaPeso += peso;
           somaLat += lat * peso;
           somaLon += lon * peso;
-          somaWx += campoFino[r][c].ventoWx * peso;
-          somaWy += campoFino[r][c].ventoWy * peso;
         }
       }
 
       if (somaPeso <= 0) {
         const centroide = calcularCentroideAnel(contornoSuave);
-        const interpCentro = interpolarGradeMesoescalaOpenMeteo(
-          malhaMeteo,
-          centroide[1],
-          centroide[0],
-        );
         somaLon = centroide[0];
         somaLat = centroide[1];
-        somaWx = interpCentro.ventoWx;
-        somaWy = interpCentro.ventoWy;
         somaPeso = 1;
         picoMmH = Math.max(picoMmH, LIMIAR_FRENTE_AO_VIVO_MM_H + 0.08);
       }
 
       const latCentro = arredondar(somaLat / somaPeso, 4);
       const lonCentro = arredondar(somaLon / somaPeso, 4);
-      const mediaWx = somaWx / somaPeso;
-      const mediaWy = somaWy / somaPeso;
-      const velMedia = Math.hypot(mediaWx, mediaWy);
-      const rumoGraus =
-        velMedia > 0.2
-          ? (((Math.atan2(mediaWx, mediaWy) * 180) / Math.PI) + 360) % 360
-          : 0;
+
+      const deslocamento = mosaicoAnterior && metadadosRadar?.intervaloMinutos
+        ? medirDeslocamentoCelula({
+          campoAtual: radarAtual,
+          campoAnterior: radarAnterior,
+          mascara: mascaraCelula,
+          passoLatGraus: passoLat,
+          passoLonGraus: passoLon,
+          latReferencia: latCentro,
+          intervaloMinutos: metadadosRadar.intervaloMinutos,
+        })
+        : { fonte: "indisponivel" as const, rumoGraus: 0, velocidadeKmh: 0 };
 
       const nucleosInternos: ParLonLat[][] = [];
       for (const nucBruto of contornosNucleos) {
@@ -347,8 +295,12 @@ export async function coletarContornosChuvaAoVivo(
         lat: latCentro,
         lon: lonCentro,
         intensidade_mm_h: arredondar(picoMmH, 2),
-        vento_rumo_graus: arredondar(rumoGraus, 1),
-        vento_kmh: velMedia > 0.2 ? arredondar(velMedia, 1) : 0,
+        // Campos depreciados (PEA-0015, Etapa 1): espelham o deslocamento medido pelo radar
+        vento_rumo_graus: deslocamento.rumoGraus,
+        vento_kmh: deslocamento.velocidadeKmh,
+        deslocamento_rumo_graus: deslocamento.rumoGraus,
+        deslocamento_kmh: deslocamento.velocidadeKmh,
+        fonte_deslocamento: deslocamento.fonte,
         contorno_externo: contornoSuave,
       };
       if (nucleosInternos.length > 0) {
@@ -366,91 +318,4 @@ export async function coletarContornosChuvaAoVivo(
     id: `tempestade_${idx + 1}`,
     ...item.bolha,
   }));
-}
-
-/**
- * Vincula eventos recentes de precipitação ao ID da tempestade ao vivo que cobre a coordenada do pico,
- * registrando também pancadas convectivas locais detectadas pelo radar Doppler `z=7` ou pluviômetros.
- */
-export function associarPicosAsTempestadesAtivas(
-  picos: PicoCoordenada[],
-  chuvaPorPico: Record<string, EventoChuvaJson[]>,
-  bolhas: BolhaChuvaJson[],
-  dataReferenciaIso: string,
-): Record<string, EventoChuvaJson[]> {
-  if (bolhas.length === 0) return chuvaPorPico;
-
-  const resultado: Record<string, EventoChuvaJson[]> = { ...chuvaPorPico };
-  for (const pico of picos) {
-    const encontrada = bolhas.find((b) =>
-      pontoEmPoligono(pico.longitude, pico.latitude, b.contorno_externo),
-    );
-    if (!encontrada) continue;
-
-    const existentes = resultado[pico.id] ? [...resultado[pico.id]] : [];
-    const mmRadarEstimado = arredondar(
-      Math.max(1.5, encontrada.intensidade_mm_h * 0.5),
-      1,
-    );
-    let atualizouHoje = false;
-    for (let i = 0; i < existentes.length; i++) {
-      if (existentes[i].data === dataReferenciaIso) {
-        existentes[i] = {
-          ...existentes[i],
-          mm: Math.max(existentes[i].mm, mmRadarEstimado),
-          bolha_id: encontrada.id,
-        };
-        atualizouHoje = true;
-      } else if (!existentes[i].bolha_id) {
-        existentes[i] = { ...existentes[i], bolha_id: encontrada.id };
-      }
-    }
-    if (!atualizouHoje) {
-      existentes.push({
-        data: dataReferenciaIso,
-        mm: mmRadarEstimado,
-        bolha_id: encontrada.id,
-      });
-    }
-    resultado[pico.id] = existentes;
-  }
-  return resultado;
-}
-
-/**
- * Poda deterministicamente eventos de precipitação anteriores à janela móvel de `[dataReferenciaIso - diasPassados, dataReferenciaIso]`,
- * impedindo acúmulo indefinido de datas antigas em `chuva_por_pico` durante janelas de contingência/backoff do histórico horário.
- */
-export function podarChuvaPorPicoJanelaDias(
-  chuvaPorPico: Record<string, EventoChuvaJson[]>,
-  dataReferenciaIso: string,
-  diasPassados = 5,
-): Record<string, EventoChuvaJson[]> {
-  const partes = dataReferenciaIso.split("-").map(Number);
-  if (partes.length !== 3 || partes.some((n) => !Number.isFinite(n))) {
-    return chuvaPorPico;
-  }
-  const [ano, mes, dia] = partes;
-  const msReferencia = Date.UTC(ano, mes - 1, dia);
-  const dataMinimaIso = new Date(msReferencia - diasPassados * 86_400_000)
-    .toISOString()
-    .slice(0, 10);
-
-  const podado: Record<string, EventoChuvaJson[]> = {};
-  for (const [idPico, eventos] of Object.entries(chuvaPorPico)) {
-    if (!Array.isArray(eventos) || eventos.length === 0) continue;
-    const dentroJanela = eventos
-      .filter(
-        (ev) =>
-          typeof ev?.data === "string" &&
-          ev.data.length === 10 &&
-          ev.data >= dataMinimaIso &&
-          ev.data <= dataReferenciaIso,
-      )
-      .sort((a, b) => a.data.localeCompare(b.data));
-    if (dentroJanela.length > 0) {
-      podado[idPico] = dentroJanela;
-    }
-  }
-  return podado;
 }
