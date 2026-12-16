@@ -3,7 +3,7 @@
 
 import { arredondar } from "./geometria_contornos.ts";
 import type { RegistroSaudeFontes } from "./saude_fontes.ts";
-import type { EventoChuvaJson, PicoCoordenada } from "./tipos_clima.ts";
+import type { PicoCoordenada } from "./tipos_clima.ts";
 
 export const URL_CEMADEN_CADASTRO_JSONP =
   "https://resources.cemaden.gov.br/dados/311_24.json";
@@ -20,8 +20,29 @@ export interface EstacaoPluviometricaCemaden {
   longitude: number;
   mmHoraAoVivo: number;
   acumulado1hMm: number;
-  acumulado24hMm: number;
+  /** Acumulado das últimas 24 h; `null` quando a estação não publicou valor válido (nunca vira `0`). */
+  acumulado24hMm: number | null;
   idadeMinutos: number;
+  /** Instante UTC (ISO 8601) da última leitura publicada pela estação. */
+  leituraEm: string;
+}
+
+/** Estação ativa no cadastro oficial do CEMADEN, independentemente de ter leitura recente. */
+export interface EstacaoCadastradaCemaden {
+  idEstacao: number;
+  nomeEstacao: string;
+  uf: string;
+  latitude: number;
+  longitude: number;
+}
+
+/**
+ * Resultado da coleta: leituras válidas e cadastro de estações ativas. `cadastradas` é `null`
+ * quando a coleta falhou integralmente (proximidade das estações desconhecida).
+ */
+export interface ColetaPluviometrosCemaden {
+  validas: EstacaoPluviometricaCemaden[];
+  cadastradas: EstacaoCadastradaCemaden[] | null;
 }
 
 export interface OpcoesColetaCemaden {
@@ -64,14 +85,14 @@ const ENVELOPES_UF: ReadonlyArray<{
 export async function coletarPluviometrosCemadenAoVivo(
   picos: PicoCoordenada[],
   opcoes: OpcoesColetaCemaden = {},
-): Promise<EstacaoPluviometricaCemaden[]> {
+): Promise<ColetaPluviometrosCemaden> {
   const urlCadastro = opcoes.urlCadastroJsonp ?? URL_CEMADEN_CADASTRO_JSONP;
   const urlUfBase = opcoes.urlLeiturasUfBase ?? URL_CEMADEN_LEITURAS_UF_BASE;
   const agoraMs = (opcoes.agoraUtc ?? new Date()).getTime();
   const saude = opcoes.saude;
 
   const ufsAlvo = selecionarUfsProximas(picos);
-  if (ufsAlvo.length === 0) return [];
+  if (ufsAlvo.length === 0) return { validas: [], cadastradas: [] };
 
   try {
     const respCad = await fetch(urlCadastro, {
@@ -151,8 +172,9 @@ export async function coletarPluviometrosCemadenAoVivo(
         longitude: cad.longitude,
         mmHoraAoVivo: arredondar(mmHoraAoVivo, 2),
         acumulado1hMm: acc1h ?? 0,
-        acumulado24hMm: acc24h ?? 0,
+        acumulado24hMm: acc24h,
         idadeMinutos: arredondar(idadeMinutos, 1),
+        leituraEm: new Date(instanteMs).toISOString(),
       });
     }
 
@@ -166,13 +188,19 @@ export async function coletarPluviometrosCemadenAoVivo(
     } else {
       saude?.registrarSucesso("cemaden_pluviometros", resumo);
     }
-    return validas;
+    return {
+      validas,
+      cadastradas: Array.from(coordsPorId, ([idEstacao, cad]) => ({
+        idEstacao,
+        ...cad,
+      })),
+    };
   } catch (erro) {
     saude?.registrarFalha("cemaden_pluviometros", erro);
     console.warn(
       `[sincronizar-clima-picos] Pluviômetros CEMADEN indisponíveis (${erro}).`,
     );
-    return [];
+    return { validas: [], cadastradas: null };
   }
 }
 
@@ -221,63 +249,6 @@ export function interpolarChuvaPluviometrosCemaden(
   return arredondar(idw * decaimentoBorda, 2);
 }
 
-/**
- * Incorpora o acumulado físico medido nas últimas 24h por pluviômetros CEMADEN a até `~12 km`
- * de cada pico para que pancadas locais reais não passem despercebidas nos cards de umidade.
- */
-export function mesclarPluviometrosCemadenNosPicos(
-  picos: ReadonlyArray<PicoCoordenada>,
-  chuvaPorPico: Record<string, EventoChuvaJson[]>,
-  estacoes: ReadonlyArray<EstacaoPluviometricaCemaden>,
-  dataReferenciaIso: string,
-): Record<string, EventoChuvaJson[]> {
-  if (estacoes.length === 0) return chuvaPorPico;
-  const raioPicoGraus = 0.11;
-  const resultado: Record<string, EventoChuvaJson[]> = { ...chuvaPorPico };
-
-  for (const pico of picos) {
-    const cosLat = Math.cos((pico.latitude * Math.PI) / 180);
-    let menorDist = Infinity;
-    let mmMedidoMaisProximo = 0;
-
-    for (const e of estacoes) {
-      const mmEstacao = Math.max(e.acumulado24hMm, e.acumulado1hMm);
-      if (mmEstacao < 1.0 && e.mmHoraAoVivo < 0.6) continue;
-      const d = Math.hypot(
-        (pico.longitude - e.longitude) * cosLat,
-        pico.latitude - e.latitude,
-      );
-      if (d <= raioPicoGraus && d < menorDist) {
-        menorDist = d;
-        mmMedidoMaisProximo = arredondar(
-          Math.max(mmEstacao, e.mmHoraAoVivo * 0.5),
-          1,
-        );
-      }
-    }
-
-    if (mmMedidoMaisProximo < 1.0) continue;
-
-    const existentes = resultado[pico.id] ? [...resultado[pico.id]] : [];
-    let atualizouHoje = false;
-    for (let i = 0; i < existentes.length; i++) {
-      if (existentes[i].data === dataReferenciaIso) {
-        existentes[i] = {
-          ...existentes[i],
-          mm: Math.max(existentes[i].mm, mmMedidoMaisProximo),
-        };
-        atualizouHoje = true;
-      }
-    }
-    if (!atualizouHoje) {
-      existentes.push({ data: dataReferenciaIso, mm: mmMedidoMaisProximo });
-    }
-    resultado[pico.id] = existentes;
-  }
-
-  return resultado;
-}
-
 function selecionarUfsProximas(picos: PicoCoordenada[]): string[] {
   const margem = 1.2;
   const ufs = new Set<string>();
@@ -298,7 +269,10 @@ function selecionarUfsProximas(picos: PicoCoordenada[]): string[] {
 
 function extrairCadastroJsonp(
   texto: string,
-): Map<number, { latitude: number; longitude: number; uf: string }> {
+): Map<
+  number,
+  { latitude: number; longitude: number; uf: string; nomeEstacao: string }
+> {
   const ini = texto.indexOf("(");
   const fim = texto.lastIndexOf(")");
   const miolo = ini >= 0 && fim > ini ? texto.slice(ini + 1, fim) : texto;
@@ -309,7 +283,7 @@ function extrairCadastroJsonp(
   }
   const mapa = new Map<
     number,
-    { latitude: number; longitude: number; uf: string }
+    { latitude: number; longitude: number; uf: string; nomeEstacao: string }
   >();
   for (const e of lista) {
     if (Number(e?.status ?? 0) !== 0) continue;
@@ -325,7 +299,12 @@ function extrairCadastroJsonp(
       lon >= -75 &&
       lon <= -30
     ) {
-      mapa.set(id, { latitude: lat, longitude: lon, uf: String(e?.uf ?? "") });
+      mapa.set(id, {
+        latitude: lat,
+        longitude: lon,
+        uf: String(e?.uf ?? ""),
+        nomeEstacao: String(e?.nomeestacao ?? ""),
+      });
     }
   }
   return mapa;

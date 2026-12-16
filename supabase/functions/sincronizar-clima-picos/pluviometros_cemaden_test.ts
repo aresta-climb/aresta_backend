@@ -8,7 +8,6 @@ import { pontoEmPoligono } from "./geometria_contornos.ts";
 import {
   coletarPluviometrosCemadenAoVivo,
   interpolarChuvaPluviometrosCemaden,
-  mesclarPluviometrosCemadenNosPicos,
 } from "./pluviometros_cemaden.ts";
 import { RegistroSaudeFontes } from "./saude_fontes.ts";
 import { coletarContornosChuvaAoVivo } from "./fusao_contornos_chuva.ts";
@@ -148,24 +147,6 @@ test(
         res.writeHead(500).end();
         return;
       }
-      if (u.pathname === "/v1/forecast") {
-        const lats = (u.searchParams.get("latitude") ?? "").split(",");
-        const payload = lats.map(() => ({
-          current: {
-            interval: 900,
-            precipitation: 0.08, // 0,08 mm / 15 min = 0,32 mm/h
-            rain: 0.08,
-            showers: 0,
-            weather_code: 51,
-            cloud_cover: 100,
-            wind_speed_10m: 10,
-            wind_direction_10m: 90,
-          },
-        }));
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify(lats.length === 1 ? payload[0] : payload));
-        return;
-      }
       res.writeHead(404).end();
     });
 
@@ -179,16 +160,26 @@ test(
         { id: "br_mg_cipo", latitude: -19.34, longitude: -43.62 },
       ];
       const saude = new RegistroSaudeFontes();
-      const estacoes = await coletarPluviometrosCemadenAoVivo(picos, {
+      const coleta = await coletarPluviometrosCemadenAoVivo(picos, {
         urlCadastroJsonp: `${base}/dados/311_24.json`,
         urlLeiturasUfBase: `${base}/graficos/interativo/getJson2.php`,
         agoraUtc,
         saude,
       });
+      const estacoes = coleta.validas;
 
       // Apenas as 3 estações válidas e frescas permanecem (Angola defasada e Sabará com spike descartadas!)
       assert.equal(estacoes.length, 3);
       assert.equal(saude.paraJson()["cemaden_pluviometros"]?.status, "ok");
+      // O cadastro preserva todas as estações ativas (inclusive defasadas) para classificar a proximidade
+      assert.equal(coleta.cadastradas?.length, 5);
+      assert.deepEqual(
+        coleta.cadastradas?.find((e) => e.idEstacao === 3303),
+        { idEstacao: 3303, nomeEstacao: "Angola", uf: "MG", latitude: -19.95, longitude: -44.2 },
+      );
+      const pampulha = estacoes.find((e) => e.idEstacao === 3064);
+      assert.equal(pampulha?.acumulado24hMm, 26.15);
+      assert.equal(pampulha?.leituraEm, "2026-12-05T23:25:00.000Z");
 
       // Interpolação IDW sobre Pampulha acusa chuva real (> 1,5 mm/h), mas sobre Nova Lima (estação seca) cai perto de zero
       const mmPampulha = interpolarChuvaPluviometrosCemaden(
@@ -210,20 +201,9 @@ test(
       assert.ok(mmNovaLima < 0.25, `Estação seca em Nova Lima deve conter a chuva, obteve ${mmNovaLima}`);
       assert.equal(mmCipoLonge, 0);
 
-      // Fusão nos picos registra os 26,2 mm reais medidos pelo pluviômetro da Pampulha hoje
-      const chuvaPicos = mesclarPluviometrosCemadenNosPicos(
-        picos,
-        {},
-        estacoes,
-        "2026-12-05",
-      );
-      assert.ok((chuvaPicos["br_mg_bh_pampulha"]?.[0]?.mm ?? 0) >= 26.0);
-      assert.equal(chuvaPicos["br_mg_cipo"], undefined);
-
       // Polígono ao vivo no mapa cobre BH/Pampulha e NÃO cobre Serra do Cipó
       const bolhas = await coletarContornosChuvaAoVivo(picos, {
         urlRainViewerMapas: `${base}/public/weather-maps.json`,
-        urlOpenMeteoForecast: `${base}/v1/forecast`,
         estacoesCemaden: estacoes,
       });
       assert.ok(bolhas.length >= 1, "Deve gerar polígono real de chuva sobre BH/Contagem");
@@ -242,61 +222,7 @@ test(
 );
 
 test(
-  "Conversão física Open-Meteo current.interval=900s: 0,25 mm em 15 min equivale a 1,0 mm/h reais em borda de alcance de radar",
-  async () => {
-    const servidor = http.createServer((req, res) => {
-      const u = new URL(req.url ?? "/", "http://127.0.0.1");
-      if (u.pathname === "/public/weather-maps.json") {
-        res.writeHead(500).end();
-        return;
-      }
-      if (u.pathname === "/v1/forecast") {
-        const lats = (u.searchParams.get("latitude") ?? "").split(",").map(Number);
-        const lons = (u.searchParams.get("longitude") ?? "").split(",").map(Number);
-        const payload = lats.map((lat, idx) => {
-          const emBh = Math.hypot(lat - -19.92, lons[idx] - -43.94) < 0.42;
-          return {
-            current: {
-              interval: 900, // 15 minutos!
-              // 0,30 mm em 15 min = 1,20 mm/h reais (antes era lido erroneamente como 0,30 < 0,65 e descartado!)
-              precipitation: emBh ? 0.30 : 0,
-              rain: emBh ? 0.30 : 0,
-              showers: 0,
-              weather_code: emBh ? 53 : 2,
-              cloud_cover: emBh ? 98 : 30,
-              wind_speed_10m: 12,
-              wind_direction_10m: 90,
-            },
-          };
-        });
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify(lats.length === 1 ? payload[0] : payload));
-        return;
-      }
-      res.writeHead(404).end();
-    });
-
-    await new Promise<void>((r) => servidor.listen(0, "127.0.0.1", r));
-    const base = `http://127.0.0.1:${(servidor.address() as { port: number }).port}`;
-
-    try {
-      const bolhas = await coletarContornosChuvaAoVivo(
-        [{ id: "bh", latitude: -19.92, longitude: -43.94 }],
-        {
-          urlRainViewerMapas: `${base}/public/weather-maps.json`,
-          urlOpenMeteoForecast: `${base}/v1/forecast`,
-        },
-      );
-      assert.equal(bolhas.length, 1);
-      assert.ok(bolhas[0].intensidade_mm_h >= 0.9);
-    } finally {
-      servidor.close();
-    }
-  },
-);
-
-test(
-  "Franja externa do radar (~215–250 km, feixe alto acima de BH): permite chuva confirmada quando o feixe passa por cima das nuvens rasas",
+  "Franja externa do radar (~215–250 km, feixe alto acima de BH): sem eco de radar e sem pluviômetro nenhuma chuva é inventada",
   async () => {
     // Cria máscara z=5 onde BH (-19.92) tem alpha=0 (coberto), mas 0.34° ao sul (-20.26) já é zona cega (alpha=255)
     const escalaZ5 = 256 * (1 << 5);
@@ -391,28 +317,6 @@ test(
         res.end(pngRadarZero);
         return;
       }
-      if (u.pathname === "/v1/forecast") {
-        const lats = (u.searchParams.get("latitude") ?? "").split(",").map(Number);
-        const lons = (u.searchParams.get("longitude") ?? "").split(",").map(Number);
-        const payload = lats.map((lat, i) => {
-          const emBh = Math.hypot(lat - -19.92, lons[i] - -43.94) < 0.35;
-          return {
-            current: {
-              interval: 900,
-              precipitation: emBh ? 0.35 : 0, // 1,4 mm/h reais
-              rain: emBh ? 0.35 : 0,
-              showers: 0,
-              weather_code: emBh ? 61 : 1,
-              cloud_cover: emBh ? 100 : 15,
-              wind_speed_10m: 11,
-              wind_direction_10m: 90,
-            },
-          };
-        });
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify(lats.length === 1 ? payload[0] : payload));
-        return;
-      }
       res.writeHead(404).end();
     });
 
@@ -424,11 +328,9 @@ test(
         [{ id: "bh_curral", latitude: -19.92, longitude: -43.94 }],
         {
           urlRainViewerMapas: `${base}/public/weather-maps.json`,
-          urlOpenMeteoForecast: `${base}/v1/forecast`,
         },
       );
-      assert.equal(bolhas.length, 1);
-      assert.equal(pontoEmPoligono(-43.94, -19.92, bolhas[0].contorno_externo), true);
+      assert.equal(bolhas.length, 0);
     } finally {
       servidor.close();
     }
@@ -436,7 +338,7 @@ test(
 );
 
 test(
-  "Resiliência 10 min contra HTTP 429 do Open-Meteo e relógio RTC +25 min: preserva polígonos físicos do CEMADEN com vento zero (sem inventar dados) e registra falha em saude_fontes",
+  "Relógio RTC +25 min da PCD com radar indisponível: preserva o polígono físico do CEMADEN sem deslocamento inventado",
   async () => {
     const cadastroJsonp =
       "estacoes(" +
@@ -487,11 +389,6 @@ test(
         res.writeHead(500).end();
         return;
       }
-      if (u.pathname === "/v1/forecast") {
-        res.writeHead(429, { "content-type": "application/json" });
-        res.end(JSON.stringify({ error: true, reason: "Too Many Requests" }));
-        return;
-      }
       res.writeHead(404).end();
     });
 
@@ -503,7 +400,7 @@ test(
         { id: "bh_jaragua", latitude: -19.866, longitude: -43.938 },
       ];
       const saude = new RegistroSaudeFontes();
-      const estacoes = await coletarPluviometrosCemadenAoVivo(picos, {
+      const { validas: estacoes } = await coletarPluviometrosCemadenAoVivo(picos, {
         urlCadastroJsonp: `${base}/dados/311_24.json`,
         urlLeiturasUfBase: `${base}/graficos/interativo/getJson2.php`,
         agoraUtc: new Date("2026-12-06T20:30:00Z"),
@@ -513,9 +410,7 @@ test(
 
       const bolhas = await coletarContornosChuvaAoVivo(picos, {
         urlRainViewerMapas: `${base}/public/weather-maps.json`,
-        urlOpenMeteoForecast: `${base}/v1/forecast`,
         estacoesCemaden: estacoes,
-        atrasoRetentativa429Ms: 5,
         saude,
       });
 
@@ -524,11 +419,81 @@ test(
         pontoEmPoligono(-43.938, -19.866, bolhas[0].contorno_externo),
         true,
       );
-      // Princípio XI: vento indisponível DEVE ser 0 (jamais 6 km/h ou 45° inventados!)
+      // Princípio XI: deslocamento não medido DEVE ser 0 (jamais rumo ou velocidade inventados!)
+      assert.equal(bolhas[0].fonte_deslocamento, "indisponivel");
       assert.equal(bolhas[0].vento_kmh, 0);
       assert.equal(bolhas[0].vento_rumo_graus, 0);
-      // Princípio VIII: falha de cota do Open-Meteo fica explicitamente auditável em saude_fontes
-      assert.equal(saude.paraJson()["open_meteo_malha"]?.status, "falha");
+    } finally {
+      servidor.close();
+    }
+  },
+);
+
+test(
+  "Pluviômetros CEMADEN: acc24hr ausente vira null (nunca 0 mm), falha total retorna cadastro desconhecido e picos fora das UFs não consultam a rede",
+  async () => {
+    let falhar = false;
+    const servidor = http.createServer((req, res) => {
+      const u = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (falhar) {
+        res.writeHead(503).end();
+        return;
+      }
+      if (u.pathname === "/dados/311_24.json") {
+        res.writeHead(200, { "content-type": "application/javascript" });
+        res.end(
+          "estacoes(" +
+            JSON.stringify([{
+              estacao: [{
+                idestacao: 3064,
+                uf: "MG",
+                nomeestacao: "Cipó",
+                latitude: -19.37,
+                longitude: -43.62,
+                status: 0,
+              }],
+            }]) +
+            ");",
+        );
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify([{
+          idestacao: 3064,
+          uf: "MG",
+          nomeestacao: "Cipó",
+          ultimovalor: 0,
+          acc1hr: 0,
+          acc24hr: "-",
+          datahoraUltimovalor: "12/12/26 15:00",
+        }]),
+      );
+    });
+    await new Promise<void>((r) => servidor.listen(0, "127.0.0.1", r));
+    const base = `http://127.0.0.1:${(servidor.address() as { port: number }).port}`;
+    const opcoes = {
+      urlCadastroJsonp: `${base}/dados/311_24.json`,
+      urlLeiturasUfBase: `${base}/graficos/interativo/getJson2.php`,
+      agoraUtc: new Date("2026-12-12T15:10:00Z"),
+    };
+
+    try {
+      const picosMg: PicoCoordenada[] = [{ id: "cipo", latitude: -19.34, longitude: -43.62 }];
+      const coleta = await coletarPluviometrosCemadenAoVivo(picosMg, opcoes);
+      assert.equal(coleta.validas[0].acumulado24hMm, null);
+
+      falhar = true;
+      const saude = new RegistroSaudeFontes();
+      const emFalha = await coletarPluviometrosCemadenAoVivo(picosMg, { ...opcoes, saude });
+      assert.deepEqual(emFalha, { validas: [], cadastradas: null });
+      assert.equal(saude.possuiFalha("cemaden_pluviometros"), true);
+
+      const foraDoBrasil = await coletarPluviometrosCemadenAoVivo(
+        [{ id: "chamonix", latitude: 45.92, longitude: 6.87 }],
+        opcoes,
+      );
+      assert.deepEqual(foraDoBrasil, { validas: [], cadastradas: [] });
     } finally {
       servidor.close();
     }
