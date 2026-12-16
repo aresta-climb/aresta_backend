@@ -22,7 +22,6 @@ import {
   type RegiaoSinotica,
   URL_INPE_FOCOS_DIARIO_BR,
   URL_NASA_FIRMS_AREA_CSV,
-  URL_OPEN_METEO_FORECAST,
 } from "./tipos_clima.ts";
 import type { RegistroSaudeFontes } from "./saude_fontes.ts";
 
@@ -35,7 +34,6 @@ export const SENSORES_NASA_FIRMS_VIIRS = [
 export interface OpcoesColetaIncendios {
   urlBaseNasaFirms?: string;
   urlBaseInpe?: string;
-  urlOpenMeteoForecast?: string;
 }
 
 interface FocoCalorSatelite {
@@ -47,8 +45,9 @@ interface FocoCalorSatelite {
 
 /**
  * Coleta focos termais orbitais (`NASA FIRMS VIIRS 375m` em 3 satélites -> `INPE BDQueimadas`),
- * filtra anomalias industriais e zonas chuvosas, agrupa clusters genuínos de incêndio
- * e extrai perímetros suavizados orientados pelo vento de `10m` (ou sem direção se o vento falhar).
+ * filtra anomalias industriais e zonas sob chuva observada (bolhas de radar/pluviômetros),
+ * agrupa clusters genuínos de incêndio e extrai perímetros suavizados. Sem fonte observada de
+ * vento (PEA-0015), a pluma de fumaça é sempre vertical (`vento_* = 0`).
  */
 export async function coletarIncendiosFlorestaisContornos(
   picos: PicoCoordenada[],
@@ -265,44 +264,24 @@ export async function coletarIncendiosFlorestaisContornos(
 
   if (candidatos.length === 0) return [];
 
-  const condicoesAtuais =
-    await consultarCondicoesAtuaisCentroidesIncendioOpenMeteo(
-      candidatos.map((c) => ({ lat: c.latCentro, lon: c.lonCentro })),
-      saude,
-      opcoes.urlOpenMeteoForecast ?? URL_OPEN_METEO_FORECAST,
-    );
-
-  const todasBolhasFogo: BolhaIncendioJson[] = [];
-  let contadorFogo = 1;
-  for (let idx = 0; idx < candidatos.length; idx++) {
-    const cand = candidatos[idx];
-    const cond = condicoesAtuais[idx] ?? {
-      rumoGraus: 0,
-      velKmh: 0,
-      precipMmH: 0,
-      codigoWmo: 0,
-    };
-    if (cond.precipMmH >= 0.60 && cond.codigoWmo >= 51) continue;
-
-    const possuiVentoConhecido = cond.velKmh > 0;
+  return candidatos.map((cand, idx) => {
     const bolhaFogo: BolhaIncendioJson = {
-      id: `incendio_${contadorFogo++}`,
+      id: `incendio_${idx + 1}`,
       lat: cand.latCentro,
       lon: cand.lonCentro,
       potencia_frp_mw: cand.potenciaTotalMw,
       total_focos: cand.totalFocosInternos,
-      vento_rumo_graus: possuiVentoConhecido ? arredondar(cond.rumoGraus, 1) : 0,
-      vento_kmh: possuiVentoConhecido ? arredondar(cond.velKmh, 1) : 0,
+      // Campos depreciados (PEA-0015, Etapa 1): pluma vertical sem direção de vento
+      vento_rumo_graus: 0,
+      vento_kmh: 0,
       fonte_satelite: fontePrimaria,
       contorno_externo: cand.contornoSuave,
     };
     if (cand.nucleosInternos.length > 0) {
       bolhaFogo.nucleos_intensos = cand.nucleosInternos;
     }
-    todasBolhasFogo.push(bolhaFogo);
-  }
-
-  return todasBolhasFogo;
+    return bolhaFogo;
+  });
 }
 
 function pontoSobChuvaAtiva(
@@ -547,99 +526,4 @@ function deduplicarFocosPorCelula650m(
     }
   }
   return Array.from(porCelula.values());
-}
-
-async function consultarCondicoesAtuaisCentroidesIncendioOpenMeteo(
-  pontos: Array<{ lat: number; lon: number }>,
-  saude?: RegistroSaudeFontes,
-  urlOpenMeteoForecast = URL_OPEN_METEO_FORECAST,
-): Promise<
-  Array<{
-    rumoGraus: number;
-    velKmh: number;
-    precipMmH: number;
-    codigoWmo: number;
-  }>
-> {
-  if (pontos.length === 0) return [];
-  const tamanhoLote = 60;
-  const resultado: Array<{
-    rumoGraus: number;
-    velKmh: number;
-    precipMmH: number;
-    codigoWmo: number;
-  }> = [];
-
-  for (let ini = 0; ini < pontos.length; ini += tamanhoLote) {
-    const lote = pontos.slice(ini, ini + tamanhoLote);
-    const lats = lote.map((p) => p.lat.toFixed(3)).join(",");
-    const lons = lote.map((p) => p.lon.toFixed(3)).join(",");
-    const url = `${urlOpenMeteoForecast}?latitude=${lats}&longitude=${lons}&current=wind_speed_10m,wind_direction_10m,precipitation,rain,showers,weather_code&timezone=UTC`;
-    try {
-      const resp = await fetch(url, {
-        headers: { "User-Agent": "ArestaSupabaseClimaSync/2.5" },
-      });
-      if (!resp.ok) {
-        // Sem vento medido, NÃO inventa direção 270°: registra velKmh = 0 (direção desconhecida)
-        saude?.registrarParcial(
-          "open_meteo_vento_incendio",
-          `HTTP ${resp.status}; direção do vento desconhecida em ${lote.length} focos`,
-        );
-        resultado.push(
-          ...lote.map(() => ({
-            rumoGraus: 0,
-            velKmh: 0,
-            precipMmH: 0,
-            codigoWmo: 0,
-          })),
-        );
-        continue;
-      }
-      const json = await resp.json();
-      const lista = Array.isArray(json) ? json : [json];
-      resultado.push(
-        ...lista.map((item) => {
-          const cur = item?.current ?? {};
-          const velBruta =
-            cur.wind_speed_10m == null ? NaN : Number(cur.wind_speed_10m);
-          const dirBruta =
-            cur.wind_direction_10m == null
-              ? NaN
-              : Number(cur.wind_direction_10m);
-          const ventoValido =
-            Number.isFinite(velBruta) &&
-            velBruta > 0 &&
-            Number.isFinite(dirBruta);
-          const velKmh = ventoValido ? velBruta : 0;
-          const rumoGraus = ventoValido ? (dirBruta + 180) % 360 : 0;
-          const codigoWmo = Number(cur.weather_code ?? 0);
-          const precipMmH = Math.max(
-            Number(cur.precipitation ?? 0),
-            Number(cur.rain ?? 0),
-            Number(cur.showers ?? 0),
-          );
-          return {
-            rumoGraus,
-            velKmh,
-            precipMmH: Number.isFinite(precipMmH) ? precipMmH : 0,
-            codigoWmo: Number.isFinite(codigoWmo) ? codigoWmo : 0,
-          };
-        }),
-      );
-    } catch (erro) {
-      saude?.registrarParcial(
-        "open_meteo_vento_incendio",
-        `${erro}; direção do vento desconhecida em ${lote.length} focos`,
-      );
-      resultado.push(
-        ...lote.map(() => ({
-          rumoGraus: 0,
-          velKmh: 0,
-          precipMmH: 0,
-          codigoWmo: 0,
-        })),
-      );
-    }
-  }
-  return resultado;
 }

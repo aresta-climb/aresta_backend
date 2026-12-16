@@ -10,7 +10,6 @@ import {
   coletarMalhaViariaHierarquicaOsm,
 } from "./malha_viaria_osm.ts";
 import { RegistroSaudeFontes } from "./saude_fontes.ts";
-import { coletarContornosChuvaAoVivo } from "./fusao_contornos_chuva.ts";
 import type { PicoCoordenada } from "./tipos_clima.ts";
 
 const PICOS_MG: PicoCoordenada[] = [
@@ -130,7 +129,7 @@ test(
 );
 
 test(
-  "Incêndios NASA FIRMS: consulta os 3 satélites polares VIIRS (SNPP, NOAA-20, NOAA-21), deduplica células e zera vento quando Open-Meteo falha",
+  "Incêndios NASA FIRMS: consulta os 3 satélites polares VIIRS (SNPP, NOAA-20, NOAA-21), deduplica células e publica pluma vertical sem vento inventado",
   async () => {
     const sensoresConsultados: string[] = [];
 
@@ -167,11 +166,6 @@ test(
           return;
         }
       }
-      if (u.pathname === "/v1/forecast") {
-        // Simula falha do Open-Meteo na consulta de vento dos incêndios
-        res.writeHead(503).end();
-        return;
-      }
       res.writeHead(404).end();
     });
 
@@ -187,7 +181,6 @@ test(
         saude,
         {
           urlBaseNasaFirms: `${base}/api/area/csv`,
-          urlOpenMeteoForecast: `${base}/v1/forecast`,
         },
       );
 
@@ -197,60 +190,13 @@ test(
         "VIIRS_SNPP_NRT",
       ]);
       assert.equal(saude.paraJson()["nasa_firms"]?.status, "ok");
-      assert.equal(
-        saude.paraJson()["open_meteo_vento_incendio"]?.status,
-        "parcial",
-      );
+      assert.equal(saude.paraJson()["open_meteo_vento_incendio"], undefined);
       assert.equal(bolhas.length, 1);
       // Potência deduplicada: max(18.0, 24.5) + 16.5 = 41.0 MW (sem somar 18.0 + 24.5!)
       assert.equal(bolhas[0].potencia_frp_mw, 41.0);
-      // Sem vento conhecido, NÃO inventa 270° / 14 km/h: grava velocidade 0 km/h
+      // Sem fonte observada de vento (PEA-0015), a pluma é vertical: nunca inventa 270° / 14 km/h
       assert.equal(bolhas[0].vento_kmh, 0);
       assert.equal(bolhas[0].vento_rumo_graus, 0);
-    } finally {
-      servidor.close();
-    }
-  },
-);
-
-test(
-  "Zona cega Open-Meteo: cloud_cover ausente é tratado como 0% e não infla chuva de modelo como se fosse 100% encoberto",
-  async () => {
-    const servidor = http.createServer((req, res) => {
-      const u = new URL(req.url ?? "/", "http://127.0.0.1");
-      if (u.pathname === "/public/weather-maps.json") {
-        res.writeHead(503).end();
-        return;
-      }
-      if (u.pathname === "/v1/forecast") {
-        const lats = (u.searchParams.get("latitude") ?? "").split(",");
-        const payload = lats.map(() => ({
-          current: {
-            precipitation: 1.2,
-            rain: 1.2,
-            showers: 0,
-            weather_code: 61,
-            cloud_cover: null,
-            wind_speed_10m: 12,
-            wind_direction_10m: 180,
-          },
-        }));
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify(lats.length === 1 ? payload[0] : payload));
-        return;
-      }
-      res.writeHead(404).end();
-    });
-
-    await new Promise<void>((r) => servidor.listen(0, "127.0.0.1", r));
-    const base = `http://127.0.0.1:${(servidor.address() as { port: number }).port}`;
-
-    try {
-      const bolhas = await coletarContornosChuvaAoVivo(PICOS_MG, {
-        urlRainViewerMapas: `${base}/public/weather-maps.json`,
-        urlOpenMeteoForecast: `${base}/v1/forecast`,
-      });
-      assert.equal(bolhas.length, 0);
     } finally {
       servidor.close();
     }
@@ -280,22 +226,6 @@ test(
         );
         return;
       }
-      if (u.pathname === "/v1/forecast") {
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(
-          JSON.stringify({
-            current: {
-              wind_speed_10m: 12,
-              wind_direction_10m: 90,
-              precipitation: 0,
-              rain: 0,
-              showers: 0,
-              weather_code: 0,
-            },
-          }),
-        );
-        return;
-      }
       res.writeHead(404).end();
     });
 
@@ -313,7 +243,6 @@ test(
         {
           urlBaseNasaFirms: `${base}/api/area/csv`,
           urlBaseInpe: `${base}/inpe`,
-          urlOpenMeteoForecast: `${base}/v1/forecast`,
         },
       );
       assert.equal(chamadasNasa, 0);
@@ -331,7 +260,6 @@ test(
         {
           urlBaseNasaFirms: `${base}/api/area/csv`,
           urlBaseInpe: `${base}/inpe`,
-          urlOpenMeteoForecast: `${base}/v1/forecast`,
         },
       );
       assert.equal(chamadasNasa, 3);

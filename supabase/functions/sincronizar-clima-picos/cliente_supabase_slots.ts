@@ -4,20 +4,15 @@
 import {
   type CotaAltimetricaDem,
   type EstadoFonteJson,
-  type EventoChuvaJson,
   type LinhaEstadoClimaPicos,
+  type LinhaHistoricoChuvaPico,
   type LinhaSnapshotAltimetriaPicos,
   type LinhaSnapshotMalhaViariaPicos,
   ROTA_CONSULTAR_ESTADO_CLIMA_PICOS,
+  ROTA_CONSULTAR_HISTORICO_CHUVA_PICOS,
   ROTA_CONSULTAR_SNAPSHOTS_ALTIMETRIA_PICOS,
   ROTA_CONSULTAR_SNAPSHOTS_MALHA_VIARIA_PICOS,
 } from "../../../aresta_api/openapi/generated/ts/clima.ts";
-
-export interface EstadoClimaPersistido {
-  chuvaPorPico: Record<string, EventoChuvaJson[]>;
-  ultimoHistoricoMeteoEm: string | null;
-  saudeFontesAnterior: Record<string, EstadoFonteJson>;
-}
 
 /** Lê o snapshot de altimetria já consolidado no Supabase (`atual`, com fallback para `copia_seguranca`). */
 export async function lerAltimetriaExistenteSupabase(
@@ -87,16 +82,16 @@ export async function lerVersaoMalhaViariaSupabase(
 }
 
 /**
- * Lê a curva hídrica de 5 dias e o carimbo da última coleta horária do Open-Meteo em `estado_clima_picos`,
- * permitindo que ciclos de 10 minutos atualizem radar + pluviômetros sem reconsultar 120h de histórico a cada 10 min.
+ * Lê a saúde das fontes gravada no snapshot anterior (`atual`, com fallback para `copia_seguranca`),
+ * usada para alertar o Sentry apenas em transições de estado.
  */
-export async function lerEstadoClimaExistenteSupabase(
+export async function lerSaudeFontesAnteriorSupabase(
   supabaseUrl: string,
   chaveServiceRole: string,
-): Promise<EstadoClimaPersistido> {
+): Promise<Record<string, EstadoFonteJson>> {
   for (const slot of ["atual", "copia_seguranca"]) {
     const resp = await fetch(
-      `${supabaseUrl}${ROTA_CONSULTAR_ESTADO_CLIMA_PICOS}?slot=eq.${slot}&select=chuva_por_pico,saude_fontes&limit=1`,
+      `${supabaseUrl}${ROTA_CONSULTAR_ESTADO_CLIMA_PICOS}?slot=eq.${slot}&select=saude_fontes&limit=1`,
       {
         headers: {
           apikey: chaveServiceRole,
@@ -111,33 +106,45 @@ export async function lerEstadoClimaExistenteSupabase(
       );
     }
     const linhas = (await resp.json()) as LinhaEstadoClimaPicos[];
-    if (Array.isArray(linhas) && linhas.length > 0 && linhas[0]) {
-      const brutoChuva = linhas[0].chuva_por_pico;
-      const chuvaPorPico =
-        brutoChuva && typeof brutoChuva === "object" ? brutoChuva : {};
-      const brutoSaude = linhas[0].saude_fontes;
-      const saudeFontesAnterior: Record<string, EstadoFonteJson> =
-        brutoSaude && typeof brutoSaude === "object" ? brutoSaude : {};
-      const histFonte = saudeFontesAnterior.open_meteo_historico;
-      const ultimoHistoricoMeteoEm =
-        histFonte?.status === "ok" &&
-          typeof histFonte?.verificado_em === "string"
-          ? histFonte.verificado_em
-          : null;
-      if (
-        Object.keys(chuvaPorPico).length > 0 ||
-        Object.keys(saudeFontesAnterior).length > 0 ||
-        ultimoHistoricoMeteoEm
-      ) {
-        return { chuvaPorPico, ultimoHistoricoMeteoEm, saudeFontesAnterior };
-      }
+    const saude = linhas[0]?.saude_fontes;
+    if (saude && typeof saude === "object" && Object.keys(saude).length > 0) {
+      return saude;
     }
   }
-  return {
-    chuvaPorPico: {},
-    ultimoHistoricoMeteoEm: null,
-    saudeFontesAnterior: {},
-  };
+  return {};
+}
+
+/**
+ * Lê os registros de `historico_chuva_picos` com `data >= dataMinima`, normalizando colunas nulas
+ * do PostgREST para campos ausentes conforme o contrato `LinhaHistoricoChuvaPico`.
+ */
+export async function lerHistoricoChuvaRecenteSupabase(
+  supabaseUrl: string,
+  chaveServiceRole: string,
+  dataMinima: string,
+): Promise<LinhaHistoricoChuvaPico[]> {
+  const resp = await fetch(
+    `${supabaseUrl}${ROTA_CONSULTAR_HISTORICO_CHUVA_PICOS}?data=gte.${dataMinima}&order=data.asc`,
+    {
+      headers: {
+        apikey: chaveServiceRole,
+        Authorization: `Bearer ${chaveServiceRole}`,
+        Accept: "application/json",
+      },
+    },
+  );
+  if (!resp.ok) {
+    throw new Error(
+      `Leitura de ${ROTA_CONSULTAR_HISTORICO_CHUVA_PICOS} falhou: HTTP ${resp.status} ${await resp.text()}`,
+    );
+  }
+  const linhas = (await resp.json()) as Array<Record<string, unknown>>;
+  return linhas.map(
+    (linha) =>
+      Object.fromEntries(
+        Object.entries(linha).filter(([, valor]) => valor !== null),
+      ) as unknown as LinhaHistoricoChuvaPico,
+  );
 }
 
 /** Invoca uma rota RPC PostgREST transacional no Supabase para rotacionar os slots `atual` -> `copia_seguranca`. */

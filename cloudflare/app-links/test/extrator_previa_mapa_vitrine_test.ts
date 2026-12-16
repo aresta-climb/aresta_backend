@@ -145,6 +145,7 @@ Deno.test("extrairPreviaMapaEscaladaVitrine prioriza mapa próprio em Escalada.m
               rotulo: "01",
               raio: 14,
               tamanho_fonte: 10,
+              cor: "",
             },
             {
               x: 520,
@@ -154,6 +155,7 @@ Deno.test("extrairPreviaMapaEscaladaVitrine prioriza mapa próprio em Escalada.m
               rotulo: "",
               raio: 0,
               tamanho_fonte: 0,
+              cor: "",
             },
             {
               x: 510,
@@ -163,6 +165,7 @@ Deno.test("extrairPreviaMapaEscaladaVitrine prioriza mapa próprio em Escalada.m
               rotulo: "",
               raio: 0,
               tamanho_fonte: 0,
+              cor: "",
             },
           ],
         },
@@ -464,6 +467,7 @@ Deno.test("extrairPreviaMapaEscaladaVitrine extrai formas quadrado, retângulo r
               rotulo: "SS",
               raio: 0,
               tamanho_fonte: 0,
+              cor: "",
             },
             {
               x: 340,
@@ -472,6 +476,7 @@ Deno.test("extrairPreviaMapaEscaladaVitrine extrai formas quadrado, retângulo r
               rotulo: "",
               raio: 0,
               tamanho_fonte: 0,
+              cor: "",
             },
             {
               x: 360,
@@ -480,6 +485,7 @@ Deno.test("extrairPreviaMapaEscaladaVitrine extrai formas quadrado, retângulo r
               rotulo: "T",
               raio: 12,
               tamanho_fonte: 9,
+              cor: "",
             },
           ],
         },
