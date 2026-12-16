@@ -8,12 +8,15 @@
 export type {
   BolhaChuvaJson,
   BolhaIncendioJson,
+  Chuva24hPicoJson,
   CotaAltimetricaDem,
   EstadoFonteJson,
   EventoChuvaJson,
   LinhaEstadoClimaPicos,
+  LinhaHistoricoChuvaPico,
   LinhaSnapshotAltimetriaPicos,
   LinhaSnapshotMalhaViariaPicos,
+  ParametrosRegistrarHistoricoChuva,
   ParametrosRotacionarAltimetria,
   ParametrosRotacionarEstadoClima,
   ParametrosRotacionarMalhaViaria,
@@ -26,7 +29,6 @@ export const URL_PADRAO_INDICE_BINARYPB =
   "https://serving.arestaclimb.com/v4/indice.binarypb";
 export const URL_BASE_TERRARIUM =
   "https://s3.amazonaws.com/elevation-tiles-prod/terrarium";
-export const URL_OPEN_METEO_FORECAST = "https://api.open-meteo.com/v1/forecast";
 export const URL_RAINVIEWER_MAPAS =
   "https://api.rainviewer.com/public/weather-maps.json";
 export const URL_NASA_FIRMS_AREA_CSV =

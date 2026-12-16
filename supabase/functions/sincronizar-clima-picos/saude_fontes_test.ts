@@ -24,7 +24,7 @@ test(
     // Um sucesso posterior na mesma fonte não apaga a falha já registrada na execução
     registro.registrarSucesso("nasa_firms", "ignorado");
     registro.registrarSucessoPreservado(
-      "open_meteo_historico",
+      "historico_cemaden",
       "2026-12-02T03:30:00.000Z",
       "reutilizado (30 min < 55 min)",
     );
@@ -43,7 +43,7 @@ test(
     assert.equal(json["cobertura_radar"].status, "parcial");
     assert.equal(json["nasa_firms"].status, "falha");
     assert.equal(json["nasa_firms"].detalhe, "HTTP 503");
-    assert.deepEqual(json["open_meteo_historico"], {
+    assert.deepEqual(json["historico_cemaden"], {
       status: "ok",
       verificado_em: "2026-12-02T03:30:00.000Z",
       detalhe: "reutilizado (30 min < 55 min)",
@@ -66,13 +66,13 @@ test(
       () => new Date("2026-12-12T15:30:00Z"),
     );
     registro.registrarFalhaPreservada(
-      "open_meteo_malha",
+      "radar_quadro_anterior",
       "2026-12-12T15:00:00.000Z",
       "backoff ativo (30 min < 60 min): HTTP 429 Daily API request limit exceeded",
     );
-    registro.registrarSucesso("open_meteo_malha", "ignorado");
+    registro.registrarSucesso("radar_quadro_anterior", "ignorado");
 
-    assert.deepEqual(registro.paraJson()["open_meteo_malha"], {
+    assert.deepEqual(registro.paraJson()["radar_quadro_anterior"], {
       status: "falha",
       verificado_em: "2026-12-12T15:00:00.000Z",
       detalhe:
@@ -92,14 +92,14 @@ test(
     const saudeCiclo1 = new RegistroSaudeFontes(() => t0);
     saudeCiclo1.registrarSucesso("radar_rainviewer", "24 tiles");
     saudeCiclo1.registrarFalha(
-      "open_meteo_malha",
+      "radar_quadro_anterior",
       new Error("HTTP 429: Daily API request limit exceeded"),
     );
 
     const enviados1 = await reportarTransicoesSaudeSentry({
       saudeAtual: saudeCiclo1,
       saudeAnterior: {
-        open_meteo_malha: {
+        radar_quadro_anterior: {
           status: "ok",
           verificado_em: "2026-12-12T09:50:00.000Z",
           detalhe: "36 pontos",
@@ -118,13 +118,13 @@ test(
       "supabase-sincronizar-clima-picos",
     );
     assert.deepEqual(sentryFake.eventos[0].tags, {
-      fonte: "open_meteo_malha",
+      fonte: "radar_quadro_anterior",
       status_fonte: "falha",
       transicao: "queda",
     });
     assert.equal(
       extrairUltimoAlertaSentryIso(
-        saudeCiclo1.paraJson()["open_meteo_malha"].detalhe,
+        saudeCiclo1.paraJson()["radar_quadro_anterior"].detalhe,
       ),
       "2026-12-12T10:00:00.000Z",
     );
@@ -133,7 +133,7 @@ test(
     const t1 = new Date("2026-12-12T10:20:00.000Z");
     const saudeCiclo2 = new RegistroSaudeFontes(() => t1);
     saudeCiclo2.registrarFalhaPreservada(
-      "open_meteo_malha",
+      "radar_quadro_anterior",
       "2026-12-12T10:00:00.000Z",
       "backoff 60m ativo: HTTP 429",
     );
@@ -150,13 +150,13 @@ test(
     assert.equal(sentryFake.eventos.length, 1);
     assert.equal(
       extrairUltimoAlertaSentryIso(
-        saudeCiclo2.paraJson()["open_meteo_malha"].detalhe,
+        saudeCiclo2.paraJson()["radar_quadro_anterior"].detalhe,
       ),
       "2026-12-12T10:00:00.000Z",
     );
     assert.equal(
       limparCarimboAlertaSentry(
-        saudeCiclo2.paraJson()["open_meteo_malha"].detalhe,
+        saudeCiclo2.paraJson()["radar_quadro_anterior"].detalhe,
       ),
       "backoff 60m ativo: HTTP 429",
     );
@@ -165,7 +165,7 @@ test(
     const t2 = new Date("2026-12-12T16:05:00.000Z");
     const saudeCiclo3 = new RegistroSaudeFontes(() => t2);
     saudeCiclo3.registrarFalha(
-      "open_meteo_malha",
+      "radar_quadro_anterior",
       new Error("HTTP 429: Daily API request limit exceeded"),
     );
 
@@ -182,7 +182,7 @@ test(
     assert.equal(sentryFake.eventos[1].tags["transicao"], "persistencia_6h");
     assert.equal(
       extrairUltimoAlertaSentryIso(
-        saudeCiclo3.paraJson()["open_meteo_malha"].detalhe,
+        saudeCiclo3.paraJson()["radar_quadro_anterior"].detalhe,
       ),
       "2026-12-12T16:05:00.000Z",
     );
@@ -190,7 +190,7 @@ test(
     // Ciclo 4 (17:10Z): fonte se recupera para "ok" -> remove qualquer carimbo Sentry, rearmando próximas quedas
     const t3 = new Date("2026-12-12T17:10:00.000Z");
     const saudeCiclo4 = new RegistroSaudeFontes(() => t3);
-    saudeCiclo4.registrarSucesso("open_meteo_malha", "36 pontos");
+    saudeCiclo4.registrarSucesso("radar_quadro_anterior", "36 pontos");
     const enviados4 = await reportarTransicoesSaudeSentry({
       saudeAtual: saudeCiclo4,
       saudeAnterior: saudeCiclo3.paraJson(),
@@ -201,7 +201,7 @@ test(
     assert.equal(enviados4, 0);
     assert.equal(
       extrairUltimoAlertaSentryIso(
-        saudeCiclo4.paraJson()["open_meteo_malha"].detalhe,
+        saudeCiclo4.paraJson()["radar_quadro_anterior"].detalhe,
       ),
       null,
     );
