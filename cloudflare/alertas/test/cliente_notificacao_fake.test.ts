@@ -257,6 +257,47 @@ Deno.test("ClienteGithubAppFake: registra criacao e sincronizacao de issues e pe
   assertEquals(githubFake.deveFalhar, false);
 });
 
+Deno.test("ClienteGithubAppFake: fecha issues operacionais abertas por titulo com comentario de resolucao e simula falha", async () => {
+  const githubFake = new ClienteGithubAppFake();
+  await githubFake.criarIssueEmergencia({
+    clientId: "cid",
+    privateKey: "pk",
+    installationId: "1",
+    repositorio: "aresta-climb/aresta_backend",
+    titulo: "🔴 [FALHA DE CI/CD] Deploy Supabase Functions & Migrations (main)",
+    corpo: "Falha inicial",
+    labels: ["origem:producao", "bug", "prioridade:p1-alta"],
+  });
+
+  const resFechamento = await githubFake.fecharIssuesOperacionaisResolvidas({
+    clientId: "cid",
+    privateKey: "pk",
+    installationId: "1",
+    repositorio: "aresta-climb/aresta_backend",
+    titulosAlvo: [
+      "🔴 [FALHA DE CI/CD] Deploy Supabase Functions & Migrations (main)",
+      "🐛 [FALHA DE CI/CD] Deploy Supabase Functions & Migrations (main)",
+    ],
+    comentarioResolucao: "Resolvido automaticamente na execução verde.",
+  });
+
+  assertEquals(resFechamento.sucesso, true);
+  assertEquals(resFechamento.issuesFechadas, 1);
+  assertEquals(githubFake.issuesCriadas[0].estado, "closed");
+  assertEquals(githubFake.comentariosAdicionados.length, 1);
+
+  githubFake.deveFalhar = true;
+  const resFalha = await githubFake.fecharIssuesOperacionaisResolvidas({
+    clientId: "cid",
+    privateKey: "pk",
+    installationId: "1",
+    repositorio: "aresta-climb/aresta_backend",
+    titulosAlvo: ["🔴 [FALHA DE CI/CD] Qualquer (main)"],
+    comentarioResolucao: "Resolvido.",
+  });
+  assertEquals(resFalha.sucesso, false);
+});
+
 Deno.test("ClienteSentryFake: registra atualizacoes de status resolved/unresolved e permite simular falha e limpeza", async () => {
   const sentryFake = new ClienteSentryFake();
 

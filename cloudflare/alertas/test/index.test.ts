@@ -1554,3 +1554,324 @@ Deno.test("Clientes HTTP reais (Discord, ntfy, WAHA, Resend, Sentry e GitHub App
     globalThis.fetch = fetchOriginal;
   }
 });
+
+Deno.test("alertas-worker: ignora recusa legitima de governanca PEA em PR do aresta_db e fecha automaticamente alertas de CI/Deploy quando main volta a passar", async () => {
+  const discordFake = new ClienteDiscordFake();
+  const ntfyFake = new ClienteNtfyFake();
+  const githubFake = new ClienteGithubAppFake();
+
+  const env: AmbienteAlertas = {
+    DISCORD_WEBHOOK_EMERGENCIAS_URL: "https://discord.com/api/webhooks/1/emerg",
+    NTFY_TOPICO_INCIDENTES_PROD: "aresta-prod",
+    SENTRY_WEBHOOK_SECRET: "seg-sentry",
+    GITHUB_WEBHOOK_SECRET: "seg-github",
+    RESEND_API_KEY: "re_key",
+    ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID: "Iv1.1",
+    ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY: "pk",
+    ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID: "1",
+    clienteDiscord: discordFake,
+    clienteNtfy: ntfyFake,
+    clienteGithubApp: githubFake,
+  };
+
+  // 1. Falha exclusiva na etapa "Validar Declaração no Corpo do Pull Request" em PR do aresta_db deve ser ignorada (sem P0!)
+  githubFake.definirStepsFalhosWorkflowRun(49127695703, [
+    "Validar Declaração no Corpo do Pull Request",
+  ]);
+  const rawPrPea = JSON.stringify({
+    action: "completed",
+    repository: { full_name: "aresta-climb/aresta_db" },
+    workflow_run: {
+      id: 49127695703,
+      name: "Validador de Código (Unit Tests)",
+      path: ".github/workflows/pr-code-validator.yml",
+      head_branch: "feat/teste-pea",
+      conclusion: "failure",
+      html_url: "https://github.com/aresta-climb/aresta_db/actions/runs/49127695703",
+    },
+  });
+  const sigPea = await assinarHmacSha256Hex(env.GITHUB_WEBHOOK_SECRET, rawPrPea);
+  const resPea = await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/github", {
+      method: "POST",
+      headers: { "x-github-event": "workflow_run", "x-hub-signature-256": `sha256=${sigPea}` },
+      body: rawPrPea,
+    }),
+    env,
+  );
+  assertEquals((await resPea.json()).ignorado, true);
+  assertEquals(githubFake.issuesCriadas.length, 0);
+
+  // 2. Abre issue de falha de CI na main e depois fecha automaticamente quando workflow_run volta a success
+  const rawCiFail = JSON.stringify({
+    action: "completed",
+    repository: { full_name: "aresta-climb/aresta_backend" },
+    workflow_run: {
+      id: 1001,
+      name: "Deploy Supabase Functions & Migrations",
+      path: ".github/workflows/deploy-functions.yml",
+      head_branch: "main",
+      conclusion: "failure",
+      html_url: "https://github.com/aresta-climb/aresta_backend/actions/runs/1001",
+    },
+  });
+  const sigCiFail = await assinarHmacSha256Hex(env.GITHUB_WEBHOOK_SECRET, rawCiFail);
+  await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/github", {
+      method: "POST",
+      headers: { "x-github-event": "workflow_run", "x-hub-signature-256": `sha256=${sigCiFail}` },
+      body: rawCiFail,
+    }),
+    env,
+  );
+  assertEquals(githubFake.issuesCriadas.length, 1);
+  assertEquals(githubFake.issuesCriadas[0].estado, "open");
+
+  const rawCiOk = JSON.stringify({
+    action: "completed",
+    repository: { full_name: "aresta-climb/aresta_backend" },
+    workflow_run: {
+      id: 1002,
+      name: "Deploy Supabase Functions & Migrations",
+      path: ".github/workflows/deploy-functions.yml",
+      head_branch: "main",
+      conclusion: "success",
+      html_url: "https://github.com/aresta-climb/aresta_backend/actions/runs/1002",
+    },
+  });
+  const sigCiOk = await assinarHmacSha256Hex(env.GITHUB_WEBHOOK_SECRET, rawCiOk);
+  const resCiOk = await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/github", {
+      method: "POST",
+      headers: { "x-github-event": "workflow_run", "x-hub-signature-256": `sha256=${sigCiOk}` },
+      body: rawCiOk,
+    }),
+    env,
+  );
+  const bodyCiOk = await resCiOk.json();
+  assertEquals(bodyCiOk.issuesFechadas, 1);
+  assertEquals(githubFake.issuesCriadas[0].estado, "closed");
+
+  // 3. Mesmo ciclo para check_run externo (Cloudflare Workers Builds / Pages) na main
+  const rawCfFail = JSON.stringify({
+    action: "completed",
+    repository: { full_name: "aresta-climb/arestaclimb.com" },
+    check_run: {
+      name: "Cloudflare Pages",
+      conclusion: "failure",
+      details_url: "https://dash.cloudflare.com/build/fail",
+      app: { slug: "cloudflare-pages" },
+      check_suite: { head_branch: "main" },
+    },
+  });
+  const sigCfFail = await assinarHmacSha256Hex(env.GITHUB_WEBHOOK_SECRET, rawCfFail);
+  await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/github", {
+      method: "POST",
+      headers: { "x-github-event": "check_run", "x-hub-signature-256": `sha256=${sigCfFail}` },
+      body: rawCfFail,
+    }),
+    env,
+  );
+  assertEquals(githubFake.issuesCriadas.length, 2);
+  assertEquals(githubFake.issuesCriadas[1].estado, "open");
+
+  const rawCfOk = JSON.stringify({
+    action: "completed",
+    repository: { full_name: "aresta-climb/arestaclimb.com" },
+    check_run: {
+      name: "Cloudflare Pages",
+      conclusion: "success",
+      details_url: "https://dash.cloudflare.com/build/ok",
+      app: { slug: "cloudflare-pages" },
+      check_suite: { head_branch: "main" },
+    },
+  });
+  const sigCfOk = await assinarHmacSha256Hex(env.GITHUB_WEBHOOK_SECRET, rawCfOk);
+  const resCfOk = await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/github", {
+      method: "POST",
+      headers: { "x-github-event": "check_run", "x-hub-signature-256": `sha256=${sigCfOk}` },
+      body: rawCfOk,
+    }),
+    env,
+  );
+  const bodyCfOk = await resCfOk.json();
+  assertEquals(bodyCfOk.issuesFechadas, 1);
+  assertEquals(githubFake.issuesCriadas[1].estado, "closed");
+});
+
+Deno.test("ClienteGithubAppHttp: deduplica issue Sentry mesmo com atraso da Search API via KV e listagem recente consistente", async () => {
+  const parRsa = await crypto.subtle.generateKey(
+    { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
+    true,
+    ["sign", "verify"],
+  );
+  const pkcs8Bytes = new Uint8Array(await crypto.subtle.exportKey("pkcs8", parRsa.privateKey));
+  let bin = "";
+  for (let i = 0; i < pkcs8Bytes.length; i++) bin += String.fromCharCode(pkcs8Bytes[i]);
+  const pemPkcs8 = `-----BEGIN PRIVATE KEY-----\n${btoa(bin)}\n-----END PRIVATE KEY-----`;
+
+  let postCriacoes = 0;
+  let comentarios = 0;
+  const issuesRecentes: Array<Record<string, any>> = [];
+  const kvMap = new Map<string, string>();
+  const kvFake = {
+    async put(k: string, v: string): Promise<void> { kvMap.set(k, v); },
+    async get(k: string): Promise<string | null> { return kvMap.get(k) ?? null; },
+    async delete(k: string): Promise<void> { kvMap.delete(k); },
+    async list(): Promise<{ keys: Array<{ name: string }> }> {
+      return { keys: [...kvMap.keys()].map((name) => ({ name })) };
+    },
+  };
+
+  const githubHttp = new ClienteGithubAppHttp(async (input, init) => {
+    const url = String(input);
+    const metodo = init?.method || "GET";
+    if (url.endsWith("/access_tokens")) {
+      return new Response(JSON.stringify({ token: "ghs_tok" }), { status: 201 });
+    }
+    if (url.endsWith("/labels") && metodo === "POST") {
+      return new Response(JSON.stringify({ ok: true }), { status: 201 });
+    }
+    // Simula atraso de indexação da Search API do GitHub (sempre retorna vazio!)
+    if (url.includes("/search/issues")) {
+      return new Response(JSON.stringify({ items: [] }), { status: 200 });
+    }
+    if (url.includes("/issues?state=all")) {
+      return new Response(JSON.stringify(issuesRecentes), { status: 200 });
+    }
+    if (url.endsWith("/repos/aresta-climb/aresta_app/issues") && metodo === "POST") {
+      postCriacoes++;
+      const body = JSON.parse(String(init?.body));
+      const nova = {
+        number: 62,
+        title: body.title,
+        body: body.body,
+        state: "open",
+        labels: body.labels.map((name: string) => ({ name })),
+        html_url: "https://github.com/aresta-climb/aresta_app/issues/62",
+      };
+      issuesRecentes.push(nova);
+      return new Response(JSON.stringify(nova), { status: 201 });
+    }
+    if (url.endsWith("/repos/aresta-climb/aresta_app/issues/62") && metodo === "GET") {
+      return new Response(JSON.stringify(issuesRecentes[0]), { status: 200 });
+    }
+    if (url.endsWith("/issues/62/comments") && metodo === "POST") {
+      comentarios++;
+      return new Response(JSON.stringify({ id: comentarios }), { status: 201 });
+    }
+    return new Response("not found", { status: 404 });
+  });
+
+  const { classificarOcorrenciaSentry } = await import("../src/classificador_ambiente_sentry.ts");
+  const cls = await classificarOcorrenciaSentry({
+    issue: { id: "7901294909", title: "Falha croqui", level: "fatal", project: { slug: "aresta-app" } },
+    evento: { release: { version: "app.escalada.croquis@0.6.2+102" }, environment: "production" },
+  });
+
+  // 1a chamada (issue.created) -> cria #62 e grava no KV
+  const r1 = await githubHttp.registrarOuPromoverIssueSentry({
+    clientId: "Iv1.1",
+    privateKey: pemPkcs8,
+    installationId: "1",
+    classificacao: cls,
+    kvCache: kvFake,
+  });
+  assertEquals(r1.acaoRealizada, "criada");
+  assertEquals(postCriacoes, 1);
+
+  // 2a chamada 2s depois (event_alert.triggered) com Search API vazia -> resolve via KV sem duplicar!
+  const r2 = await githubHttp.registrarOuPromoverIssueSentry({
+    clientId: "Iv1.1",
+    privateKey: pemPkcs8,
+    installationId: "1",
+    classificacao: cls,
+    kvCache: kvFake,
+  });
+  assertEquals(r2.acaoRealizada, "comentada_aberta");
+  assertEquals(r2.numeroIssue, 62);
+  assertEquals(postCriacoes, 1);
+
+  // 3a chamada sem KV e Search API ainda vazia -> resolve via listagem recente consistente (?state=all)!
+  const r3 = await githubHttp.registrarOuPromoverIssueSentry({
+    clientId: "Iv1.1",
+    privateKey: pemPkcs8,
+    installationId: "1",
+    classificacao: cls,
+  });
+  assertEquals(r3.acaoRealizada, "comentada_aberta");
+  assertEquals(r3.numeroIssue, 62);
+  assertEquals(postCriacoes, 1);
+
+  // 4. fecharIssuesOperacionaisResolvidas no cliente HTTP real: fecha issue correspondente, trata erro HTTP e falha de rede
+  let fechouPatch = false;
+  const ghFechar = new ClienteGithubAppHttp(async (input, init) => {
+    const url = String(input);
+    const metodo = init?.method || "GET";
+    if (url.endsWith("/access_tokens")) {
+      return new Response(JSON.stringify({ token: "ghs_tok" }), { status: 201 });
+    }
+    if (url.includes("/issues?state=open")) {
+      return new Response(
+        JSON.stringify([
+          { number: 10, title: "🔴 [FALHA DE DEPLOY] Cloudflare Pages (main)" },
+          { number: 11, title: "Outra issue", pull_request: {} },
+          { number: 12, title: "Outro título" },
+        ]),
+        { status: 200 },
+      );
+    }
+    if (url.endsWith("/issues/10/comments") && metodo === "POST") {
+      return new Response(JSON.stringify({ id: 99 }), { status: 201 });
+    }
+    if (url.endsWith("/issues/10") && metodo === "PATCH") {
+      fechouPatch = true;
+      return new Response(JSON.stringify({ number: 10, state: "closed" }), { status: 200 });
+    }
+    return new Response("not found", { status: 404 });
+  });
+  const resFecharOk = await ghFechar.fecharIssuesOperacionaisResolvidas({
+    clientId: "Iv1.1",
+    privateKey: pemPkcs8,
+    installationId: "1",
+    repositorio: "aresta-climb/arestaclimb.com",
+    titulosAlvo: ["🔴 [FALHA DE DEPLOY] Cloudflare Pages (main)"],
+    comentarioResolucao: "Resolvido.",
+  });
+  assertEquals(resFecharOk.sucesso, true);
+  assertEquals(resFecharOk.issuesFechadas, 1);
+  assertEquals(fechouPatch, true);
+
+  const ghFecharHttp500 = new ClienteGithubAppHttp(async (input) => {
+    if (String(input).endsWith("/access_tokens")) {
+      return new Response(JSON.stringify({ token: "ghs_tok" }), { status: 201 });
+    }
+    return new Response("erro", { status: 500 });
+  });
+  const resFechar500 = await ghFecharHttp500.fecharIssuesOperacionaisResolvidas({
+    clientId: "Iv1.1",
+    privateKey: pemPkcs8,
+    installationId: "1",
+    repositorio: "aresta-climb/arestaclimb.com",
+    titulosAlvo: ["🔴 [FALHA DE DEPLOY] Cloudflare Pages (main)"],
+    comentarioResolucao: "Resolvido.",
+  });
+  assertEquals(resFechar500.sucesso, false);
+  assertEquals(resFechar500.statusHttp, 500);
+
+  const ghFecharRede = new ClienteGithubAppHttp(async () => {
+    throw new Error("Sem rede");
+  });
+  const resFecharRede = await ghFecharRede.fecharIssuesOperacionaisResolvidas({
+    clientId: "Iv1.1",
+    privateKey: pemPkcs8,
+    installationId: "1",
+    repositorio: "aresta-climb/arestaclimb.com",
+    titulosAlvo: ["🔴 [FALHA DE DEPLOY] Cloudflare Pages (main)"],
+    comentarioResolucao: "Resolvido.",
+  });
+  assertEquals(resFecharRede.sucesso, false);
+  assertEquals(resFecharRede.statusHttp, 0);
+});

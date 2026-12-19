@@ -67,6 +67,21 @@ Deno.test("RelatorSentryFake: preserva os niveis warning e fatal quando informad
   assertEquals(fake.eventos[1].nivel, "fatal");
 });
 
+Deno.test("RelatorSentryFake: preserva fingerprint customizado quando informado nas opcoes", async () => {
+  const fake = new RelatorSentryFake();
+  await fake.relatarErro(new Error("Subfonte degradada"), {
+    dsn: "https://public@o1.ingest.sentry.io/123",
+    servico: "supabase-sincronizar-clima-picos",
+    nivel: "warning",
+    fingerprint: ["saude-fonte", "supabase-sincronizar-clima-picos", "cemaden_pluviometros"],
+  });
+  assertEquals(fake.eventos[0].fingerprint, [
+    "saude-fonte",
+    "supabase-sincronizar-clima-picos",
+    "cemaden_pluviometros",
+  ]);
+});
+
 Deno.test("RelatorSentryFake: ignora envio quando DSN esta vazio e respeita simularFalhaRede e limpar", async () => {
   const fake = new RelatorSentryFake();
 

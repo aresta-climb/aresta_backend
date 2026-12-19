@@ -225,3 +225,88 @@ test(
     assert.equal(limparCarimboAlertaSentry(undefined), "");
   },
 );
+
+test(
+  "reportarTransicoesSaudeSentry isola fingerprint por fonte e exige 2 ciclos consecutivos para alertar oscilação pontual de cemaden_pluviometros",
+  async () => {
+    const sentryFake = new RelatorSentryFake();
+    const dsn = "https://chave@o1.ingest.sentry.io/999";
+
+    // Ciclo 1: falha pontual isolada do CEMADEN (ok -> parcial) registra contagem mas NÃO dispara Sentry ainda
+    const t0 = new Date("2026-12-19T02:20:00.000Z");
+    const saudeCiclo1 = new RegistroSaudeFontes(() => t0);
+    saudeCiclo1.registrarParcial(
+      "cemaden_pluviometros",
+      "1026 PCDs ativas; 1/6 UFs falharam",
+    );
+
+    const enviados1 = await reportarTransicoesSaudeSentry({
+      saudeAtual: saudeCiclo1,
+      saudeAnterior: {
+        cemaden_pluviometros: {
+          status: "ok",
+          verificado_em: "2026-12-19T02:10:00.000Z",
+          detalhe: "1200 PCDs ativas",
+        },
+      },
+      relator: sentryFake,
+      dsn,
+      agora: t0,
+    });
+
+    assert.equal(enviados1, 0);
+    assert.equal(sentryFake.eventos.length, 0);
+    assert.equal(
+      limparCarimboAlertaSentry(saudeCiclo1.paraJson()["cemaden_pluviometros"].detalhe),
+      "1026 PCDs ativas; 1/6 UFs falharam",
+    );
+
+    // Ciclo 2 (10 min depois): continua degradado (2º ciclo consecutivo) -> dispara alerta com fingerprint dedicado!
+    const t1 = new Date("2026-12-19T02:30:00.000Z");
+    const saudeCiclo2 = new RegistroSaudeFontes(() => t1);
+    saudeCiclo2.registrarFalha(
+      "cemaden_pluviometros",
+      new Error("Signal timed out"),
+    );
+
+    const enviados2 = await reportarTransicoesSaudeSentry({
+      saudeAtual: saudeCiclo2,
+      saudeAnterior: saudeCiclo1.paraJson(),
+      relator: sentryFake,
+      dsn,
+      agora: t1,
+    });
+
+    assert.equal(enviados2, 1);
+    assert.equal(sentryFake.eventos.length, 1);
+    assert.deepEqual(sentryFake.eventos[0].fingerprint, [
+      "saude-fonte",
+      "supabase-sincronizar-clima-picos",
+      "cemaden_pluviometros",
+    ]);
+    assert.equal(sentryFake.eventos[0].tags["transicao"], "queda");
+    assert.equal(
+      extrairUltimoAlertaSentryIso(saudeCiclo2.paraJson()["cemaden_pluviometros"].detalhe),
+      "2026-12-19T02:30:00.000Z",
+    );
+
+    // Ciclo 3 (20 min depois): persiste degradado dentro da janela de 6h -> suprime duplicata
+    const t2 = new Date("2026-12-19T02:40:00.000Z");
+    const saudeCiclo3 = new RegistroSaudeFontes(() => t2);
+    saudeCiclo3.registrarFalha(
+      "cemaden_pluviometros",
+      new Error("Signal timed out"),
+    );
+
+    const enviados3 = await reportarTransicoesSaudeSentry({
+      saudeAtual: saudeCiclo3,
+      saudeAnterior: saudeCiclo2.paraJson(),
+      relator: sentryFake,
+      dsn,
+      agora: t2,
+    });
+
+    assert.equal(enviados3, 0);
+    assert.equal(sentryFake.eventos.length, 1);
+  },
+);
