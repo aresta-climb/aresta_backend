@@ -1258,6 +1258,69 @@ Deno.test("Worker HTTP - /.well-known/apple-app-site-association exclui /resumo/
   expect(detail.components).toContainEqual({ "/": "/resumo/*", exclude: true });
 });
 
+Deno.test("Segurança RFC-1918 - deve preservar atalho LAN privado válido e descartar loopback, metadata ou hosts públicos mantendo sessão ativa", async () => {
+  const gerenciadorLocal = new GerenciadorSessao();
+  const socketMock = new FakeWebSocket();
+
+  // 1. Faixas RFC-1918 válidas são aceitas e normalizadas em urlLocal limpa
+  const sValida = gerenciadorLocal.registrarSessao("LAN1-918A", socketMock as any, {
+    ipLocal: "192.168.1.42",
+    portaLocal: 8765,
+    nomeCroqui: "Serra do Cipó",
+  });
+  expect(sValida.metadados.ipLocal).toBe("192.168.1.42");
+  expect(sValida.metadados.portaLocal).toBe(8765);
+  expect(sValida.metadados.urlLocal).toBe("http://192.168.1.42:8765");
+
+  // 2. Endereços proibidos (loopback, link-local cloud metadata, IP público, porta privilegiada ou URL com path/credenciais) são descartados sem derrubar a sessão
+  const alvosInvalidos = [
+    { ipLocal: "127.0.0.1", portaLocal: 8765 },
+    { ipLocal: "169.254.169.254", portaLocal: 8080 },
+    { ipLocal: "8.8.8.8", portaLocal: 8765 },
+    { ipLocal: "172.32.0.1", portaLocal: 8765 },
+    { ipLocal: "192.168.1.42", portaLocal: 80 },
+    { urlLocal: "http://127.0.0.1:8765" },
+    { urlLocal: "http://192.168.1.42:8765/admin?token=1" },
+    { urlLocal: "http://user:pass@192.168.1.42:8765" },
+    { urlLocal: "https://evil.example.com:8765" },
+  ];
+
+  for (const [idx, metaInvalido] of alvosInvalidos.entries()) {
+    const cod = `ssrf000${idx}`;
+    const sessao = gerenciadorLocal.criarSessao("usr_1", "a@b.com", metaInvalido as any, undefined, undefined, undefined, cod);
+    expect(sessao.metadados.ipLocal).toBeUndefined();
+    expect(sessao.metadados.portaLocal).toBeUndefined();
+    expect(sessao.metadados.urlLocal).toBeUndefined();
+    expect((sessao.metadados as any).local_url).toBeUndefined();
+    expect(gerenciadorLocal.obterSessao(cod)).toBeDefined();
+  }
+
+  // 3. Endpoint GET /<codigo>/meta expõe campos canônicos nulos quando descartados e válidos quando RFC-1918
+  gerenciador.limparTodas();
+  const sPublica = gerenciador.registrarSessao("META-SSRF", socketMock as any, {
+    urlLocal: "http://127.0.0.1:9229",
+    nomeCroqui: "Teste Relay",
+  });
+  expect(sPublica.metadados.nomeCroqui).toBe("Teste Relay");
+
+  const resMetaInvalida = await worker.fetch(new Request("https://previa.arestaclimb.com/META-SSRF/meta"));
+  expect(resMetaInvalida.status).toBe(200);
+  const jsonInvalido: any = await resMetaInvalida.json();
+  expect(jsonInvalido.ipLocal).toBeNull();
+  expect(jsonInvalido.portaLocal).toBeNull();
+  expect(jsonInvalido.urlLocal).toBeNull();
+  expect(jsonInvalido.editorConectado).toBe(true);
+
+  gerenciador.atualizarMetadados("META-SSRF", {
+    urlLocal: "http://10.0.0.25:8421",
+  });
+  const resMetaValida = await worker.fetch(new Request("https://previa.arestaclimb.com/META-SSRF/meta"));
+  const jsonValido: any = await resMetaValida.json();
+  expect(jsonValido.ipLocal).toBe("10.0.0.25");
+  expect(jsonValido.portaLocal).toBe(8421);
+  expect(jsonValido.urlLocal).toBe("http://10.0.0.25:8421");
+});
+
 
 
 

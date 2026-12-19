@@ -774,6 +774,8 @@ export async function tratarRequisicao(
       const codigoFormatado = gerenciadorAtivo.formatarCodigo(codigoGerado);
       const urlPrevia = `${URL_SERVIDOR_PADRAO}/${codigoFormatado}`;
 
+      const metadadosSanitizados = gerenciadorAtivo.sanitizarMetadadosEditor(bodyJson);
+
       // Registra no banco de dados do Supabase
       const idAuditoria = await registrarInicioSessao(
         {
@@ -782,8 +784,8 @@ export async function tratarRequisicao(
           codigo: codigoFormatado,
           urlPrevia,
           ipOrigem,
-          ipLocal: bodyJson.ipLocal,
-          portaLocal: bodyJson.portaLocal,
+          ipLocal: metadadosSanitizados.ipLocal,
+          portaLocal: metadadosSanitizados.portaLocal,
           userAgent,
         },
         env,
@@ -793,7 +795,7 @@ export async function tratarRequisicao(
       gerenciadorAtivo.criarSessao(
         usuario.idUsuario,
         usuario.email,
-        bodyJson,
+        metadadosSanitizados,
         ipOrigem,
         userAgent,
         idAuditoria || undefined,
@@ -959,7 +961,7 @@ export async function tratarRequisicao(
           const dados: MensagemEvento = JSON.parse(rawData);
 
           if (dados.tipo === "registro" && dados.dados) {
-            sessao.metadados = { ...sessao.metadados, ...dados.dados };
+            gerenciadorAtivo.atualizarMetadados(codigoNormalizado, dados.dados);
             serverSocket.send(JSON.stringify({ tipo: "confirmacao_registro", status: "ok" }));
           } else if (dados.tipo === "evento") {
             console.log(`[DO ${codigoNormalizado}] ⚡ Evento recebido do editor desktop:`, JSON.stringify(dados));
@@ -1127,6 +1129,10 @@ export async function tratarRequisicao(
         criadoEm: sessao.criadoEm,
         ultimoAcessoEm: sessao.ultimoAcessoEm,
         metadados: sessao.metadados,
+        ipLocal: sessao.metadados.ipLocal ?? null,
+        portaLocal: sessao.metadados.portaLocal ?? null,
+        urlLocal: sessao.metadados.urlLocal ?? null,
+        editorConectado: Boolean(sessao.socketEditor),
       };
       return criarRespostaJson(respostaMeta);
     }

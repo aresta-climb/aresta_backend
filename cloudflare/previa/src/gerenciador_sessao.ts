@@ -4,11 +4,74 @@
 import { SessaoAtiva, MetadadosEditor, RespostaProxy } from "./tipos.ts";
 
 const CARACTERES_BASE36 = "0123456789abcdefghijklmnopqrstuvwxyz";
+const PADRAO_IPV4_PRIVADO_RFC1918 =
+  /^(?:10(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}|172\.(?:1[6-9]|2[0-9]|3[0-1])(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){2}|192\.168(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){2})$/;
+const PADRAO_URL_LOCAL_LIMPA = /^http:\/\/([0-9.]+):([0-9]+)$/;
+
+function ehIpv4PrivadoRfc1918(ip: unknown): ip is string {
+  return typeof ip === "string" && PADRAO_IPV4_PRIVADO_RFC1918.test(ip.trim());
+}
+
+function ehPortaLocalValida(porta: unknown): porta is number {
+  return typeof porta === "number" && Number.isInteger(porta) && porta >= 1024 && porta <= 65535;
+}
 
 export class GerenciadorSessao {
   private sessoes = new Map<string, SessaoAtiva>();
   private readonly tempoLimiteInatividadeMs = 30 * 60 * 1000; // 30 minutos
   public aoEncerrarSessao?: (sessao: SessaoAtiva, motivo: string, duracaoSegundos: number) => void;
+
+  /**
+   * Sanitiza metadados de descoberta LAN anunciados pelo Editor Desktop, aceitando
+   * estritamente endereços IPv4 privados RFC-1918 (`10.0.0.0/8`, `172.16.0.0/12`,
+   * `192.168.0.0/16`) e portas não privilegiadas (`1024..65535`) sem caminho, query
+   * ou credenciais. Qualquer endereço fora desse padrão é descartado para manter a
+   * sessão operando com segurança pelo túnel `previa.arestaclimb.com`.
+   */
+  public sanitizarMetadadosEditor(metadadosBrutos: MetadadosEditor = {}): MetadadosEditor {
+    const limpos: Record<string, any> = { ...metadadosBrutos };
+    const urlCandidata =
+      typeof limpos.urlLocal === "string"
+        ? limpos.urlLocal.trim()
+        : typeof limpos.local_url === "string"
+          ? limpos.local_url.trim()
+          : undefined;
+    const ipCandidato = typeof limpos.ipLocal === "string" ? limpos.ipLocal.trim() : undefined;
+    const portaCandidata = limpos.portaLocal;
+
+    delete limpos.ipLocal;
+    delete limpos.portaLocal;
+    delete limpos.urlLocal;
+    delete limpos.local_url;
+
+    if (urlCandidata !== undefined) {
+      const m = PADRAO_URL_LOCAL_LIMPA.exec(urlCandidata);
+      if (m) {
+        const ipExtraido = m[1];
+        const portaExtraida = Number(m[2]);
+        const ipCompativel = ipCandidato === undefined || ipCandidato === ipExtraido;
+        const portaCompativel = portaCandidata === undefined || portaCandidata === portaExtraida;
+        if (ehIpv4PrivadoRfc1918(ipExtraido) && ehPortaLocalValida(portaExtraida) && ipCompativel && portaCompativel) {
+          limpos.ipLocal = ipExtraido;
+          limpos.portaLocal = portaExtraida;
+          limpos.urlLocal = `http://${ipExtraido}:${portaExtraida}`;
+        }
+      }
+      return limpos as MetadadosEditor;
+    }
+
+    if (ipCandidato !== undefined && ehIpv4PrivadoRfc1918(ipCandidato)) {
+      if (portaCandidata === undefined) {
+        limpos.ipLocal = ipCandidato;
+      } else if (ehPortaLocalValida(portaCandidata)) {
+        limpos.ipLocal = ipCandidato;
+        limpos.portaLocal = portaCandidata;
+        limpos.urlLocal = `http://${ipCandidato}:${portaCandidata}`;
+      }
+    }
+
+    return limpos as MetadadosEditor;
+  }
 
   public normalizarCodigo(codigo: string): string {
     return codigo.replace(/[\s\-]+/g, "").toLowerCase();
@@ -83,7 +146,7 @@ export class GerenciadorSessao {
 
     const sessao: SessaoAtiva = {
       codigo,
-      metadados,
+      metadados: this.sanitizarMetadadosEditor(metadados),
       ouvintes: new Set(),
       criadoEm: agora,
       ultimoAcessoEm: agora,
@@ -108,13 +171,13 @@ export class GerenciadorSessao {
 
     if (sessao) {
       sessao.socketEditor = socketEditor;
-      sessao.metadados = { ...sessao.metadados, ...metadados };
+      sessao.metadados = this.mesclarMetadadosSanitizados(sessao.metadados, metadados);
       sessao.ultimoAcessoEm = Date.now();
     } else {
       sessao = {
         codigo: normalizado,
         socketEditor,
-        metadados,
+        metadados: this.sanitizarMetadadosEditor(metadados),
         ouvintes: new Set(),
         criadoEm: Date.now(),
         ultimoAcessoEm: Date.now(),
@@ -124,6 +187,36 @@ export class GerenciadorSessao {
     }
 
     return sessao;
+  }
+
+  /**
+   * Atualiza e sanitiza os metadados de uma sessão ativa (ex.: mensagem WebSocket `registro`).
+   */
+  public atualizarMetadados(codigo: string, novosMetadados: MetadadosEditor = {}): SessaoAtiva | undefined {
+    const normalizado = this.normalizarCodigo(codigo);
+    const sessao = this.sessoes.get(normalizado);
+    if (!sessao) return undefined;
+    sessao.metadados = this.mesclarMetadadosSanitizados(sessao.metadados, novosMetadados);
+    sessao.ultimoAcessoEm = Date.now();
+    return sessao;
+  }
+
+  private mesclarMetadadosSanitizados(atuais: MetadadosEditor, novos: MetadadosEditor): MetadadosEditor {
+    const tocaLan =
+      "ipLocal" in novos || "portaLocal" in novos || "urlLocal" in novos || "local_url" in (novos as any);
+    if (!tocaLan) {
+      return this.sanitizarMetadadosEditor({ ...atuais, ...novos });
+    }
+    const baseSemLan: Record<string, any> = { ...atuais };
+    delete baseSemLan.ipLocal;
+    delete baseSemLan.portaLocal;
+    delete baseSemLan.urlLocal;
+    delete baseSemLan.local_url;
+    return this.sanitizarMetadadosEditor({ ...baseSemLan, ...novos });
+  }
+
+  public limparTodas(): void {
+    this.sessoes.clear();
   }
 
   public obterSessao(codigo: string): SessaoAtiva | undefined {
