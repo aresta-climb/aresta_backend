@@ -50,6 +50,44 @@ export interface OpcoesColetaCemaden {
   urlLeiturasUfBase?: string;
   agoraUtc?: Date;
   saude?: RegistroSaudeFontes;
+  maxTentativas?: number;
+  atrasoRetentativaMs?: number;
+}
+
+/**
+ * Executa requisição HTTP ao CEMADEN com retentativa curta para absorver oscilações
+ * momentâneas de DNS/timeout/HTTP 5xx sem derrubar a coleta ou disparar falso alerta.
+ */
+async function buscarCemadenComRetentativa(
+  url: string,
+  timeoutMs: number,
+  maxTentativas: number,
+  atrasoRetentativaMs: number,
+  rotuloErro: string,
+): Promise<Response> {
+  let ultimoErro: unknown;
+  for (let tentativa = 1; tentativa <= maxTentativas; tentativa++) {
+    try {
+      const resp = await fetch(url, {
+        headers: { "User-Agent": "ArestaSupabaseClimaSync/2.5" },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (resp.ok) {
+        return resp;
+      }
+      await resp.body?.cancel();
+      ultimoErro = new Error(`${rotuloErro} HTTP ${resp.status}`);
+      if (resp.status < 500 && resp.status !== 429) {
+        throw ultimoErro;
+      }
+    } catch (erro) {
+      ultimoErro = erro;
+    }
+    if (tentativa < maxTentativas && atrasoRetentativaMs > 0) {
+      await new Promise((resolver) => setTimeout(resolver, atrasoRetentativaMs));
+    }
+  }
+  throw ultimoErro instanceof Error ? ultimoErro : new Error(String(ultimoErro));
 }
 
 /** Envelopes aproximados das UFs brasileiras para consultar apenas estados próximos aos picos. */
@@ -90,18 +128,20 @@ export async function coletarPluviometrosCemadenAoVivo(
   const urlUfBase = opcoes.urlLeiturasUfBase ?? URL_CEMADEN_LEITURAS_UF_BASE;
   const agoraMs = (opcoes.agoraUtc ?? new Date()).getTime();
   const saude = opcoes.saude;
+  const maxTentativas = Math.max(1, opcoes.maxTentativas ?? 2);
+  const atrasoRetentativaMs = Math.max(0, opcoes.atrasoRetentativaMs ?? 300);
 
   const ufsAlvo = selecionarUfsProximas(picos);
   if (ufsAlvo.length === 0) return { validas: [], cadastradas: [] };
 
   try {
-    const respCad = await fetch(urlCadastro, {
-      headers: { "User-Agent": "ArestaSupabaseClimaSync/2.5" },
-      signal: AbortSignal.timeout(7500),
-    });
-    if (!respCad.ok) {
-      throw new Error(`Cadastro CEMADEN HTTP ${respCad.status}`);
-    }
+    const respCad = await buscarCemadenComRetentativa(
+      urlCadastro,
+      8000,
+      maxTentativas,
+      atrasoRetentativaMs,
+      "Cadastro CEMADEN",
+    );
     const textoJsonp = (await respCad.text()).trim();
     const coordsPorId = extrairCadastroJsonp(textoJsonp);
 
@@ -111,11 +151,13 @@ export async function coletarPluviometrosCemadenAoVivo(
       ufsAlvo.map(async (uf) => {
         try {
           const separador = urlUfBase.includes("?") ? "&" : "?";
-          const respUf = await fetch(`${urlUfBase}${separador}uf=${uf}`, {
-            headers: { "User-Agent": "ArestaSupabaseClimaSync/2.5" },
-            signal: AbortSignal.timeout(7000),
-          });
-          if (!respUf.ok) throw new Error(`UF ${uf} HTTP ${respUf.status}`);
+          const respUf = await buscarCemadenComRetentativa(
+            `${urlUfBase}${separador}uf=${uf}`,
+            7500,
+            maxTentativas,
+            atrasoRetentativaMs,
+            `UF ${uf}`,
+          );
           const jsonUf = await respUf.json();
           if (Array.isArray(jsonUf)) {
             for (const item of jsonUf) {

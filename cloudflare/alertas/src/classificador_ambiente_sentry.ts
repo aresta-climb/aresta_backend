@@ -297,6 +297,22 @@ function resolverPlataformaMobile(
   return null;
 }
 
+function extrairReleaseComoTexto(valorBruto: unknown): string {
+  if (typeof valorBruto === "string") {
+    return valorBruto.trim();
+  }
+  if (valorBruto && typeof valorBruto === "object") {
+    const obj = valorBruto as { version?: unknown; shortVersion?: unknown };
+    const versao = typeof obj.version === "string"
+      ? obj.version.trim()
+      : typeof obj.shortVersion === "string"
+        ? obj.shortVersion.trim()
+        : "";
+    return versao;
+  }
+  return "";
+}
+
 function extrairPacoteVersaoBuild(
   release: string,
   distDireto: string,
@@ -379,9 +395,8 @@ export async function classificarOcorrenciaSentry(
     ? "fatal"
     : "erro";
 
-  const release = String(
-    evento?.release || tags.get("release") || "",
-  ).trim();
+  const release = extrairReleaseComoTexto(evento?.release) ||
+    extrairReleaseComoTexto(tags.get("release"));
   const distDireto = String(evento?.dist || tags.get("dist") || "").trim();
   const ambienteBruto = String(
     evento?.environment || tags.get("environment") || "",

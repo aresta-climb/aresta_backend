@@ -499,3 +499,101 @@ test(
     }
   },
 );
+
+test(
+  "Pluviômetros CEMADEN: retenta falha HTTP transitória no cadastro 311_24.json e em UF individual mantendo status ok",
+  async () => {
+    let tentativasCadastro = 0;
+    let tentativasUfMg = 0;
+    const servidor = http.createServer((req, res) => {
+      const u = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (u.pathname === "/dados/311_24.json") {
+        tentativasCadastro++;
+        if (tentativasCadastro === 1) {
+          res.writeHead(503).end();
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/javascript" });
+        res.end(
+          "estacoes(" +
+            JSON.stringify([{
+              estacao: [{
+                idestacao: 3064,
+                uf: "MG",
+                nomeestacao: "Cipó",
+                latitude: -19.37,
+                longitude: -43.62,
+                status: 0,
+              }],
+            }]) +
+            ");",
+        );
+        return;
+      }
+      if (u.pathname === "/graficos/interativo/getJson2.php" && u.searchParams.get("uf") === "MG") {
+        tentativasUfMg++;
+        if (tentativasUfMg === 1) {
+          res.writeHead(502).end();
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify([{
+            idestacao: 3064,
+            uf: "MG",
+            nomeestacao: "Cipó",
+            ultimovalor: 0.2,
+            acc1hr: 0.4,
+            acc24hr: 2.0,
+            datahoraUltimovalor: "12/12/26 15:05",
+          }]),
+        );
+        return;
+      }
+      if (u.pathname === "/inexistente") {
+        res.writeHead(404).end();
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end("[]");
+    });
+
+    await new Promise<void>((r) => servidor.listen(0, "127.0.0.1", r));
+    const base = `http://127.0.0.1:${(servidor.address() as { port: number }).port}`;
+
+    try {
+      const saude = new RegistroSaudeFontes();
+      const coleta = await coletarPluviometrosCemadenAoVivo(
+        [{ id: "cipo", latitude: -19.34, longitude: -43.62 }],
+        {
+          urlCadastroJsonp: `${base}/dados/311_24.json`,
+          urlLeiturasUfBase: `${base}/graficos/interativo/getJson2.php`,
+          agoraUtc: new Date("2026-12-12T15:10:00Z"),
+          saude,
+          atrasoRetentativaMs: 0,
+        },
+      );
+      assert.equal(tentativasCadastro, 2);
+      assert.equal(tentativasUfMg, 2);
+      assert.equal(coleta.validas.length, 1);
+      assert.equal(saude.paraJson()["cemaden_pluviometros"]?.status, "ok");
+
+      // HTTP 404 não deve retentar (falha definitiva 4xx)
+      const saude404 = new RegistroSaudeFontes();
+      const falha404 = await coletarPluviometrosCemadenAoVivo(
+        [{ id: "cipo", latitude: -19.34, longitude: -43.62 }],
+        {
+          urlCadastroJsonp: `${base}/inexistente`,
+          urlLeiturasUfBase: `${base}/graficos/interativo/getJson2.php`,
+          agoraUtc: new Date("2026-12-12T15:10:00Z"),
+          saude: saude404,
+          atrasoRetentativaMs: 0,
+        },
+      );
+      assert.deepEqual(falha404, { validas: [], cadastradas: null });
+      assert.equal(saude404.possuiFalha("cemaden_pluviometros"), true);
+    } finally {
+      servidor.close();
+    }
+  },
+);

@@ -16,9 +16,22 @@ export type StatusFonte = EstadoFonteJson["status"];
 /** Intervalo mínimo (`6 horas`) entre reenvios ao Sentry quando uma subfonte permanece degradada. */
 export const INTERVALO_BATIMENTO_PERSISTENCIA_SENTRY_MS = 6 * 60 * 60 * 1000;
 
+/**
+ * Quantidade mínima de ciclos consecutivos degradados antes de disparar alerta ao Sentry por subfonte.
+ * Fontes governamentais com oscilações pontuais (ex.: CEMADEN a cada 10 min) exigem 2 ciclos seguidos (20 min)
+ * para evitar ruído de *flapping* sem mascarar indisponibilidades sustentadas.
+ */
+export const CICLOS_MINIMOS_ALERTA_SENTRY_POR_FONTE: Readonly<
+  Record<string, number>
+> = {
+  cemaden_pluviometros: 2,
+};
+
 const PESO_STATUS: Record<StatusFonte, number> = { ok: 0, parcial: 1, falha: 2 };
-const REGEX_CARIMBO_ALERTA_SENTRY = /\s*\[alerta_sentry_em=([^\]]+)\]/g;
+const REGEX_CARIMBO_ALERTA_SENTRY =
+  /\s*\[(?:alerta_sentry_em|falhas_consecutivas)=[^\]]+\]/g;
 const REGEX_EXTRAIR_ALERTA_SENTRY = /\[alerta_sentry_em=([^\]]+)\]/;
+const REGEX_EXTRAIR_FALHAS_CONSECUTIVAS = /\[falhas_consecutivas=(\d+)\]/;
 
 export interface OpcoesReporteTransicoesSaudeSentry {
   saudeAtual: RegistroSaudeFontes;
@@ -28,6 +41,22 @@ export interface OpcoesReporteTransicoesSaudeSentry {
   servico?: string;
   ambiente?: string;
   agora?: Date;
+  ciclosMinimosPorFonte?: Record<string, number>;
+}
+
+/**
+ * Extrai a contagem de ciclos degradados consecutivos gravada no `detalhe` da execução anterior.
+ */
+function extrairFalhasConsecutivas(detalhe?: string): number {
+  if (!detalhe) return 0;
+  const correspondencia = REGEX_EXTRAIR_FALHAS_CONSECUTIVAS.exec(detalhe);
+  if (!correspondencia) return 0;
+  const valor = Number(correspondencia[1]);
+  return Number.isInteger(valor) && valor > 0 ? valor : 0;
+}
+
+function anexarMarcadorDetalhe(detalheLimpo: string, marcador: string): string {
+  return detalheLimpo.length > 0 ? `${detalheLimpo} ${marcador}` : marcador;
 }
 
 /**
@@ -165,6 +194,10 @@ export async function reportarTransicoesSaudeSentry(
   const agoraMs = agora.getTime();
   const servico = opcoes.servico ?? "supabase-sincronizar-clima-picos";
   const dsn = obterDsnSentryPadrao(opcoes.dsn);
+  const ciclosMinimosMapa = {
+    ...CICLOS_MINIMOS_ALERTA_SENTRY_POR_FONTE,
+    ...(opcoes.ciclosMinimosPorFonte ?? {}),
+  };
   const atualJson = opcoes.saudeAtual.paraJson();
   let alertasEnviados = 0;
 
@@ -179,12 +212,29 @@ export async function reportarTransicoesSaudeSentry(
     const ultimoAlertaIso = estavaDegradada
       ? extrairUltimoAlertaSentryIso(anterior?.detalhe)
       : null;
+    const falhasAnteriores = estavaDegradada
+      ? Math.max(1, extrairFalhasConsecutivas(anterior?.detalhe))
+      : 0;
+    const falhasConsecutivas = falhasAnteriores + 1;
+    const ciclosMinimos = Math.max(1, ciclosMinimosMapa[fonte] ?? 1);
+
+    if (!ultimoAlertaIso && falhasConsecutivas < ciclosMinimos) {
+      opcoes.saudeAtual.atualizarDetalhe(
+        fonte,
+        anexarMarcadorDetalhe(
+          detalheLimpo,
+          `[falhas_consecutivas=${falhasConsecutivas}]`,
+        ),
+      );
+      continue;
+    }
+
     const idadeUltimoAlertaMs = ultimoAlertaIso
       ? agoraMs - Date.parse(ultimoAlertaIso)
       : Infinity;
 
     const deveAlertar =
-      !estavaDegradada ||
+      !ultimoAlertaIso ||
       idadeUltimoAlertaMs >= INTERVALO_BATIMENTO_PERSISTENCIA_SENTRY_MS;
 
     if (!deveAlertar && ultimoAlertaIso) {
@@ -195,7 +245,7 @@ export async function reportarTransicoesSaudeSentry(
       continue;
     }
 
-    const transicao = !estavaDegradada ? "queda" : "persistencia_6h";
+    const transicao = !ultimoAlertaIso ? "queda" : "persistencia_6h";
     const erroAlerta = new Error(
       `[${servico}] Subfonte '${fonte}' degradada (${estadoAtual.status}): ${
         detalheLimpo || "sem detalhe"
@@ -208,6 +258,7 @@ export async function reportarTransicoesSaudeSentry(
         servico,
         ambiente: opcoes.ambiente,
         nivel: "warning",
+        fingerprint: ["saude-fonte", servico, fonte],
         tags: {
           fonte,
           status_fonte: estadoAtual.status,
@@ -218,6 +269,7 @@ export async function reportarTransicoesSaudeSentry(
           status: estadoAtual.status,
           verificado_em: estadoAtual.verificado_em,
           detalhe: detalheLimpo,
+          falhas_consecutivas: falhasConsecutivas,
         },
       },
       opcoes.relator,

@@ -407,3 +407,27 @@ Deno.test("classificador_ambiente_sentry: roteia tag aresta-editor-web para ares
   assertEquals(backendWorkerEvento.projetoSlug, "cloudflare-app-links");
   assertEquals(backendWorkerEvento.repositorio, "aresta-climb/aresta_backend");
 });
+
+Deno.test("classificador_ambiente_sentry: extrai release quando Sentry API retorna objeto { version } em vez de string", async () => {
+  const resultado = await classificarOcorrenciaSentry({
+    issue: {
+      id: "7901294909",
+      title: "Falha ao ler dados do croqui baixado",
+      level: "fatal",
+      project: { slug: "aresta-app" },
+    },
+    evento: {
+      release: {
+        version: "app.escalada.croquis@0.6.2+102",
+        shortVersion: "0.6.2",
+      },
+      environment: "production",
+      tags: [["os.name", "Android"]],
+    },
+  });
+
+  assertEquals(resultado.release, "app.escalada.croquis@0.6.2+102");
+  assertEquals(resultado.versao, "0.6.2");
+  assertEquals(resultado.build, "102");
+  assertStringIncludes(resultado.corpoIssueMarkdown, "`app.escalada.croquis@0.6.2+102`");
+});

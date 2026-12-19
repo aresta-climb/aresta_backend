@@ -202,6 +202,9 @@ export class RelatorSentry implements InterfaceRelatorSentry {
             },
           ],
         },
+        ...(opcoes.fingerprint && opcoes.fingerprint.length > 0
+          ? { fingerprint: opcoes.fingerprint }
+          : {}),
       };
 
       if (opcoes.requisicao) {

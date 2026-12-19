@@ -231,6 +231,14 @@ export type AcaoIssueSentryGithub =
   | "comentada_aberta";
 
 /**
+ * Subconjunto mínimo de Cloudflare KV utilizado para deduplicação consistente de Issues do Sentry.
+ */
+export interface KvCacheIssuesCompativel {
+  get(chave: string): Promise<string | null>;
+  put(chave: string, valor: string, opcoes?: { expirationTtl?: number }): Promise<void>;
+}
+
+/**
  * Parâmetros para criação, deduplicação por `ID_SENTRY` e promoção monotônica (*High-Water Mark*) no GitHub.
  */
 export interface OpcoesRegistrarOuPromoverIssueSentry {
@@ -238,6 +246,7 @@ export interface OpcoesRegistrarOuPromoverIssueSentry {
   privateKey: string;
   installationId: string;
   classificacao: ClassificacaoSentryCompleta;
+  kvCache?: KvCacheIssuesCompativel;
 }
 
 /**
@@ -310,6 +319,28 @@ export interface ResultadoObterStepsWorkflowGithub {
 }
 
 /**
+ * Parâmetros para encerramento automático de Issues operacionais (CI/CD e Deploy) quando o pipeline volta a passar.
+ */
+export interface OpcoesFecharIssuesOperacionais {
+  clientId: string;
+  privateKey: string;
+  installationId: string;
+  repositorio: string;
+  titulosAlvo: string[];
+  comentarioResolucao: string;
+}
+
+/**
+ * Resultado do encerramento automático de Issues operacionais resolvidas no GitHub.
+ */
+export interface ResultadoFecharIssuesOperacionais {
+  sucesso: boolean;
+  statusHttp: number;
+  issuesFechadas: number;
+  erro?: string;
+}
+
+/**
  * Contrato de fronteira para o cliente do GitHub App (`Aresta Climb Bot`).
  */
 export interface InterfaceClienteGithubApp {
@@ -323,6 +354,9 @@ export interface InterfaceClienteGithubApp {
   obterStepsFalhosWorkflowRun?(
     opcoes: OpcoesObterStepsWorkflowGithub,
   ): Promise<ResultadoObterStepsWorkflowGithub>;
+  fecharIssuesOperacionaisResolvidas?(
+    opcoes: OpcoesFecharIssuesOperacionais,
+  ): Promise<ResultadoFecharIssuesOperacionais>;
 }
 
 interface IssueSimuladaMemoria extends OpcoesCriarIssueGithub {
@@ -556,6 +590,43 @@ export class ClienteGithubAppFake implements InterfaceClienteGithubApp {
       sucesso: true,
       statusHttp: 200,
       nomesStepsFalhos: [...steps],
+    };
+  }
+
+  async fecharIssuesOperacionaisResolvidas(
+    opcoes: OpcoesFecharIssuesOperacionais,
+  ): Promise<ResultadoFecharIssuesOperacionais> {
+    if (this.deveFalhar) {
+      return {
+        sucesso: false,
+        statusHttp: this.statusFalha,
+        issuesFechadas: 0,
+        erro: this.mensagemFalha,
+      };
+    }
+
+    const titulos = new Set(opcoes.titulosAlvo);
+    let fechadas = 0;
+    this.issuesCriadas.forEach((issue, idx) => {
+      if (
+        issue.estado === "open" &&
+        issue.repositorio === opcoes.repositorio &&
+        titulos.has(issue.titulo)
+      ) {
+        issue.estado = "closed";
+        this.comentariosAdicionados.push({
+          repositorio: opcoes.repositorio,
+          numeroIssue: idx + 1,
+          corpo: opcoes.comentarioResolucao,
+        });
+        fechadas++;
+      }
+    });
+
+    return {
+      sucesso: true,
+      statusHttp: 200,
+      issuesFechadas: fechadas,
     };
   }
 

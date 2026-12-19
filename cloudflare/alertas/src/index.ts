@@ -46,6 +46,7 @@ import {
   OpcoesEnvioNtfy,
   OpcoesEnvioResend,
   OpcoesEnvioWaha,
+  OpcoesFecharIssuesOperacionais,
   OpcoesObterEventoRecenteSentry,
   OpcoesObterStepsWorkflowGithub,
   OpcoesRegistrarOuPromoverIssueSentry,
@@ -56,6 +57,7 @@ import {
   ResultadoEnvioNtfy,
   ResultadoEnvioResend,
   ResultadoEnvioWaha,
+  ResultadoFecharIssuesOperacionais,
   ResultadoObterEventoRecenteSentry,
   ResultadoObterStepsWorkflowGithub,
   ResultadoRegistrarOuPromoverIssueSentry,
@@ -829,7 +831,24 @@ export class ClienteGithubAppHttp implements InterfaceClienteGithubApp {
         labels?: Array<{ name?: string } | string>;
       } | undefined;
 
-      if (cls.idIssueSentry) {
+      const chaveKvSentry = cls.idIssueSentry
+        ? `sentry_issue:${cls.repositorio}:${cls.idIssueSentry}`
+        : "";
+
+      if (chaveKvSentry && opcoes.kvCache) {
+        const numeroEmCache = await opcoes.kvCache.get(chaveKvSentry);
+        if (numeroEmCache && /^\d+$/.test(numeroEmCache)) {
+          const resDireta = await this.fetchImpl(
+            `https://api.github.com/repos/${cls.repositorio}/issues/${numeroEmCache}`,
+            { method: "GET", headers: headersPadrao },
+          );
+          if (resDireta.ok) {
+            issueEncontrada = await resDireta.json();
+          }
+        }
+      }
+
+      if (!issueEncontrada && cls.idIssueSentry) {
         const query = encodeURIComponent(
           `repo:${cls.repositorio} is:issue in:body "issues/${cls.idIssueSentry}"`,
         );
@@ -855,6 +874,29 @@ export class ClienteGithubAppHttp implements InterfaceClienteGithubApp {
           }>;
         };
         issueEncontrada = (dadosBusca.items ?? [])[0];
+
+        // Fallback fortemente consistente contra o atraso de indexação da Search API (corrida de 2–3s entre issue.created e event_alert)
+        if (!issueEncontrada) {
+          const resRecentes = await this.fetchImpl(
+            `https://api.github.com/repos/${cls.repositorio}/issues?state=all&per_page=30&sort=created&direction=desc`,
+            { method: "GET", headers: headersPadrao },
+          );
+          if (resRecentes.ok) {
+            const recentes = (await resRecentes.json()) as Array<{
+              number: number;
+              title?: string;
+              body?: string;
+              state?: string;
+              html_url?: string;
+              pull_request?: unknown;
+              labels?: Array<{ name?: string } | string>;
+            }>;
+            const marcador = `issues/${cls.idIssueSentry}`;
+            issueEncontrada = recentes.find(
+              (item) => !item.pull_request && String(item.body ?? "").includes(marcador),
+            );
+          }
+        }
       }
 
       if (!issueEncontrada) {
@@ -879,6 +921,11 @@ export class ClienteGithubAppHttp implements InterfaceClienteGithubApp {
           };
         }
         const criada = (await resCriacao.json()) as { number?: number; html_url?: string };
+        if (chaveKvSentry && opcoes.kvCache && typeof criada.number === "number") {
+          await opcoes.kvCache.put(chaveKvSentry, String(criada.number), {
+            expirationTtl: 2592000,
+          });
+        }
         return {
           sucesso: true,
           statusHttp: resCriacao.status,
@@ -891,6 +938,12 @@ export class ClienteGithubAppHttp implements InterfaceClienteGithubApp {
           canalAlertaEfetivo: cls.canalDestino,
           prioridadeNtfyEfetiva: cls.prioridadeNtfy,
         };
+      }
+
+      if (chaveKvSentry && opcoes.kvCache) {
+        await opcoes.kvCache.put(chaveKvSentry, String(issueEncontrada.number), {
+          expirationTtl: 2592000,
+        });
       }
 
       const labelsAtuais = (issueEncontrada.labels ?? [])
@@ -1097,6 +1150,85 @@ export class ClienteGithubAppHttp implements InterfaceClienteGithubApp {
       };
     }
   }
+
+  async fecharIssuesOperacionaisResolvidas(
+    opcoes: OpcoesFecharIssuesOperacionais,
+  ): Promise<ResultadoFecharIssuesOperacionais> {
+    try {
+      const token = await this.obterTokenInstalacao(
+        opcoes.clientId,
+        opcoes.privateKey,
+        opcoes.installationId,
+      );
+      const headersPadrao = this.montarHeadersGithub(token);
+      const headersJson = { ...headersPadrao, "Content-Type": "application/json" };
+
+      const resLista = await this.fetchImpl(
+        `https://api.github.com/repos/${opcoes.repositorio}/issues?state=open&per_page=100`,
+        { method: "GET", headers: headersPadrao },
+      );
+      if (!resLista.ok) {
+        const detalhe = await resLista.text();
+        return {
+          sucesso: false,
+          statusHttp: resLista.status,
+          issuesFechadas: 0,
+          erro: `HTTP ${resLista.status} ao listar issues abertas: ${detalhe}`,
+        };
+      }
+
+      const titulos = new Set(opcoes.titulosAlvo);
+      const itensAbertos = (await resLista.json()) as Array<{
+        number?: number;
+        title?: string;
+        pull_request?: unknown;
+      }>;
+      let issuesFechadas = 0;
+
+      for (const item of itensAbertos) {
+        if (item.pull_request || typeof item.number !== "number" || !item.title) {
+          continue;
+        }
+        if (!titulos.has(item.title)) {
+          continue;
+        }
+
+        await this.fetchImpl(
+          `https://api.github.com/repos/${opcoes.repositorio}/issues/${item.number}/comments`,
+          {
+            method: "POST",
+            headers: headersJson,
+            body: JSON.stringify({ body: opcoes.comentarioResolucao }),
+          },
+        );
+        const resPatch = await this.fetchImpl(
+          `https://api.github.com/repos/${opcoes.repositorio}/issues/${item.number}`,
+          {
+            method: "PATCH",
+            headers: headersJson,
+            body: JSON.stringify({ state: "closed", state_reason: "completed" }),
+          },
+        );
+        if (resPatch.ok) {
+          issuesFechadas++;
+        }
+      }
+
+      return {
+        sucesso: true,
+        statusHttp: 200,
+        issuesFechadas,
+      };
+    } catch (erro: unknown) {
+      const msg = erro instanceof Error ? erro.message : String(erro);
+      return {
+        sucesso: false,
+        statusHttp: 0,
+        issuesFechadas: 0,
+        erro: msg,
+      };
+    }
+  }
 }
 
 /**
@@ -1223,6 +1355,7 @@ const STEPS_RECUSA_LEGITIMA_PR = new Set([
   "Run Pytest",
   "Aguardar e Validar Checagens do Pull Request",
   "Aguardar e Verificar Check do DCO",
+  "Validar Declaração no Corpo do Pull Request",
 ]);
 
 function ehWorkflowDeployArestaDb(
@@ -1675,6 +1808,7 @@ async function despacharNotificacaoComFallback(
       privateKey: env.ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY || "",
       installationId: env.ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID || "",
       classificacao: cls,
+      kvCache: env.FILA_RETENTATIVAS_ALERTAS,
     });
 
     if (resUpsert.sucesso && resUpsert.urlIssue) {
@@ -1887,6 +2021,7 @@ export async function processarFilaRetentativas(env: AmbienteAlertas): Promise<v
           privateKey: env.ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY || "",
           installationId: env.ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID || "",
           classificacao: item.dadosIssue.classificacaoSentry,
+          kvCache: env.FILA_RETENTATIVAS_ALERTAS,
         });
         if (resUpsert.sucesso && resUpsert.urlIssue) {
           urlIssueCriada = resUpsert.urlIssue;
@@ -2157,6 +2292,7 @@ export async function processarRequisicaoAlertas(
         privateKey: env.ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY || "",
         installationId: env.ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID || "",
         classificacao,
+        kvCache: env.FILA_RETENTATIVAS_ALERTAS,
       });
       if (resPreUpsert.sucesso && resPreUpsert.urlIssue) {
         if (resPreUpsert.acaoRealizada === "comentada_aberta") {
@@ -2242,6 +2378,85 @@ export async function processarRequisicaoAlertas(
             headers: { ...CABECALHOS_PADRAO, "Content-Type": "application/json" },
           },
         );
+      }
+    }
+
+    // Encerramento automático de alertas de CI/Deploy abertos quando a branch crítica volta a passar
+    const clienteGithubAutoFechamento = obterClienteGithubApp(env);
+    if (
+      clienteGithubAutoFechamento?.fecharIssuesOperacionaisResolvidas &&
+      acaoGithub === "completed"
+    ) {
+      const repositorioEvento = String(payload?.repository?.full_name || "");
+      let titulosParaFechar: string[] = [];
+      let comentarioResolucao = "";
+
+      if (eventoGithub === "workflow_run") {
+        const execucao = payload?.workflow_run;
+        const conclusao = String(execucao?.conclusion || "");
+        const branch = String(execucao?.head_branch || "");
+        const nomeWorkflow = String(execucao?.name || "");
+        const caminhoWorkflow = String(execucao?.path || "");
+        const urlRun = String(execucao?.html_url || "");
+        if (
+          conclusao === "success" &&
+          repositorioEvento &&
+          nomeWorkflow &&
+          (ehBranchProducaoOuRelease(branch) ||
+            ehWorkflowDeployArestaDb(repositorioEvento, nomeWorkflow, caminhoWorkflow))
+        ) {
+          titulosParaFechar = [
+            `🔴 [FALHA DE CI/CD] ${nomeWorkflow} (${branch})`,
+            `🚨 [FALHA DE DEPLOY/CI] ${nomeWorkflow} (${branch})`,
+            `🐛 [FALHA DE CI/CD] ${nomeWorkflow} (${branch})`,
+          ];
+          comentarioResolucao =
+            `✅ Encerrada automaticamente: o workflow **${nomeWorkflow}** (\`${branch}\`) voltou a concluir com sucesso${urlRun ? ` em ${urlRun}` : ""}.`;
+        }
+      } else if (eventoGithub === "check_run") {
+        const checkRun = payload?.check_run;
+        const conclusao = String(checkRun?.conclusion || "");
+        const slugApp = String(checkRun?.app?.slug || "");
+        const branch = String(checkRun?.check_suite?.head_branch || "");
+        const nomeCheck = String(checkRun?.name || "");
+        const urlDetalhes = String(checkRun?.details_url || "");
+        if (
+          conclusao === "success" &&
+          slugApp !== "github-actions" &&
+          repositorioEvento &&
+          nomeCheck &&
+          ehBranchProducaoOuRelease(branch)
+        ) {
+          titulosParaFechar = [
+            `🔴 [FALHA DE DEPLOY] ${nomeCheck} (${branch})`,
+            `🐛 [FALHA DE DEPLOY] ${nomeCheck} (${branch})`,
+          ];
+          comentarioResolucao =
+            `✅ Encerrada automaticamente: o deploy **${nomeCheck}** (\`${branch}\`) voltou a concluir com sucesso${urlDetalhes ? ` em ${urlDetalhes}` : ""}.`;
+        }
+      }
+
+      if (titulosParaFechar.length > 0) {
+        const resFechamento = await clienteGithubAutoFechamento.fecharIssuesOperacionaisResolvidas({
+          clientId: env.ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID || "",
+          privateKey: env.ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY || "",
+          installationId: env.ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID || "",
+          repositorio: repositorioEvento,
+          titulosAlvo: titulosParaFechar,
+          comentarioResolucao,
+        });
+        if (resFechamento.sucesso && resFechamento.issuesFechadas > 0) {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              issuesFechadas: resFechamento.issuesFechadas,
+            }),
+            {
+              status: 200,
+              headers: { ...CABECALHOS_PADRAO, "Content-Type": "application/json" },
+            },
+          );
+        }
       }
     }
 

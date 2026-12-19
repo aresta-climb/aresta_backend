@@ -16,6 +16,7 @@ export interface OpcoesRelatoSentry {
   servico: string;
   ambiente?: string;
   nivel?: "warning" | "error" | "fatal";
+  fingerprint?: string[];
   requisicao?: Request;
   tags?: Record<string, string>;
   extras?: Record<string, unknown>;
@@ -33,6 +34,7 @@ export interface EventoCapturadoSentry {
   servico: string;
   ambiente: string;
   nivel: "warning" | "error" | "fatal";
+  fingerprint?: string[];
   urlRequisicao?: string;
   metodoRequisicao?: string;
   cabecalhosSanitizados?: Record<string, string>;
@@ -109,6 +111,9 @@ export class RelatorSentryFake implements InterfaceRelatorSentry {
         servico: opcoes.servico,
         ambiente: opcoes.ambiente ?? "producao",
         nivel: opcoes.nivel ?? "error",
+        ...(opcoes.fingerprint && opcoes.fingerprint.length > 0
+          ? { fingerprint: [...opcoes.fingerprint] }
+          : {}),
         urlRequisicao: opcoes.requisicao?.url,
         metodoRequisicao: opcoes.requisicao?.method,
         cabecalhosSanitizados: opcoes.requisicao
