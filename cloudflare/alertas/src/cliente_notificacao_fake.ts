@@ -228,7 +228,8 @@ export type AcaoIssueSentryGithub =
   | "reaberta_e_promovida"
   | "promovida_aberta"
   | "reaberta_mantida"
-  | "comentada_aberta";
+  | "comentada_aberta"
+  | "ignorada_duplicata_recente";
 
 /**
  * Subconjunto mínimo de Cloudflare KV utilizado para deduplicação consistente de Issues do Sentry.
@@ -247,6 +248,8 @@ export interface OpcoesRegistrarOuPromoverIssueSentry {
   installationId: string;
   classificacao: ClassificacaoSentryCompleta;
   kvCache?: KvCacheIssuesCompativel;
+  atrasoAntesDeCriarMs?: number;
+  janelaSupressaoDuplicataMs?: number;
 }
 
 /**
@@ -361,6 +364,7 @@ export interface InterfaceClienteGithubApp {
 
 interface IssueSimuladaMemoria extends OpcoesCriarIssueGithub {
   estado: "open" | "closed";
+  atualizadaEmMs: number;
 }
 
 /**
@@ -372,6 +376,9 @@ export class ClienteGithubAppFake implements InterfaceClienteGithubApp {
   public readonly sincronizacoesEstado: OpcoesSincronizarEstadoIssueGithub[] = [];
   public readonly consultasStepsWorkflow: OpcoesObterStepsWorkflowGithub[] = [];
   public readonly paletasSincronizadasPorRepo = new Set<string>();
+  public readonly atrasosAplicadosMs: number[] = [];
+  public aoAguardarAntesDeCriar?: (ms: number) => Promise<void> | void;
+  private readonly agoraMsFn: () => number;
   private readonly stepsFalhosPorRunId = new Map<string, string[]>();
   private readonly resultadosSincronizacaoPorSentryId = new Map<
     string,
@@ -380,6 +387,10 @@ export class ClienteGithubAppFake implements InterfaceClienteGithubApp {
   public deveFalhar = false;
   public statusFalha = 503;
   public mensagemFalha = "API do GitHub indisponível";
+
+  constructor(agoraMsFn: () => number = () => Date.now()) {
+    this.agoraMsFn = agoraMsFn;
+  }
 
   definirStepsFalhosWorkflowRun(runId: number | string, nomesSteps: string[]): void {
     this.stepsFalhosPorRunId.set(String(runId), [...nomesSteps]);
@@ -423,7 +434,12 @@ export class ClienteGithubAppFake implements InterfaceClienteGithubApp {
       };
     }
 
-    this.issuesCriadas.push({ ...opcoes, labels: [...opcoes.labels], estado: "open" });
+    this.issuesCriadas.push({
+      ...opcoes,
+      labels: [...opcoes.labels],
+      estado: "open",
+      atualizadaEmMs: this.agoraMsFn(),
+    });
     const numeroIssue = this.issuesCriadas.length;
 
     return {
@@ -450,13 +466,24 @@ export class ClienteGithubAppFake implements InterfaceClienteGithubApp {
     this.paletasSincronizadasPorRepo.add(cls.repositorio);
 
     const marcadorSentry = cls.idIssueSentry ? `issues/${cls.idIssueSentry}` : "";
-    const indiceExistente = marcadorSentry
-      ? this.issuesCriadas.findIndex(
-        (item) => item.repositorio === cls.repositorio && item.corpo.includes(marcadorSentry),
-      )
-      : this.issuesCriadas.findIndex(
-        (item) => item.repositorio === cls.repositorio && item.titulo === cls.tituloIssue,
-      );
+    const buscarIndice = () =>
+      marcadorSentry
+        ? this.issuesCriadas.findIndex(
+          (item) => item.repositorio === cls.repositorio && item.corpo.includes(marcadorSentry),
+        )
+        : this.issuesCriadas.findIndex(
+          (item) => item.repositorio === cls.repositorio && item.titulo === cls.tituloIssue,
+        );
+
+    let indiceExistente = buscarIndice();
+
+    if (indiceExistente === -1 && opcoes.atrasoAntesDeCriarMs && opcoes.atrasoAntesDeCriarMs > 0) {
+      this.atrasosAplicadosMs.push(opcoes.atrasoAntesDeCriarMs);
+      if (this.aoAguardarAntesDeCriar) {
+        await this.aoAguardarAntesDeCriar(opcoes.atrasoAntesDeCriarMs);
+      }
+      indiceExistente = buscarIndice();
+    }
 
     if (indiceExistente === -1) {
       this.issuesCriadas.push({
@@ -468,6 +495,7 @@ export class ClienteGithubAppFake implements InterfaceClienteGithubApp {
         corpo: cls.corpoIssueMarkdown,
         labels: [...cls.labels],
         estado: "open",
+        atualizadaEmMs: this.agoraMsFn(),
       });
       const numeroIssue = this.issuesCriadas.length;
       return {
@@ -492,9 +520,32 @@ export class ClienteGithubAppFake implements InterfaceClienteGithubApp {
       cls,
     );
 
+    const agoraMs = this.agoraMsFn();
+    if (
+      !estavaFechada &&
+      !avaliacao.houvePromocao &&
+      opcoes.janelaSupressaoDuplicataMs &&
+      opcoes.janelaSupressaoDuplicataMs > 0 &&
+      (agoraMs - existente.atualizadaEmMs) <= opcoes.janelaSupressaoDuplicataMs
+    ) {
+      return {
+        sucesso: true,
+        statusHttp: 200,
+        numeroIssue,
+        urlIssue: `https://github.com/${cls.repositorio}/issues/${numeroIssue}`,
+        acaoRealizada: "ignorada_duplicata_recente",
+        houvePromocao: false,
+        tituloFinal: avaliacao.tituloFinal,
+        labelsFinais: [...avaliacao.labelsFinais],
+        canalAlertaEfetivo: avaliacao.canalAlertaEfetivo,
+        prioridadeNtfyEfetiva: avaliacao.prioridadeNtfyEfetiva,
+      };
+    }
+
     existente.titulo = avaliacao.tituloFinal;
     existente.labels = [...avaliacao.labelsFinais];
     existente.estado = "open";
+    existente.atualizadaEmMs = agoraMs;
 
     this.comentariosAdicionados.push({
       repositorio: cls.repositorio,
@@ -636,6 +687,8 @@ export class ClienteGithubAppFake implements InterfaceClienteGithubApp {
     this.sincronizacoesEstado.length = 0;
     this.consultasStepsWorkflow.length = 0;
     this.paletasSincronizadasPorRepo.clear();
+    this.atrasosAplicadosMs.length = 0;
+    this.aoAguardarAntesDeCriar = undefined;
     this.stepsFalhosPorRunId.clear();
     this.resultadosSincronizacaoPorSentryId.clear();
     this.deveFalhar = false;

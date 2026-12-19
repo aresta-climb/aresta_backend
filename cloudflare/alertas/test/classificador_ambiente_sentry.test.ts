@@ -73,6 +73,7 @@ Deno.test("classificador_ambiente_sentry: classifica builds -dev, debug, smoke_c
   // 3. compile_mode debug e smoke_ci
   const debugFatal = await classificarOcorrenciaSentry({
     evento: {
+      project: 4512313345966080,
       title: "FlutterError: setState during build",
       level: "error",
       web_url: "https://aresta-climb.sentry.io/issues/9003/",
@@ -430,4 +431,68 @@ Deno.test("classificador_ambiente_sentry: extrai release quando Sentry API retor
   assertEquals(resultado.versao, "0.6.2");
   assertEquals(resultado.build, "102");
   assertStringIncludes(resultado.corpoIssueMarkdown, "`app.escalada.croquis@0.6.2+102`");
+});
+
+Deno.test("classificador_ambiente_sentry: resolve projeto em event_alert real via evento.url e evento.project (ID numerico), normaliza URL canonica e falha rapido sem projeto", async () => {
+  const { assertRejects, assertThrows } = await import(
+    "https://deno.land/std@0.224.0/assert/mod.ts"
+  );
+
+  // 1. Payload fiel de event_alert do aresta-editor (sem issue e sem tag service/servico)
+  const eventoAlertEditor = await classificarOcorrenciaSentry({
+    evento: {
+      issue_id: "7908160566",
+      project: 4511980560515072,
+      url: "https://sentry.io/api/0/projects/aresta-climb/aresta-editor/events/c64a0a96ffef49c2a62d353c4b81a405/",
+      web_url:
+        "https://sentry.io/organizations/aresta-climb/issues/7908160566/events/c64a0a96ffef49c2a62d353c4b81a405/",
+      title: "RuntimeError: Erro durante a compilação do croqui",
+      level: "fatal",
+      environment: "robo_caotico",
+      release: "aresta-editor@0.6.10-dev",
+      tags: [
+        ["canal", "producao"],
+        ["origem_crash", "robo_caotico"],
+      ],
+    },
+  });
+  assertEquals(eventoAlertEditor.projetoSlug, "aresta-editor");
+  assertEquals(eventoAlertEditor.repositorio, "aresta-climb/aresta_db");
+  assertEquals(
+    eventoAlertEditor.urlIssueSentry,
+    "https://aresta-climb.sentry.io/issues/7908160566/",
+  );
+  assertEquals(eventoAlertEditor.origem, "dev");
+  assertEquals(eventoAlertEditor.ehRoboCaotico, true);
+
+  // 2. Payload de event_alert contendo apenas ID numerico de projeto (sem evento.url) para todos os 5 projetos
+  const casosIds: Array<[number, string, string]> = [
+    [4512313345966080, "aresta-app", "aresta-climb/aresta_app"],
+    [4511980560515072, "aresta-editor", "aresta-climb/aresta_db"],
+    [4512313384239104, "aresta-backend", "aresta-climb/aresta_backend"],
+    [4512313437913088, "arestaclimb-com", "aresta-climb/arestaclimb.com"],
+    [4512399433269248, "fixalog", "aresta-climb/fixalog"],
+  ];
+  for (const [idProjeto, slugEsperado, repoEsperado] of casosIds) {
+    const cls = await classificarOcorrenciaSentry({
+      evento: {
+        issue_id: "7000",
+        project: idProjeto,
+        title: "Erro generico",
+        level: "error",
+        environment: "production",
+      },
+    });
+    assertEquals(cls.projetoSlug, slugEsperado);
+    assertEquals(cls.repositorio, repoEsperado);
+  }
+
+  // 3. Fail-Fast: projeto desconhecido ou ausente lanca erro explicito sem fallback silencioso para aresta_app
+  assertThrows(() => resolverRepositorioPorServicoSentry("projeto-desconhecido"));
+  assertThrows(() => resolverRepositorioPorServicoSentry(""));
+  await assertRejects(() =>
+    classificarOcorrenciaSentry({
+      evento: { title: "Erro sem projeto", level: "fatal" },
+    })
+  );
 });

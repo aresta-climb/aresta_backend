@@ -73,6 +73,11 @@ import {
 } from "./icones_alertas_webp.ts";
 import { VerificadorLojasPublicacaoHttp } from "./verificador_lojas_publicacao.ts";
 import { InterfaceVerificadorLojasPublicacao } from "./verificador_lojas_publicacao_fake.ts";
+import {
+  InterfaceRelatorSentry,
+  relatarErroSentry,
+  relatorSentryPadrao,
+} from "../../../supabase/functions/compartilhado/relator_sentry.ts";
 import * as Sentry from "@sentry/cloudflare";
 
 export interface KvNamespaceCompativel {
@@ -113,6 +118,8 @@ export interface AmbienteAlertas {
   EMAIL_REMETENTE_ALERTA?: string;
   EMAIL_DESTINATARIO_FALLBACK?: string;
   SENTRY_DSN?: string;
+  ATRASO_REVERIFICACAO_EVENT_ALERT_MS?: number;
+  JANELA_SUPRESSAO_DUPLICATA_SENTRY_MS?: number;
   FILA_RETENTATIVAS_ALERTAS?: KvNamespaceCompativel;
   clienteDiscord?: InterfaceClienteDiscord;
   clienteNtfy?: InterfaceClienteNtfy;
@@ -122,6 +129,7 @@ export interface AmbienteAlertas {
   clienteSentry?: InterfaceClienteSentry;
   verificadorLojas?: InterfaceVerificadorLojasPublicacao;
   filaRetentativas?: InterfaceFilaRetentativas;
+  relatorSentry?: InterfaceRelatorSentry;
 }
 
 const CABECALHOS_PADRAO: Record<string, string> = {
@@ -611,16 +619,37 @@ export async function gerarJwtGithubApp(
   return `${dadosAssinatura}.${codificarBase64Url(new Uint8Array(assinaturaBuffer))}`;
 }
 
+interface IssueGithubResumida {
+  number: number;
+  title?: string;
+  state?: string;
+  body?: string;
+  created_at?: string;
+  updated_at?: string;
+  html_url?: string;
+  pull_request?: unknown;
+  labels?: Array<{ name?: string } | string>;
+}
+
 /**
  * Implementação HTTP real do cliente GitHub App (`Aresta Climb Bot`) para criação,
  * sincronização de paleta de labels e promoção monotônica de Issues.
  */
 export class ClienteGithubAppHttp implements InterfaceClienteGithubApp {
   private readonly fetchImpl: typeof fetch;
+  private readonly aguardarFn: (ms: number) => Promise<void>;
+  private readonly agoraMsFn: () => number;
   private readonly repositoriosComPaletaSincronizada = new Set<string>();
 
-  constructor(fetchImpl: typeof fetch = globalThis.fetch.bind(globalThis)) {
+  constructor(
+    fetchImpl: typeof fetch = globalThis.fetch.bind(globalThis),
+    aguardarFn: (ms: number) => Promise<void> = (ms) =>
+      new Promise((resolve) => setTimeout(resolve, ms)),
+    agoraMsFn: () => number = () => Date.now(),
+  ) {
     this.fetchImpl = fetchImpl;
+    this.aguardarFn = aguardarFn;
+    this.agoraMsFn = agoraMsFn;
   }
 
   private montarHeadersGithub(token: string): Record<string, string> {
@@ -808,6 +837,53 @@ export class ClienteGithubAppHttp implements InterfaceClienteGithubApp {
     }
   }
 
+  private async buscarIssueRecentePorIdSentry(
+    headersPadrao: Record<string, string>,
+    repositorio: string,
+    idIssueSentry: string,
+  ): Promise<
+    | { ok: true; issue?: IssueGithubResumida }
+    | { ok: false; statusHttp: number; erro: string }
+  > {
+    const resRecentes = await this.fetchImpl(
+      `https://api.github.com/repos/${repositorio}/issues?state=all&per_page=30&sort=created&direction=desc`,
+      { method: "GET", headers: headersPadrao },
+    );
+    if (!resRecentes.ok) {
+      const detalhe = await resRecentes.text();
+      return {
+        ok: false,
+        statusHttp: resRecentes.status,
+        erro: `HTTP ${resRecentes.status} ao listar issues recentes: ${detalhe}`,
+      };
+    }
+    const recentes = (await resRecentes.json()) as IssueGithubResumida[];
+    const marcador = `issues/${idIssueSentry}`;
+    const encontrada = recentes.find(
+      (item) => !item.pull_request && String(item.body ?? "").includes(marcador),
+    );
+    return { ok: true, issue: encontrada };
+  }
+
+  private async buscarIssuePorCacheKv(
+    headersPadrao: Record<string, string>,
+    repositorio: string,
+    chaveKvSentry: string,
+    kvCache: NonNullable<OpcoesRegistrarOuPromoverIssueSentry["kvCache"]>,
+  ): Promise<IssueGithubResumida | undefined> {
+    const numeroEmCache = await kvCache.get(chaveKvSentry);
+    if (numeroEmCache && /^\d+$/.test(numeroEmCache)) {
+      const resDireta = await this.fetchImpl(
+        `https://api.github.com/repos/${repositorio}/issues/${numeroEmCache}`,
+        { method: "GET", headers: headersPadrao },
+      );
+      if (resDireta.ok) {
+        return (await resDireta.json()) as IssueGithubResumida;
+      }
+    }
+    return undefined;
+  }
+
   async registrarOuPromoverIssueSentry(
     opcoes: OpcoesRegistrarOuPromoverIssueSentry,
   ): Promise<ResultadoRegistrarOuPromoverIssueSentry> {
@@ -823,29 +899,19 @@ export class ClienteGithubAppHttp implements InterfaceClienteGithubApp {
 
       await this.sincronizarPaletaLabelsRepositorio(token, cls.repositorio);
 
-      let issueEncontrada: {
-        number: number;
-        title?: string;
-        state?: string;
-        html_url?: string;
-        labels?: Array<{ name?: string } | string>;
-      } | undefined;
+      let issueEncontrada: IssueGithubResumida | undefined;
 
       const chaveKvSentry = cls.idIssueSentry
         ? `sentry_issue:${cls.repositorio}:${cls.idIssueSentry}`
         : "";
 
       if (chaveKvSentry && opcoes.kvCache) {
-        const numeroEmCache = await opcoes.kvCache.get(chaveKvSentry);
-        if (numeroEmCache && /^\d+$/.test(numeroEmCache)) {
-          const resDireta = await this.fetchImpl(
-            `https://api.github.com/repos/${cls.repositorio}/issues/${numeroEmCache}`,
-            { method: "GET", headers: headersPadrao },
-          );
-          if (resDireta.ok) {
-            issueEncontrada = await resDireta.json();
-          }
-        }
+        issueEncontrada = await this.buscarIssuePorCacheKv(
+          headersPadrao,
+          cls.repositorio,
+          chaveKvSentry,
+          opcoes.kvCache,
+        );
       }
 
       if (!issueEncontrada && cls.idIssueSentry) {
@@ -864,37 +930,52 @@ export class ClienteGithubAppHttp implements InterfaceClienteGithubApp {
             erro: `HTTP ${resBusca.status} ao buscar issue por ID Sentry: ${detalhe}`,
           };
         }
-        const dadosBusca = (await resBusca.json()) as {
-          items?: Array<{
-            number: number;
-            title?: string;
-            state?: string;
-            html_url?: string;
-            labels?: Array<{ name?: string } | string>;
-          }>;
-        };
+        const dadosBusca = (await resBusca.json()) as { items?: IssueGithubResumida[] };
         issueEncontrada = (dadosBusca.items ?? [])[0];
 
-        // Fallback fortemente consistente contra o atraso de indexação da Search API (corrida de 2–3s entre issue.created e event_alert)
+        // Fallback fortemente consistente contra o atraso de indexação da Search API
         if (!issueEncontrada) {
-          const resRecentes = await this.fetchImpl(
-            `https://api.github.com/repos/${cls.repositorio}/issues?state=all&per_page=30&sort=created&direction=desc`,
-            { method: "GET", headers: headersPadrao },
+          const resRecente = await this.buscarIssueRecentePorIdSentry(
+            headersPadrao,
+            cls.repositorio,
+            cls.idIssueSentry,
           );
-          if (resRecentes.ok) {
-            const recentes = (await resRecentes.json()) as Array<{
-              number: number;
-              title?: string;
-              body?: string;
-              state?: string;
-              html_url?: string;
-              pull_request?: unknown;
-              labels?: Array<{ name?: string } | string>;
-            }>;
-            const marcador = `issues/${cls.idIssueSentry}`;
-            issueEncontrada = recentes.find(
-              (item) => !item.pull_request && String(item.body ?? "").includes(marcador),
+          if (!resRecente.ok) {
+            return {
+              sucesso: false,
+              statusHttp: resRecente.statusHttp,
+              erro: resRecente.erro,
+            };
+          }
+          issueEncontrada = resRecente.issue;
+        }
+
+        // Em webhooks secundários (event_alert), aguarda brevemente por um possível issue.created
+        // concorrente em outro isolate e reconsulta KV + listagem fortemente consistente.
+        if (!issueEncontrada && opcoes.atrasoAntesDeCriarMs && opcoes.atrasoAntesDeCriarMs > 0) {
+          await this.aguardarFn(opcoes.atrasoAntesDeCriarMs);
+          if (chaveKvSentry && opcoes.kvCache) {
+            issueEncontrada = await this.buscarIssuePorCacheKv(
+              headersPadrao,
+              cls.repositorio,
+              chaveKvSentry,
+              opcoes.kvCache,
             );
+          }
+          if (!issueEncontrada) {
+            const resReverificacao = await this.buscarIssueRecentePorIdSentry(
+              headersPadrao,
+              cls.repositorio,
+              cls.idIssueSentry,
+            );
+            if (!resReverificacao.ok) {
+              return {
+                sucesso: false,
+                statusHttp: resReverificacao.statusHttp,
+                erro: resReverificacao.erro,
+              };
+            }
+            issueEncontrada = resReverificacao.issue;
           }
         }
       }
@@ -956,6 +1037,35 @@ export class ClienteGithubAppHttp implements InterfaceClienteGithubApp {
         { tituloAtual, labelsAtuais },
         cls,
       );
+
+      if (
+        !estavaFechada &&
+        !avaliacao.houvePromocao &&
+        opcoes.janelaSupressaoDuplicataMs &&
+        opcoes.janelaSupressaoDuplicataMs > 0
+      ) {
+        const referenciaIso = issueEncontrada.updated_at || issueEncontrada.created_at;
+        const referenciaMs = referenciaIso ? Date.parse(referenciaIso) : NaN;
+        if (
+          Number.isFinite(referenciaMs) &&
+          (this.agoraMsFn() - referenciaMs) <= opcoes.janelaSupressaoDuplicataMs
+        ) {
+          return {
+            sucesso: true,
+            statusHttp: 200,
+            numeroIssue: issueEncontrada.number,
+            urlIssue:
+              issueEncontrada.html_url ||
+              `https://github.com/${cls.repositorio}/issues/${issueEncontrada.number}`,
+            acaoRealizada: "ignorada_duplicata_recente",
+            houvePromocao: false,
+            tituloFinal: avaliacao.tituloFinal,
+            labelsFinais: avaliacao.labelsFinais,
+            canalAlertaEfetivo: avaliacao.canalAlertaEfetivo,
+            prioridadeNtfyEfetiva: avaliacao.prioridadeNtfyEfetiva,
+          };
+        }
+      }
 
       if (estavaFechada || avaliacao.houvePromocao) {
         const resPatch = await this.fetchImpl(
@@ -1317,17 +1427,48 @@ interface NotificacaoClassificada {
     corpo: string;
     labels: string[];
   };
-  classificacaoSentry?: ClassificacaoSentryCompleta;
 }
 
+const REGEX_LINK_SENTRY =
+  /https:\/\/[a-zA-Z0-9.-]*sentry\.io(?:\/organizations\/[^/\s]+)?\/issues\/([0-9]+)(?:\/[^\s)]*)?/;
+
 function extrairLinkSentryDoCorpo(corpoIssue: string): string | null {
-  const match = corpoIssue.match(/https:\/\/[a-zA-Z0-9.-]*sentry\.io\/issues\/[0-9]+\/?/);
+  const match = corpoIssue.match(REGEX_LINK_SENTRY);
   return match ? match[0] : null;
 }
 
 function extrairIdIssueSentryDoCorpo(corpoIssue: string): string | null {
-  const match = corpoIssue.match(/https:\/\/[a-zA-Z0-9.-]*sentry\.io\/issues\/([0-9]+)\/?/);
+  const match = corpoIssue.match(REGEX_LINK_SENTRY);
   return match ? match[1] : null;
+}
+
+const filasSerializacaoPorChave = new Map<string, Promise<void>>();
+
+/**
+ * Serializa dentro do isolate execuções concorrentes sobre a mesma chave (ex.: mesma Issue do Sentry),
+ * impedindo que webhooks simultâneos (`issue.created` e `event_alert.triggered`) disputem criação no GitHub.
+ */
+async function executarSerializadoPorChave<T>(
+  chave: string,
+  tarefa: () => Promise<T>,
+): Promise<T> {
+  const anterior = filasSerializacaoPorChave.get(chave) ?? Promise.resolve();
+  let liberar!: () => void;
+  const atual = new Promise<void>((resolve) => {
+    liberar = resolve;
+  });
+  const proximaFila = anterior.then(() => atual);
+  filasSerializacaoPorChave.set(chave, proximaFila);
+
+  await anterior;
+  try {
+    return await tarefa();
+  } finally {
+    liberar();
+    if (filasSerializacaoPorChave.get(chave) === proximaFila) {
+      filasSerializacaoPorChave.delete(chave);
+    }
+  }
 }
 
 function extrairNomesLabelsNormalizados(labelsBrutas: unknown): Set<string> {
@@ -1800,48 +1941,8 @@ async function despacharNotificacaoComFallback(
   const fila = obterFilaRetentativas(env);
   const clienteGithub = obterClienteGithubApp(env);
 
-  // 0a. Upsert / Promoção Monotônica para ocorrências estruturadas do Sentry
-  if (notificacao.classificacaoSentry && clienteGithub) {
-    const cls = notificacao.classificacaoSentry;
-    const resUpsert = await clienteGithub.registrarOuPromoverIssueSentry({
-      clientId: env.ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID || "",
-      privateKey: env.ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY || "",
-      installationId: env.ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID || "",
-      classificacao: cls,
-      kvCache: env.FILA_RETENTATIVAS_ALERTAS,
-    });
-
-    if (resUpsert.sucesso && resUpsert.urlIssue) {
-      notificacao.urlDiscussaoGithub = resUpsert.urlIssue;
-      notificacao.categoria = resUpsert.canalAlertaEfetivo ?? notificacao.categoria;
-      notificacao.prioridadeNtfy = resUpsert.prioridadeNtfyEfetiva ?? notificacao.prioridadeNtfy;
-      const notaAcao = resUpsert.houvePromocao
-        ? ` *(⬆️ Promovida para ${resUpsert.tituloFinal})*`
-        : "";
-      notificacao.texto +=
-        `\n• *Discussão GitHub:* ${resUpsert.urlIssue} (#${resUpsert.numeroIssue})${notaAcao}`;
-    } else {
-      notificacao.texto +=
-        `\n• *Discussão GitHub:* ⚠️ Falha ao sincronizar Issue (${resUpsert.erro || `HTTP ${resUpsert.statusHttp}`}). Nova tentativa agendada.`;
-      if (fila) {
-        await fila.enfileirar({
-          id: `issue-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-          tipo: "criar_issue_emergencia",
-          criadoEmIso: new Date().toISOString(),
-          tentativas: 1,
-          dadosIssue: {
-            repositorio: cls.repositorio,
-            titulo: cls.tituloIssue,
-            corpo: cls.corpoIssueMarkdown,
-            labels: cls.labels,
-            textoAlertaBase: notificacao.texto,
-            classificacaoSentry: cls,
-          },
-        });
-      }
-    }
-  } else if (notificacao.dadosIssueOperacional && clienteGithub) {
-    // 0b. Criação de Issue operacional (Spikes de métrica e falhas de CI/Deploy)
+  if (notificacao.dadosIssueOperacional && clienteGithub) {
+    // 0. Criação de Issue operacional (Spikes de métrica e falhas de CI/Deploy)
     const dadosIssue = notificacao.dadosIssueOperacional;
     const resIssue = await clienteGithub.criarIssueEmergencia({
       clientId: env.ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID || "",
@@ -2211,7 +2312,32 @@ export async function processarRequisicaoAlertas(
         dados.description_text || "Anomalia de volume de erros ou latência detectada.",
       );
       const urlSpike = String(dados.web_url || "https://aresta-climb.sentry.io/alerts/");
-      const repositorio = resolverRepositorioPorServicoSentry(titulo);
+      const candidatoProjetoMetrica = String(
+        dados?.metric_alert?.projects?.[0] ||
+          dados?.metric_alert?.alert_rule?.projects?.[0] ||
+          titulo,
+      );
+      let repositorio: string;
+      try {
+        repositorio = resolverRepositorioPorServicoSentry(candidatoProjetoMetrica);
+      } catch (erro: unknown) {
+        const msg = erro instanceof Error ? erro.message : String(erro);
+        await relatarErroSentry(
+          erro,
+          {
+            dsn: env.SENTRY_DSN,
+            servico: "aresta-alertas-worker",
+            requisicao,
+            tags: { recurso_sentry: recurso, acao_sentry: acaoSentry },
+            extras: { candidatoProjetoMetrica, titulo },
+          },
+          env.relatorSentry ?? relatorSentryPadrao,
+        );
+        return new Response(JSON.stringify({ erro: msg }), {
+          status: 422,
+          headers: { ...CABECALHOS_PADRAO, "Content-Type": "application/json" },
+        });
+      }
 
       return await despacharNotificacaoComFallback(
         {
@@ -2262,73 +2388,140 @@ export async function processarRequisicaoAlertas(
       );
     }
 
-    let eventoEnriquecido: Record<string, any> | undefined = eventoPayload;
-    const idIssueParaBusca = String(issueSentry?.id || eventoPayload?.issue_id || "");
-    if (!eventoEnriquecido && idIssueParaBusca && (env.SENTRY_API_TOKEN || env.clienteSentry)) {
-      const clienteSentry = env.clienteSentry || new ClienteSentryHttp();
-      const resEvento = await clienteSentry.obterEventoMaisRecenteIssue({
-        tokenApi: env.SENTRY_API_TOKEN || "",
-        idIssueSentry: idIssueParaBusca,
-      });
-      if (resEvento.sucesso && resEvento.evento) {
-        eventoEnriquecido = resEvento.evento;
-      }
-    }
+    const idIssueParaBusca = String(issueSentry?.id || eventoPayload?.issue_id || "").trim();
 
-    const classificacao = await classificarOcorrenciaSentry(
-      {
-        issue: issueSentry,
-        evento: eventoEnriquecido,
-        projetoPadrao: String(payload?.project_slug || payload?.project || "aresta-app"),
-      },
-      obterVerificadorLojas(env),
-    );
-
-    // Quando event_alert não-fatal atinge uma Issue já aberta que não sofreu promoção, evita spam de push repetido
-    const clienteGithub = obterClienteGithubApp(env);
-    if (recurso === "event_alert" && classificacao.severidade !== "fatal" && clienteGithub) {
-      const resPreUpsert = await clienteGithub.registrarOuPromoverIssueSentry({
-        clientId: env.ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID || "",
-        privateKey: env.ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY || "",
-        installationId: env.ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID || "",
-        classificacao,
-        kvCache: env.FILA_RETENTATIVAS_ALERTAS,
-      });
-      if (resPreUpsert.sucesso && resPreUpsert.urlIssue) {
-        if (resPreUpsert.acaoRealizada === "comentada_aberta") {
-          return new Response(
-            JSON.stringify({ ok: true, ignoradoPorJaEstarNoPatamar: true }),
-            {
-              status: 200,
-              headers: { ...CABECALHOS_PADRAO, "Content-Type": "application/json" },
-            },
-          );
+    const processarOcorrenciaSentry = async (): Promise<Response> => {
+      let eventoEnriquecido: Record<string, any> | undefined = eventoPayload;
+      if (!eventoEnriquecido && idIssueParaBusca && (env.SENTRY_API_TOKEN || env.clienteSentry)) {
+        const clienteSentry = env.clienteSentry || new ClienteSentryHttp();
+        const resEvento = await clienteSentry.obterEventoMaisRecenteIssue({
+          tokenApi: env.SENTRY_API_TOKEN || "",
+          idIssueSentry: idIssueParaBusca,
+        });
+        if (resEvento.sucesso && resEvento.evento) {
+          eventoEnriquecido = resEvento.evento;
         }
-        return await despacharNotificacaoComFallback(
-          {
-            categoria: resPreUpsert.canalAlertaEfetivo ?? classificacao.canalDestino,
-            prioridadeNtfy: resPreUpsert.prioridadeNtfyEfetiva ?? classificacao.prioridadeNtfy,
-            assuntoFallback: `[CONTINGÊNCIA ALERTA] ${classificacao.tituloIssue}`,
-            urlOrigem: classificacao.urlIssueSentry,
-            urlDiscussaoGithub: resPreUpsert.urlIssue,
-            texto: `${classificacao.resumoAlertaTexto}\n• *Discussão GitHub:* ${resPreUpsert.urlIssue} (#${resPreUpsert.numeroIssue})`,
-          },
-          env,
-        );
       }
-    }
 
-    return await despacharNotificacaoComFallback(
-      {
+      const projetoPadrao = String(payload?.project_slug || payload?.project || "").trim() || undefined;
+      let classificacao: ClassificacaoSentryCompleta;
+      try {
+        classificacao = await classificarOcorrenciaSentry(
+          {
+            issue: issueSentry,
+            evento: eventoEnriquecido,
+            projetoPadrao,
+          },
+          obterVerificadorLojas(env),
+        );
+      } catch (erro: unknown) {
+        const msg = erro instanceof Error ? erro.message : String(erro);
+        await relatarErroSentry(
+          erro,
+          {
+            dsn: env.SENTRY_DSN,
+            servico: "aresta-alertas-worker",
+            requisicao,
+            tags: { recurso_sentry: recurso, acao_sentry: acaoSentry },
+            extras: { idIssueSentry: idIssueParaBusca || null },
+          },
+          env.relatorSentry ?? relatorSentryPadrao,
+        );
+        return new Response(JSON.stringify({ erro: msg }), {
+          status: 422,
+          headers: { ...CABECALHOS_PADRAO, "Content-Type": "application/json" },
+        });
+      }
+
+      const notificacao: NotificacaoClassificada = {
         categoria: classificacao.canalDestino,
         prioridadeNtfy: classificacao.prioridadeNtfy,
         assuntoFallback: `[CONTINGÊNCIA ALERTA] ${classificacao.tituloIssue}`,
         urlOrigem: classificacao.urlIssueSentry,
         texto: classificacao.resumoAlertaTexto,
-        classificacaoSentry: classificacao,
-      },
-      env,
-    );
+      };
+
+      const clienteGithub = obterClienteGithubApp(env);
+      if (clienteGithub) {
+        const atrasoAntesDeCriarMs = recurso === "event_alert"
+          ? (env.ATRASO_REVERIFICACAO_EVENT_ALERT_MS ?? 2500)
+          : 0;
+        const janelaSupressaoDuplicataMs = env.JANELA_SUPRESSAO_DUPLICATA_SENTRY_MS ?? 120_000;
+
+        const resUpsert = await clienteGithub.registrarOuPromoverIssueSentry({
+          clientId: env.ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID || "",
+          privateKey: env.ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY || "",
+          installationId: env.ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID || "",
+          classificacao,
+          kvCache: env.FILA_RETENTATIVAS_ALERTAS,
+          atrasoAntesDeCriarMs,
+          janelaSupressaoDuplicataMs,
+        });
+
+        if (resUpsert.sucesso && resUpsert.urlIssue) {
+          if (resUpsert.acaoRealizada === "ignorada_duplicata_recente") {
+            return new Response(
+              JSON.stringify({ ok: true, ignoradoPorDuplicataRecente: true }),
+              {
+                status: 200,
+                headers: { ...CABECALHOS_PADRAO, "Content-Type": "application/json" },
+              },
+            );
+          }
+          if (
+            recurso === "event_alert" &&
+            classificacao.severidade !== "fatal" &&
+            resUpsert.acaoRealizada === "comentada_aberta"
+          ) {
+            return new Response(
+              JSON.stringify({ ok: true, ignoradoPorJaEstarNoPatamar: true }),
+              {
+                status: 200,
+                headers: { ...CABECALHOS_PADRAO, "Content-Type": "application/json" },
+              },
+            );
+          }
+
+          notificacao.urlDiscussaoGithub = resUpsert.urlIssue;
+          notificacao.categoria = resUpsert.canalAlertaEfetivo ?? notificacao.categoria;
+          notificacao.prioridadeNtfy = resUpsert.prioridadeNtfyEfetiva ?? notificacao.prioridadeNtfy;
+          const notaAcao = resUpsert.houvePromocao
+            ? ` *(⬆️ Promovida para ${resUpsert.tituloFinal})*`
+            : "";
+          notificacao.texto +=
+            `\n• *Discussão GitHub:* ${resUpsert.urlIssue} (#${resUpsert.numeroIssue})${notaAcao}`;
+        } else {
+          notificacao.texto +=
+            `\n• *Discussão GitHub:* ⚠️ Falha ao sincronizar Issue (${resUpsert.erro || `HTTP ${resUpsert.statusHttp}`}). Nova tentativa agendada.`;
+          const fila = obterFilaRetentativas(env);
+          if (fila) {
+            await fila.enfileirar({
+              id: `issue-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+              tipo: "criar_issue_emergencia",
+              criadoEmIso: new Date().toISOString(),
+              tentativas: 1,
+              dadosIssue: {
+                repositorio: classificacao.repositorio,
+                titulo: classificacao.tituloIssue,
+                corpo: classificacao.corpoIssueMarkdown,
+                labels: classificacao.labels,
+                textoAlertaBase: notificacao.texto,
+                classificacaoSentry: classificacao,
+              },
+            });
+          }
+        }
+      }
+
+      return await despacharNotificacaoComFallback(notificacao, env);
+    };
+
+    return idIssueParaBusca
+      ? await executarSerializadoPorChave(
+        `sentry-issue:${idIssueParaBusca}`,
+        processarOcorrenciaSentry,
+      )
+      : await processarOcorrenciaSentry();
   }
 
   if (caminho === "/webhook/github") {
