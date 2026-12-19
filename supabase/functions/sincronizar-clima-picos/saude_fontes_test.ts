@@ -310,3 +310,55 @@ test(
     assert.equal(sentryFake.eventos.length, 1);
   },
 );
+
+test(
+  "registrarParcialPreservado e propagarNaoExecutadas preservam status, timestamp e carimbo Sentry entre slots",
+  () => {
+    const registro = new RegistroSaudeFontes(
+      () => new Date("2026-12-19T12:23:00.000Z"),
+    );
+    registro.registrarSucesso("open_meteo_gfs", "32 picos");
+    registro.propagarNaoExecutadas(
+      {
+        open_meteo_ecmwf_ifs: {
+          status: "ok",
+          verificado_em: "2026-12-19T12:03:00.000Z",
+          detalhe: "32 picos",
+        },
+        open_meteo_icon: {
+          status: "parcial",
+          verificado_em: "2026-12-19T11:33:00.000Z",
+          detalhe: "30/32 picos [alerta_sentry_em=2026-12-19T11:33:00.000Z]",
+        },
+        open_meteo_ukmo: {
+          status: "falha",
+          verificado_em: "2026-12-19T11:43:00.000Z",
+          detalhe: "HTTP 429 [alerta_sentry_em=2026-12-19T11:43:00.000Z]",
+        },
+        open_meteo_gfs: {
+          status: "falha",
+          verificado_em: "2026-12-19T06:23:00.000Z",
+          detalhe: "antigo ignorado pois já rodou neste tick",
+        },
+      },
+      [
+        "open_meteo_ecmwf_ifs",
+        "open_meteo_icon",
+        "open_meteo_ukmo",
+        "open_meteo_gfs",
+        "inexistente",
+      ],
+    );
+
+    const json = registro.paraJson();
+    assert.equal(json.open_meteo_gfs.status, "ok");
+    assert.equal(json.open_meteo_ecmwf_ifs.verificado_em, "2026-12-19T12:03:00.000Z");
+    assert.equal(json.open_meteo_icon.status, "parcial");
+    assert.equal(
+      extrairUltimoAlertaSentryIso(json.open_meteo_icon.detalhe),
+      "2026-12-19T11:33:00.000Z",
+    );
+    assert.equal(json.open_meteo_ukmo.status, "falha");
+    assert.equal(json.inexistente, undefined);
+  },
+);

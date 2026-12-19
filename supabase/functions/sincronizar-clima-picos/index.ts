@@ -1,15 +1,20 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
 // SPDX-License-Identifier: MPL-2.0
 //
-// Supabase Edge Function: sincronizar-clima-picos
+// Supabase Edge Function: sincronizar-clima-picos (PEA-0015 + PEA-0017)
 //
-// Orquestrador declarativo do pipeline servidor-a-servidor de clima, incêndios e altimetria:
-// 1. Lê as coordenadas oficiais de `indice.binarypb` (`decodificador_indice_protobuf.ts`).
-// 2. Amostra incrementalmente a altimetria real de 30m (`altimetria_srtm.ts`) apenas para picos novos.
-// 3. Coleta pluviômetros CEMADEN, contornos de chuva observados por radar com deslocamento medido entre quadros
-//    (`fusao_contornos_chuva.ts`) e perímetros orbitais de incêndios (`incendios_satelite.ts`), sem Open-Meteo.
-// 4. Fecha o histórico diário de chuva medida (`historico_chuva_cemaden.ts`), reporta anomalias deduplicadas ao Sentry
-//    e rotaciona atomicamente os slots `atual` -> `copia_seguranca` via RPCs PostgREST (`cliente_supabase_slots.ts`).
+// Orquestrador declarativo unificado do pipeline climático do ecossistema Aresta Climb:
+// 1. Valida credenciais Supabase + R2 sob Fail-Fast e emite check-ins no Sentry Crons.
+// 2. Lê coordenadas oficiais de `indice.binarypb` e estado privado em `estado_orquestrador_clima`.
+// 3. Executa medições em tempo real (CEMADEN, RainViewer, NASA FIRMS/INPE em 58 min com cache)
+//    e preserva o histórico diário de chuva medida (`historico_chuva_picos`, PEA-0015).
+// 4. Escala fontes de previsão multimodelo (6 Open-Meteo + Met Norway), alertas INMET e
+//    satélite PARDIG-NRT (Zarr v3 + zstd, <= 2 quadros/tick) sob backoff e guarda de orçamento.
+// 5. Publica `v1/picos/{pico_id}/previsao.binarypb` (somente quando SHA-256 mudar) e
+//    `v1/indice.binarypb` no bucket R2 público `aresta-dinamico` (`dinamico.arestaclimb.com`).
+// 6. Acumula `buffer_historico_clima_diario` e fecha diariamente `.json.gz` imutáveis no bucket
+//    R2 privado `aresta-clima-historico` (`08:00`–`12:00 UTC`, proteção de retenção de 7 dias).
+// 7. Mantém temporariamente `rotacionar_estado_clima_picos` em paralelo até a adoção do novo app.
 
 import {
   type EstadoFonteJson,
@@ -25,11 +30,37 @@ import {
   ROTA_ROTACIONAR_SNAPSHOT_MALHA_VIARIA_PICOS,
 } from "../../../aresta_api/openapi/generated/ts/clima.ts";
 import {
+  type AlertaInmetHistoricoR2,
+  type CoordenadaPicoSnapshotR2,
+  type ObservacaoCemadenPicoR2,
+  type ObservacaoRadarPicoR2,
+  type QuadroPardigObservacaoR2,
+  type RodadaPrevisaoPicoR2,
+  ROTA_OBTER_INDICE_DINAMICO,
+  ROTA_OBTER_PREVISAO_PICO,
+} from "../../../aresta_api/openapi/generated/ts/clima_dinamico.ts";
+import {
   type InterfaceRelatorSentry,
   obterDsnSentryPadrao,
   relatarErroSentry,
 } from "../compartilhado/relator_sentry.ts";
+import {
+  enviarCheckInSentryCrons,
+  gerarIdCheckInSentry,
+  type InterfaceRelatorSentryCrons,
+} from "../compartilhado/sentry_crons.ts";
 import { extrairCotasSrtm30m } from "./altimetria_srtm.ts";
+import { arquivarDiasPendentesDataLakeR2 } from "./arquivador_datalake_r2.ts";
+import {
+  acumularBufferHistoricoClimaSupabase,
+  type EstadoOrquestradorClima,
+  type EstadoPicoPersistido,
+  lerBufferHistoricoDiaSupabase,
+  lerEstadoOrquestradorSupabase,
+  listarDatasBufferHistoricoSupabase,
+  removerDatasBufferHistoricoSupabase,
+  salvarEstadoOrquestradorSupabase,
+} from "./cliente_estado_orquestrador.ts";
 import {
   chamarRotaRpcSupabase,
   lerAltimetriaExistenteSupabase,
@@ -37,6 +68,10 @@ import {
   lerSaudeFontesAnteriorSupabase,
   lerVersaoMalhaViariaSupabase,
 } from "./cliente_supabase_slots.ts";
+import { coletarAlertasInmet } from "./coletor_alertas_inmet.ts";
+import { coletarQuadrosPardig } from "./coletor_pardig_zarr.ts";
+import { coletarPrevisaoMetNorway } from "./coletor_previsao_met_norway.ts";
+import { coletarPrevisaoOpenMeteo } from "./coletor_previsao_open_meteo.ts";
 import { coletarContornosChuvaAoVivo } from "./fusao_contornos_chuva.ts";
 import {
   associarPluviometrosAosPicos,
@@ -53,33 +88,155 @@ import {
   calcularHashCatalogoViario,
   coletarMalhaViariaHierarquicaOsm,
 } from "./malha_viaria_osm.ts";
-import { coletarPluviometrosCemadenAoVivo } from "./pluviometros_cemaden.ts";
+import {
+  alertasInmetIguais,
+  montarIndiceDinamicoBinario,
+  montarPrevisaoPicoDetalhadaBinario,
+} from "./montador_dinamico_protobuf.ts";
+import {
+  coletarPluviometrosCemadenAoVivo,
+  type EstacaoPluviometricaCemaden,
+} from "./pluviometros_cemaden.ts";
+import type { InterfacePublicadorR2 } from "./publicador_r2_fake.ts";
+import { PublicadorR2SigV4 } from "./publicador_r2_sigv4.ts";
+import {
+  atualizarBackoffAposFalha,
+  FONTES_CLIMA_REGISTRADAS,
+  GuardaOrcamentoExecucao,
+  type IdFonteOpenMeteo,
+  limparBackoffFonte,
+  obterDefinicaoFonte,
+  selecionarFontesParaTick,
+} from "./registro_fontes_clima.ts";
 import {
   RegistroSaudeFontes,
   reportarTransicoesSaudeSentry,
 } from "./saude_fontes.ts";
 import {
+  type BolhaChuvaJson,
+  type BolhaIncendioJson,
+  type Chuva24hPicoJson,
   type CotaAltimetricaDem,
+  type PicoCoordenada,
   URL_PADRAO_INDICE_BINARYPB,
 } from "./tipos_clima.ts";
 
 const NOME_SERVICO_SENTRY = "supabase-sincronizar-clima-picos";
+const EXPRESSAO_CRON_CLIMA = "3-59/10 * * * *";
+const BUCKET_DINAMICO_PADRAO = "aresta-dinamico";
+const BUCKET_HISTORICO_PADRAO = "aresta-clima-historico";
+const CHAVE_INDICE_DINAMICO = ROTA_OBTER_INDICE_DINAMICO.replace(/^\/+/, "");
 
 export interface OpcoesManipuladorSincronizarClimaPicos {
   obterVariavelAmbiente?: (chave: string) => string | undefined;
   relatorSentry?: InterfaceRelatorSentry;
+  relatorSentryCrons?: InterfaceRelatorSentryCrons;
+  publicadorR2?: InterfacePublicadorR2;
   relogio?: () => Date;
+  agoraWallClockMs?: () => number;
+  limiteWallClockMs?: number;
+  urlBaseR2?: string;
   urlRainViewerMapas?: string;
   urlBaseNasaFirms?: string;
   urlBaseInpe?: string;
   urlCemadenCadastroJsonp?: string;
   urlCemadenLeiturasUfBase?: string;
+  urlBaseOpenMeteo?: string;
+  urlBaseMetNorway?: string;
+  urlAlertasInmet?: string;
+  urlBasePardig?: string;
   endpointsOverpass?: ReadonlyArray<string>;
+}
+
+function chavePrevisaoPicoR2(picoId: string): string {
+  return ROTA_OBTER_PREVISAO_PICO.replace(/^\/+/, "").replace(
+    "{pico_id}",
+    picoId,
+  );
+}
+
+function extrairAltitudesPorPico(
+  picos: ReadonlyArray<PicoCoordenada>,
+  altimetria: Readonly<Record<string, CotaAltimetricaDem>>,
+): Record<string, number | null> {
+  const saida: Record<string, number | null> = {};
+  for (const pico of picos) {
+    const cota = altimetria[pico.id];
+    const valor = cota?.altitude_ponto_m ?? cota?.altitude_pico_m ?? null;
+    saida[pico.id] = typeof valor === "number" && Number.isFinite(valor)
+      ? valor
+      : null;
+  }
+  return saida;
+}
+
+function montarObservacoesCemadenR2(
+  associacoes: Readonly<
+    Record<string, ReturnType<typeof associarPluviometrosAosPicos>[string]>
+  >,
+  validas: ReadonlyArray<EstacaoPluviometricaCemaden>,
+): Record<string, ObservacaoCemadenPicoR2> {
+  const validasPorId = new Map(validas.map((e) => [e.idEstacao, e]));
+  const saida: Record<string, ObservacaoCemadenPicoR2> = {};
+  for (const [picoId, assoc] of Object.entries(associacoes)) {
+    const leitura = assoc.estacaoId !== undefined
+      ? validasPorId.get(assoc.estacaoId)
+      : undefined;
+    // Se há leitura ativa de 10 min da estação, o tick é "medido" mesmo se acc24hr estiver nulo
+    const statusObservacao: ObservacaoCemadenPicoR2["status"] = leitura
+      ? "medido"
+      : assoc.status;
+    saida[picoId] = {
+      status: statusObservacao,
+      mm_10m: leitura?.ultimos10mMm ?? null,
+      acc_1h: leitura?.acumulado1hBrutoMm ?? null,
+      acc_24h: assoc.mm ?? null,
+      idade_min: leitura?.idadeMinutos ?? null,
+      estacao_id: assoc.estacaoId ?? null,
+      estacao_nome: assoc.estacaoNome ?? null,
+      distancia_km: assoc.distanciaKm ?? null,
+      leitura_em: leitura?.leituraEm ?? assoc.leituraEm ?? null,
+    };
+  }
+  return saida;
+}
+
+function consolidarSaudeCanonica(
+  saude: RegistroSaudeFontes,
+  chavePrincipal: string,
+  subfontesSecundarias: ReadonlyArray<string>,
+  chaveCanonica: string,
+  detalheOkPadrao = "",
+): void {
+  const mapa = saude.paraJson();
+  const principal = mapa[chavePrincipal];
+  if (principal?.status === "falha") {
+    saude.registrarFalha(chaveCanonica, principal.detalhe ?? "falha");
+    return;
+  }
+  const problemasSecundarios: string[] = [];
+  if (principal?.status === "parcial") {
+    problemasSecundarios.push(`${chavePrincipal}: ${principal.detalhe ?? "parcial"}`);
+  }
+  for (const sub of subfontesSecundarias) {
+    const st = mapa[sub];
+    if (st && st.status !== "ok") {
+      problemasSecundarios.push(`${sub}: ${st.detalhe ?? st.status}`);
+    }
+  }
+  if (problemasSecundarios.length > 0) {
+    saude.registrarParcial(chaveCanonica, problemasSecundarios.join("; "));
+    return;
+  }
+  saude.registrarSucesso(
+    chaveCanonica,
+    principal?.detalhe ?? detalheOkPadrao,
+  );
 }
 
 /**
  * Cria o manipulador HTTP da Edge Function `sincronizar-clima-picos`, permitindo injeção
- * determinística de relógio, servidor HTTP local e `RelatorSentryFake` nos testes de fronteira.
+ * determinística de relógio, servidor HTTP local e Fakes testados na suíte de fronteira.
  */
 export function criarManipuladorSincronizarClimaPicos(
   opcoes: OpcoesManipuladorSincronizarClimaPicos = {},
@@ -116,6 +273,77 @@ export function criarManipuladorSincronizarClimaPicos(
 
     const dsnSentry = obterDsnSentryPadrao(obterEnv("SENTRY_DSN"));
     const ambienteSentry = obterEnv("SENTRY_ENVIRONMENT") ?? "producao";
+    const monitorSlug =
+      (obterEnv("SENTRY_CRONS_MONITOR_SLUG") ?? "").trim() ||
+      "sincronizar-clima-picos";
+    const checkInId = gerarIdCheckInSentry();
+    const inicioWallMs = (opcoes.agoraWallClockMs ?? Date.now)();
+
+    // Validação Fail-Fast das credenciais R2 após autenticação 401 (reportada ao Sentry + Crons)
+    let publicadorR2: InterfacePublicadorR2;
+    if (opcoes.publicadorR2) {
+      publicadorR2 = opcoes.publicadorR2;
+    } else {
+      const r2AccountId = (obterEnv("R2_ACCOUNT_ID") ?? "").trim();
+      const r2AccessKeyId = (obterEnv("R2_ACCESS_KEY_ID") ?? "").trim();
+      const r2SecretAccessKey = (obterEnv("R2_SECRET_ACCESS_KEY") ?? "").trim();
+      if (!r2AccountId || !r2AccessKeyId || !r2SecretAccessKey) {
+        const erroConfig = new Error(
+          "Variáveis obrigatórias do Cloudflare R2 ausentes (R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY).",
+        );
+        await relatarErroSentry(
+          erroConfig,
+          {
+            dsn: dsnSentry,
+            servico: NOME_SERVICO_SENTRY,
+            ambiente: ambienteSentry,
+            nivel: "error",
+            requisicao: req,
+          },
+          opcoes.relatorSentry,
+        );
+        await enviarCheckInSentryCrons(
+          {
+            dsn: dsnSentry,
+            monitorSlug,
+            checkInId,
+            status: "error",
+            ambiente: ambienteSentry,
+          },
+          opcoes.relatorSentryCrons,
+        );
+        return respostaJson({ erro: erroConfig.message }, 500);
+      }
+      publicadorR2 = new PublicadorR2SigV4({
+        accountId: r2AccountId,
+        accessKeyId: r2AccessKeyId,
+        secretAccessKey: r2SecretAccessKey,
+        urlBaseSobrescrita: opcoes.urlBaseR2,
+        relogio,
+      });
+    }
+
+    const bucketDinamico =
+      (obterEnv("R2_BUCKET_DINAMICO") ?? "").trim() || BUCKET_DINAMICO_PADRAO;
+    const bucketHistorico =
+      (obterEnv("R2_BUCKET_HISTORICO") ?? "").trim() || BUCKET_HISTORICO_PADRAO;
+
+    await enviarCheckInSentryCrons(
+      {
+        dsn: dsnSentry,
+        monitorSlug,
+        checkInId,
+        status: "in_progress",
+        ambiente: ambienteSentry,
+        expressaoCron: EXPRESSAO_CRON_CLIMA,
+      },
+      opcoes.relatorSentryCrons,
+    );
+
+    const guardaOrcamento = new GuardaOrcamentoExecucao({
+      limiteWallClockMs: opcoes.limiteWallClockMs,
+      agoraMs: opcoes.agoraWallClockMs,
+    });
 
     try {
       const urlIndice =
@@ -128,11 +356,16 @@ export function criarManipuladorSincronizarClimaPicos(
       }
 
       const agora = relogio();
-      const agoraMs = agora.getTime();
       const geradoEm = agora.toISOString();
+      const dataUtcHoje = geradoEm.slice(0, 10);
       const saude = new RegistroSaudeFontes(() => agora);
 
-      // 1. Altimetria incremental (só baixa tiles SRTM 30m quando surgir pico novo no índice).
+      // Carrega estado privado do orquestrador sob Fail-Fast: falha de leitura aborta o tick
+      // preservando banco e R2 intactos (primeiro boot legítimo retorna 200 [] -> estado vazio).
+      const estadoOrq: EstadoOrquestradorClima =
+        await lerEstadoOrquestradorSupabase(supabaseUrl, chaveServiceRole);
+
+      // 1. Altimetria incremental (só baixa tiles SRTM 30m quando surgir pico novo)
       let altimetriaExistente: Record<string, CotaAltimetricaDem> = {};
       let leituraAltimetriaOk = true;
       try {
@@ -150,13 +383,13 @@ export function criarManipuladorSincronizarClimaPicos(
       }
       const picosSemAltimetria = leituraAltimetriaOk
         ? picos.filter((p) => {
-            const atual = altimetriaExistente[p.id];
-            return (
-              !atual ||
-              !Array.isArray(atual.grade_dem_m) ||
-              atual.grade_dem_m.length === 0
-            );
-          })
+          const atual = altimetriaExistente[p.id];
+          return (
+            !atual ||
+            !Array.isArray(atual.grade_dem_m) ||
+            atual.grade_dem_m.length === 0
+          );
+        })
         : [];
 
       let altimetriaRotacionada = false;
@@ -176,10 +409,11 @@ export function criarManipuladorSincronizarClimaPicos(
           ROTA_ROTACIONAR_SNAPSHOT_ALTIMETRIA_PICOS,
           payloadAltimetria,
         );
+        altimetriaExistente = consolidadoAltimetria;
         altimetriaRotacionada = true;
       }
 
-      // 1b. Malha viária hierárquica OSM incremental (só regera quando o conjunto de picos muda)
+      // 1b. Malha viária hierárquica OSM incremental
       let malhaViariaRotacionada = false;
       const hashViarioAlvo = calcularHashCatalogoViario(picos);
       let hashViarioAtual: string | null = null;
@@ -221,9 +455,6 @@ export function criarManipuladorSincronizarClimaPicos(
           }
         } catch (erroOsm) {
           saude.registrarFalha("overpass_osm", erroOsm);
-          console.warn(
-            `[sincronizar-clima-picos] Malha viária mantida no slot anterior: ${erroOsm}`,
-          );
         }
       } else if (leituraMalhaOk) {
         saude.registrarSucesso(
@@ -232,41 +463,169 @@ export function criarManipuladorSincronizarClimaPicos(
         );
       }
 
-      // 2. Pluviômetros CEMADEN (leituras de 10 min e cadastro de estações) e radar Doppler observado
-      const chaveNasaFirms = (obterEnv("NASA_FIRMS_MAP_KEY") ?? "").trim();
-      let saudeFontesAnterior: Record<string, EstadoFonteJson> = {};
+      // 2. Saúde anterior consolidada (estado do orquestrador + fallback leitura legada)
+      let saudeFontesAnterior: Record<string, EstadoFonteJson> = {
+        ...estadoOrq.saude_fontes,
+      };
       try {
-        saudeFontesAnterior = await lerSaudeFontesAnteriorSupabase(
+        const saudeLegada = await lerSaudeFontesAnteriorSupabase(
           supabaseUrl,
           chaveServiceRole,
         );
+        saudeFontesAnterior = { ...saudeLegada, ...saudeFontesAnterior };
       } catch (erroLeituraClima) {
         saude.registrarFalha("leitura_clima_supabase", erroLeituraClima);
       }
 
-      const coletaCemaden = await coletarPluviometrosCemadenAoVivo(picos, {
-        urlCadastroJsonp: opcoes.urlCemadenCadastroJsonp,
-        urlLeiturasUfBase: opcoes.urlCemadenLeiturasUfBase,
-        agoraUtc: agora,
-        saude,
+      // 3. Planejamento declarativo do tick (12 fontes, slots, backoff)
+      const planoTick = selecionarFontesParaTick({
+        agora,
+        ultimaAtualizacaoPorFonte: estadoOrq.ultima_atualizacao_por_fonte,
+        backoffPorFonte: estadoOrq.backoff_por_fonte,
       });
-      const bolhasChuva = await coletarContornosChuvaAoVivo(picos, {
-        urlRainViewerMapas: opcoes.urlRainViewerMapas,
-        estacoesCemaden: coletaCemaden.validas,
-        saude,
-      });
-      const bolhasIncendio = await coletarIncendiosFlorestaisContornos(
-        picos,
-        chaveNasaFirms,
-        bolhasChuva,
-        saude,
-        {
-          urlBaseNasaFirms: opcoes.urlBaseNasaFirms,
-          urlBaseInpe: opcoes.urlBaseInpe,
-        },
-      );
+      const executarSet = new Set<string>(planoTick.executar);
 
-      // 3. Histórico diário observado (PEA-0015): fechamento à meia-noite de São Paulo
+      const chaveNasaFirms = (obterEnv("NASA_FIRMS_MAP_KEY") ?? "").trim();
+      const observacoesRadarPorPico: Record<string, ObservacaoRadarPicoR2> = {};
+
+      // 3a. Tempo real: CEMADEN e RainViewer (respeitando planoTick/backoff e preservando cache em falha)
+      const coletaCemaden = executarSet.has("cemaden")
+        ? await coletarPluviometrosCemadenAoVivo(picos, {
+          urlCadastroJsonp: opcoes.urlCemadenCadastroJsonp,
+          urlLeiturasUfBase: opcoes.urlCemadenLeiturasUfBase,
+          agoraUtc: agora,
+          saude,
+        })
+        : { validas: [], cadastradas: null };
+
+      if (executarSet.has("cemaden")) {
+        consolidarSaudeCanonica(saude, "cemaden_pluviometros", [], "cemaden");
+        if (coletaCemaden.cadastradas !== null) {
+          estadoOrq.ultima_atualizacao_por_fonte.cemaden = geradoEm;
+          estadoOrq.ultima_atualizacao_por_fonte.cemaden_pluviometros =
+            geradoEm;
+          estadoOrq.backoff_por_fonte = limparBackoffFonte(
+            estadoOrq.backoff_por_fonte,
+            "cemaden",
+          );
+        } else {
+          estadoOrq.backoff_por_fonte = atualizarBackoffAposFalha(
+            estadoOrq.backoff_por_fonte,
+            "cemaden",
+            agora,
+            saude.paraJson().cemaden_pluviometros?.detalhe ??
+              "CEMADEN indisponível",
+          );
+        }
+      }
+
+      let bolhasChuvaColetadas: BolhaChuvaJson[] = [];
+      let radarValidoNoTick = false;
+      if (executarSet.has("rainviewer")) {
+        bolhasChuvaColetadas = await coletarContornosChuvaAoVivo(picos, {
+          urlRainViewerMapas: opcoes.urlRainViewerMapas,
+          estacoesCemaden: coletaCemaden.validas,
+          saude,
+          observacoesRadarPorPico,
+        });
+        consolidarSaudeCanonica(
+          saude,
+          "radar_rainviewer",
+          ["cobertura_radar", "radar_quadro_anterior"],
+          "rainviewer",
+        );
+        if (saude.possuiFalha("radar_rainviewer")) {
+          estadoOrq.backoff_por_fonte = atualizarBackoffAposFalha(
+            estadoOrq.backoff_por_fonte,
+            "rainviewer",
+            agora,
+            saude.paraJson().radar_rainviewer?.detalhe ??
+              "RainViewer indisponível",
+          );
+        } else {
+          radarValidoNoTick = true;
+          estadoOrq.ultima_atualizacao_por_fonte.rainviewer = geradoEm;
+          estadoOrq.ultima_atualizacao_por_fonte.radar_rainviewer = geradoEm;
+          estadoOrq.backoff_por_fonte = limparBackoffFonte(
+            estadoOrq.backoff_por_fonte,
+            "rainviewer",
+          );
+        }
+      } else {
+        for (const pico of picos) {
+          observacoesRadarPorPico[pico.id] = {
+            coberto: false,
+            baixa_altitude: false,
+            taxa_mm_h: null,
+            deslocamento_rumo_graus: null,
+            deslocamento_kmh: null,
+          };
+        }
+      }
+
+      const bolhasChuva: BolhaChuvaJson[] =
+        radarValidoNoTick || bolhasChuvaColetadas.length > 0
+          ? bolhasChuvaColetadas
+          : (estadoOrq.cache_estado_tempo_real.bolhas_chuva ?? []);
+
+      // 3b. Incêndios (ciclo 58 min; nos demais slots ou em falha preserva cache persistido)
+      let bolhasIncendio: BolhaIncendioJson[] =
+        estadoOrq.cache_estado_tempo_real.bolhas_incendio ?? [];
+      if (executarSet.has("nasa_firms_inpe")) {
+        try {
+          bolhasIncendio = await coletarIncendiosFlorestaisContornos(
+            picos,
+            chaveNasaFirms,
+            bolhasChuva,
+            saude,
+            {
+              urlBaseNasaFirms: opcoes.urlBaseNasaFirms,
+              urlBaseInpe: opcoes.urlBaseInpe,
+            },
+          );
+          const saudeInc = saude.paraJson();
+          const degradacaoIncendios = [
+            saudeInc.nasa_firms && saudeInc.nasa_firms.status !== "ok"
+              ? `nasa_firms: ${saudeInc.nasa_firms.detalhe ?? saudeInc.nasa_firms.status}`
+              : null,
+            saudeInc.inpe_bdqueimadas &&
+              saudeInc.inpe_bdqueimadas.status !== "ok"
+              ? `inpe_bdqueimadas: ${
+                saudeInc.inpe_bdqueimadas.detalhe ??
+                  saudeInc.inpe_bdqueimadas.status
+              }`
+              : null,
+          ].filter((s): s is string => s !== null);
+
+          if (degradacaoIncendios.length > 0) {
+            saude.registrarParcial(
+              "nasa_firms_inpe",
+              `${bolhasIncendio.length} bolhas (${degradacaoIncendios.join("; ")})`,
+            );
+          } else {
+            saude.registrarSucesso(
+              "nasa_firms_inpe",
+              `${bolhasIncendio.length} bolhas de incêndio ativas`,
+            );
+          }
+          estadoOrq.ultima_atualizacao_por_fonte.nasa_firms_inpe = geradoEm;
+          estadoOrq.backoff_por_fonte = limparBackoffFonte(
+            estadoOrq.backoff_por_fonte,
+            "nasa_firms_inpe",
+          );
+          estadoOrq.cache_estado_tempo_real.bolhas_incendio = bolhasIncendio;
+        } catch (erroIncendios) {
+          saude.registrarFalha("nasa_firms_inpe", erroIncendios);
+          estadoOrq.backoff_por_fonte = atualizarBackoffAposFalha(
+            estadoOrq.backoff_por_fonte,
+            "nasa_firms_inpe",
+            agora,
+            erroIncendios,
+          );
+        }
+      }
+
+      // 4. Histórico diário observado (PEA-0015 — estritamente CEMADEN, zero Open-Meteo)
       const dataLocalHoje = dataCivilSaoPaulo(agora);
       const dataOntem = deslocarDataIso(dataLocalHoje, -1);
       const associacoes = associarPluviometrosAosPicos(
@@ -274,9 +633,18 @@ export function criarManipuladorSincronizarClimaPicos(
         coletaCemaden.cadastradas,
         coletaCemaden.validas,
       );
-      const chuva24hPorPico = Object.fromEntries(
-        Object.entries(associacoes).map(([id, a]) => [id, paraChuva24hJson(a)]),
-      );
+      const chuva24hColetada: Record<string, Chuva24hPicoJson> =
+        Object.fromEntries(
+          Object.entries(associacoes).map(([id, a]) => [id, paraChuva24hJson(a)]),
+        );
+      const cacheChuva24hAnterior =
+        estadoOrq.cache_estado_tempo_real.chuva_24h_por_pico;
+      const chuva24hPorPico: Record<string, Chuva24hPicoJson> =
+        coletaCemaden.cadastradas !== null
+          ? chuva24hColetada
+          : (cacheChuva24hAnterior && Object.keys(cacheChuva24hAnterior).length > 0
+            ? cacheChuva24hAnterior
+            : chuva24hColetada);
       const picosSemPluviometro = Object.values(associacoes).filter(
         (a) => a.status === "sem_pluviometro",
       ).length;
@@ -319,13 +687,400 @@ export function criarManipuladorSincronizarClimaPicos(
         saude.registrarFalha("historico_cemaden", erroHistorico);
       }
 
-      // Campo depreciado (Etapa 1): apenas dias medidos do histórico, para versões antigas do app
       const chuvaPorPico = projetarChuvaPorPicoLegada(
         historicoRecente,
         dataLocalHoje,
       );
-      const picosSobRadar = identificarPicosSobRadar(picos, bolhasChuva);
+      const picosSobRadar = radarValidoNoTick || bolhasChuvaColetadas.length > 0
+        ? identificarPicosSobRadar(picos, bolhasChuva)
+        : (estadoOrq.cache_estado_tempo_real.picos_sob_radar ?? []);
 
+      // Só atualiza o cache de tempo real com dados efetivamente coletados com sucesso
+      if (radarValidoNoTick) {
+        estadoOrq.cache_estado_tempo_real.bolhas_chuva = bolhasChuva;
+        estadoOrq.cache_estado_tempo_real.picos_sob_radar = picosSobRadar;
+      }
+      if (coletaCemaden.cadastradas !== null) {
+        estadoOrq.cache_estado_tempo_real.chuva_24h_por_pico = chuva24hPorPico;
+      }
+
+      // Garante estrutura base para cada pico em estadoOrq.estado_picos
+      const garantirEstadoPico = (picoId: string): EstadoPicoPersistido => {
+        if (!estadoOrq.estado_picos[picoId]) {
+          estadoOrq.estado_picos[picoId] = {
+            checksum_sha256_previsao_publicado: "",
+            atualizado_em: "",
+            alertas_atualizados_em: "",
+            series_por_fonte: {},
+            alertas_inmet: [],
+          };
+        }
+        return estadoOrq.estado_picos[picoId];
+      };
+      for (const pico of picos) garantirEstadoPico(pico.id);
+
+      const altitudesPorPico = extrairAltitudesPorPico(picos, altimetriaExistente);
+      const rodadasColetadasHoje: RodadaPrevisaoPicoR2[] = [];
+      let alertasHistoricoHoje: AlertaInmetHistoricoR2[] = [];
+      let quadrosPardigColetados: QuadroPardigObservacaoR2[] = [];
+      let orcamentoEstouradoReportado = false;
+
+      const checarOrcamentoOuAlertar = async (etapa: string): Promise<boolean> => {
+        if (guardaOrcamento.possuiOrcamento()) return true;
+        if (!orcamentoEstouradoReportado) {
+          orcamentoEstouradoReportado = true;
+          await relatarErroSentry(
+            new Error(
+              `Guarda de orçamento interrompeu coletas antes de '${etapa}' (${guardaOrcamento.decorridoMs()} ms decorridos).`,
+            ),
+            {
+              dsn: dsnSentry,
+              servico: NOME_SERVICO_SENTRY,
+              ambiente: ambienteSentry,
+              nivel: "warning",
+              fingerprint: ["orquestrador-clima-guarda-orcamento"],
+              extras: {
+                etapa_interrompida: etapa,
+                decorrido_ms: guardaOrcamento.decorridoMs(),
+              },
+            },
+            opcoes.relatorSentry,
+          );
+        }
+        return false;
+      };
+
+      // 5a. Alertas oficiais INMET (ciclo 28 min)
+      if (
+        executarSet.has("inmet_avisos") &&
+        (await checarOrcamentoOuAlertar("inmet_avisos"))
+      ) {
+        const resInmet = await coletarAlertasInmet({
+          picos,
+          agora,
+          urlEndpoint: opcoes.urlAlertasInmet,
+          saude,
+        });
+        if (resInmet.ok) {
+          estadoOrq.ultima_atualizacao_por_fonte.inmet_avisos = geradoEm;
+          estadoOrq.backoff_por_fonte = limparBackoffFonte(
+            estadoOrq.backoff_por_fonte,
+            "inmet_avisos",
+          );
+          alertasHistoricoHoje = resInmet.alertasHistoricoR2;
+          for (const pico of picos) {
+            const ep = garantirEstadoPico(pico.id);
+            const novosAlertas = resInmet.alertasPorPico[pico.id] ?? [];
+            if (!alertasInmetIguais(ep.alertas_inmet, novosAlertas)) {
+              ep.alertas_inmet = novosAlertas;
+              ep.alertas_atualizados_em = geradoEm;
+            }
+          }
+        } else {
+          estadoOrq.backoff_por_fonte = atualizarBackoffAposFalha(
+            estadoOrq.backoff_por_fonte,
+            "inmet_avisos",
+            agora,
+            resInmet.erroResumo ?? "INMET indisponível",
+          );
+        }
+      }
+
+      // 5b. Previsões multimodelo selecionadas para este tick (Open-Meteo e Met Norway)
+      for (const fonteId of planoTick.executar) {
+        const def = obterDefinicaoFonte(fonteId);
+        if (!def || def.categoria !== "PREVISAO") continue;
+        if (!(await checarOrcamentoOuAlertar(fonteId))) break;
+
+        if (fonteId === "met_norway") {
+          const seriesAnteriores: Record<string, EstadoPicoPersistido["series_por_fonte"][string]> = {};
+          for (const pico of picos) {
+            const sAnt = estadoOrq.estado_picos[pico.id]?.series_por_fonte.met_norway;
+            if (sAnt) seriesAnteriores[pico.id] = sAnt;
+          }
+          const resMet = await coletarPrevisaoMetNorway({
+            picos,
+            altitudesPorPico,
+            cacheAnterior: estadoOrq.cache_met_norway_por_pico,
+            seriesAnterioresPorPico: seriesAnteriores,
+            agora,
+            urlBase: opcoes.urlBaseMetNorway,
+            saude,
+          });
+          estadoOrq.cache_met_norway_por_pico = resMet.cacheAtualizado;
+          for (const [picoId, serie] of Object.entries(resMet.seriesPorPico)) {
+            garantirEstadoPico(picoId).series_por_fonte.met_norway = serie;
+          }
+          if (resMet.atualizadosNaRodada > 0) {
+            rodadasColetadasHoje.push({
+              coletado_em: geradoEm,
+              fonte_id: "met_norway",
+              previsoes_por_pico: resMet.seriesAtualizadasPorPico,
+            });
+          }
+          if (resMet.status === "falha") {
+            estadoOrq.backoff_por_fonte = atualizarBackoffAposFalha(
+              estadoOrq.backoff_por_fonte,
+              "met_norway",
+              agora,
+              resMet.erroResumo ?? "MET Norway falhou",
+            );
+          } else {
+            estadoOrq.ultima_atualizacao_por_fonte.met_norway = geradoEm;
+            estadoOrq.backoff_por_fonte = limparBackoffFonte(
+              estadoOrq.backoff_por_fonte,
+              "met_norway",
+            );
+          }
+          continue;
+        }
+
+        const resOm = await coletarPrevisaoOpenMeteo({
+          fonteId: fonteId as IdFonteOpenMeteo,
+          picos,
+          altitudesPorPico,
+          agora,
+          urlBase: opcoes.urlBaseOpenMeteo,
+          saude,
+        });
+        for (const [picoId, serie] of Object.entries(resOm.seriesPorPico)) {
+          garantirEstadoPico(picoId).series_por_fonte[fonteId] = serie;
+        }
+        if (Object.keys(resOm.seriesPorPico).length > 0) {
+          rodadasColetadasHoje.push({
+            coletado_em: geradoEm,
+            fonte_id: fonteId,
+            previsoes_por_pico: resOm.seriesPorPico,
+          });
+        }
+        if (resOm.status === "falha") {
+          estadoOrq.backoff_por_fonte = atualizarBackoffAposFalha(
+            estadoOrq.backoff_por_fonte,
+            fonteId,
+            agora,
+            resOm.erroResumo ?? "Open-Meteo falhou",
+          );
+        } else {
+          estadoOrq.ultima_atualizacao_por_fonte[fonteId] = geradoEm;
+          estadoOrq.backoff_por_fonte = limparBackoffFonte(
+            estadoOrq.backoff_por_fonte,
+            fonteId,
+          );
+        }
+      }
+
+      // 5c. PARDIG-NRT (Zarr v3 + zstd, <= 2 quadros sequenciais por tick)
+      if (
+        executarSet.has("pardig") &&
+        (await checarOrcamentoOuAlertar("pardig"))
+      ) {
+        const resPardig = await coletarQuadrosPardig({
+          picos,
+          ultimoQuadroPardigUtc: estadoOrq.ultimo_quadro_pardig_utc,
+          agora,
+          urlBase: opcoes.urlBasePardig,
+          saude,
+          relatorSentry: opcoes.relatorSentry,
+          dsnSentry,
+          ambienteSentry,
+        });
+        quadrosPardigColetados = resPardig.quadrosColetados;
+        estadoOrq.ultimo_quadro_pardig_utc = resPardig.ultimoQuadroPardigUtc;
+        if (resPardig.houveErroFatal) {
+          estadoOrq.backoff_por_fonte = atualizarBackoffAposFalha(
+            estadoOrq.backoff_por_fonte,
+            "pardig",
+            agora,
+            "Falha ao ler PARDIG-NRT",
+          );
+        } else {
+          estadoOrq.ultima_atualizacao_por_fonte.pardig = geradoEm;
+          estadoOrq.backoff_por_fonte = limparBackoffFonte(
+            estadoOrq.backoff_por_fonte,
+            "pardig",
+          );
+        }
+      }
+
+      // 6. Propaga saúde preservada de todas as fontes não executadas neste tick
+      saude.propagarNaoExecutadas(
+        saudeFontesAnterior,
+        FONTES_CLIMA_REGISTRADAS.map((f) => f.fonteId),
+      );
+
+      // 7. Publicação em borda no R2 público (`aresta-dinamico`)
+      let falhasPublicacaoPrevisao = 0;
+      let previsoesPublicadas = 0;
+      for (const pico of picos) {
+        const ep = garantirEstadoPico(pico.id);
+        const possuiConteudo =
+          Object.keys(ep.series_por_fonte).length > 0 ||
+          ep.alertas_inmet.length > 0 ||
+          ep.checksum_sha256_previsao_publicado.length > 0;
+        if (!possuiConteudo) continue;
+
+        const serializada = await montarPrevisaoPicoDetalhadaBinario({
+          picoId: pico.id,
+          seriesPorFonte: ep.series_por_fonte,
+          alertasInmet: ep.alertas_inmet,
+          alertasAtualizadosEm: ep.alertas_atualizados_em,
+        });
+        if (
+          serializada.checksumSha256 === ep.checksum_sha256_previsao_publicado
+        ) {
+          continue;
+        }
+        try {
+          await publicadorR2.publicarObjeto({
+            bucket: bucketDinamico,
+            chave: chavePrevisaoPicoR2(pico.id),
+            corpo: serializada.bytes,
+            contentType: "application/x-protobuf",
+            cacheControl: "public, max-age=300",
+          });
+          // Atualiza o checksum publicado SOMENTE após HTTP 200 confirmado
+          ep.checksum_sha256_previsao_publicado = serializada.checksumSha256;
+          ep.atualizado_em = serializada.mensagem.gerado_em;
+          previsoesPublicadas++;
+        } catch {
+          falhasPublicacaoPrevisao++;
+        }
+      }
+
+      try {
+        const bytesIndice = montarIndiceDinamicoBinario({
+          geradoEm,
+          agora,
+          picos,
+          bolhasChuva,
+          bolhasIncendio,
+          chuva24hPorPico,
+          picosSobRadar,
+          saudeFontes: saude.paraJson(),
+          ultimaAtualizacaoPorFonte: estadoOrq.ultima_atualizacao_por_fonte,
+          estadoPicos: estadoOrq.estado_picos,
+        });
+        await publicadorR2.publicarObjeto({
+          bucket: bucketDinamico,
+          chave: CHAVE_INDICE_DINAMICO,
+          corpo: bytesIndice,
+          contentType: "application/x-protobuf",
+          cacheControl: "public, max-age=300",
+        });
+        if (falhasPublicacaoPrevisao > 0) {
+          saude.registrarParcial(
+            "publicacao_r2_dinamico",
+            `indice publicado; ${falhasPublicacaoPrevisao} previsões falharam`,
+          );
+        } else {
+          saude.registrarSucesso(
+            "publicacao_r2_dinamico",
+            `indice + ${previsoesPublicadas} previsões publicadas`,
+          );
+          estadoOrq.ultima_atualizacao_por_fonte.publicacao_r2_dinamico =
+            geradoEm;
+        }
+      } catch (erroR2Dinamico) {
+        saude.registrarFalha("publicacao_r2_dinamico", erroR2Dinamico);
+      }
+
+      // 8. Acumulação no buffer diário UTC e fechamento diário no R2 privado (`aresta-clima-historico`)
+      try {
+        const picosCoordenadas: CoordenadaPicoSnapshotR2[] = picos.map((p) => ({
+          pico_id: p.id,
+          latitude: p.latitude,
+          longitude: p.longitude,
+          altitude_m: altitudesPorPico[p.id] ?? null,
+        }));
+        const obsCemaden = montarObservacoesCemadenR2(
+          associacoes,
+          coletaCemaden.validas,
+        );
+        const quadrosPorData = new Map<string, QuadroPardigObservacaoR2[]>();
+        for (const q of quadrosPardigColetados) {
+          const d = q.quadro_utc.slice(0, 10);
+          (quadrosPorData.get(d) ?? quadrosPorData.set(d, []).get(d)!).push(q);
+        }
+
+        const bloqueadaPorImutabilidade = (dataUtc: string): boolean =>
+          Boolean(
+            estadoOrq.ultima_data_arquivada_utc &&
+              dataUtc <= estadoOrq.ultima_data_arquivada_utc,
+          );
+
+        if (!bloqueadaPorImutabilidade(dataUtcHoje)) {
+          await acumularBufferHistoricoClimaSupabase(
+            supabaseUrl,
+            chaveServiceRole,
+            {
+              data_utc: dataUtcHoje,
+              picos_coordenadas: picosCoordenadas,
+              rodadas: rodadasColetadasHoje,
+              ticks_tempo_real: [
+                {
+                  coletado_em: geradoEm,
+                  cemaden_por_pico: obsCemaden,
+                  radar_por_pico: observacoesRadarPorPico,
+                },
+              ],
+              quadros_pardig: quadrosPorData.get(dataUtcHoje) ?? [],
+              alertas_inmet: alertasHistoricoHoje,
+            },
+          );
+        }
+
+        // Quadros PARDIG atrasados de datas UTC anteriores ainda abertas vão para sua data real
+        for (const [dataQuadro, quadros] of quadrosPorData.entries()) {
+          if (dataQuadro === dataUtcHoje || bloqueadaPorImutabilidade(dataQuadro)) {
+            continue;
+          }
+          await acumularBufferHistoricoClimaSupabase(
+            supabaseUrl,
+            chaveServiceRole,
+            {
+              data_utc: dataQuadro,
+              picos_coordenadas: picosCoordenadas,
+              rodadas: [],
+              ticks_tempo_real: [],
+              quadros_pardig: quadros,
+              alertas_inmet: [],
+            },
+          );
+        }
+
+        const resArq = await arquivarDiasPendentesDataLakeR2({
+          agora,
+          bucketHistorico,
+          ultimaDataArquivadaUtc: estadoOrq.ultima_data_arquivada_utc,
+          ultimoQuadroPardigUtc: estadoOrq.ultimo_quadro_pardig_utc,
+          listarDatasPendentes: () =>
+            listarDatasBufferHistoricoSupabase(supabaseUrl, chaveServiceRole),
+          carregarDia: (d) =>
+            lerBufferHistoricoDiaSupabase(supabaseUrl, chaveServiceRole, d),
+          removerDatas: (ds) =>
+            removerDatasBufferHistoricoSupabase(
+              supabaseUrl,
+              chaveServiceRole,
+              ds,
+            ),
+          publicadorR2,
+          guardaOrcamento,
+          saude,
+          relatorSentry: opcoes.relatorSentry,
+          dsnSentry,
+          ambienteSentry,
+        });
+        estadoOrq.ultima_data_arquivada_utc = resArq.ultimaDataArquivadaUtc;
+        estadoOrq.ultimo_quadro_pardig_utc = resArq.ultimoQuadroPardigUtc;
+        if (!resArq.houveFalhaR2) {
+          estadoOrq.ultima_atualizacao_por_fonte.arquivamento_r2_historico =
+            geradoEm;
+        }
+      } catch (erroDataLake) {
+        saude.registrarFalha("arquivamento_r2_historico", erroDataLake);
+      }
+
+      // 9. Reporta transições de saúde deduplicadas ao Sentry e grava estado consolidado
       await reportarTransicoesSaudeSentry({
         saudeAtual: saude,
         saudeAnterior: saudeFontesAnterior,
@@ -337,6 +1092,9 @@ export function criarManipuladorSincronizarClimaPicos(
       });
 
       const saudeJson = saude.paraJson();
+      estadoOrq.saude_fontes = saudeJson;
+
+      // Convivência temporária autorizada (PEA-0017 §5): rotaciona estado_clima_picos até adoção do novo app
       const payloadClima: ParametrosRotacionarEstadoClima = {
         p_gerado_em: geradoEm,
         p_bolhas_chuva: bolhasChuva,
@@ -351,6 +1109,27 @@ export function criarManipuladorSincronizarClimaPicos(
         chaveServiceRole,
         ROTA_ROTACIONAR_ESTADO_CLIMA_PICOS,
         payloadClima,
+      );
+
+      await salvarEstadoOrquestradorSupabase(
+        supabaseUrl,
+        chaveServiceRole,
+        estadoOrq,
+      );
+
+      const duracaoSegundos =
+        Math.max(0, (opcoes.agoraWallClockMs ?? Date.now)() - inicioWallMs) /
+        1000;
+      await enviarCheckInSentryCrons(
+        {
+          dsn: dsnSentry,
+          monitorSlug,
+          checkInId,
+          status: "ok",
+          ambiente: ambienteSentry,
+          duracaoSegundos,
+        },
+        opcoes.relatorSentryCrons,
       );
 
       const respostaSucesso: RespostaSincronizarClimaPicos = {
@@ -384,6 +1163,20 @@ export function criarManipuladorSincronizarClimaPicos(
           requisicao: req,
         },
         opcoes.relatorSentry,
+      );
+      const duracaoSegundos =
+        Math.max(0, (opcoes.agoraWallClockMs ?? Date.now)() - inicioWallMs) /
+        1000;
+      await enviarCheckInSentryCrons(
+        {
+          dsn: dsnSentry,
+          monitorSlug,
+          checkInId,
+          status: "error",
+          ambiente: ambienteSentry,
+          duracaoSegundos,
+        },
+        opcoes.relatorSentryCrons,
       );
       return respostaJson(
         {

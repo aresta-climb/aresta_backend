@@ -1,0 +1,355 @@
+// SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
+// SPDX-License-Identifier: MPL-2.0
+
+/**
+ * Registro declarativo das 12 fontes climáticas da PEA-0017, escalonador de slots de 10 minutos,
+ * backoff exponencial individual por fonte e guarda preventiva de orçamento de execução.
+ */
+
+export type CategoriaFonteClima =
+  | "MEDICAO_TEMPO_REAL"
+  | "MEDICAO_COM_ATRASO"
+  | "PREVISAO"
+  | "ALERTA_OFICIAL";
+
+export type IdFonteOpenMeteo =
+  | "open_meteo_ecmwf_ifs"
+  | "open_meteo_ecmwf_aifs"
+  | "open_meteo_gfs"
+  | "open_meteo_icon"
+  | "open_meteo_ukmo"
+  | "open_meteo_gem";
+
+export type IdFonteClima =
+  | "cemaden"
+  | "rainviewer"
+  | "nasa_firms_inpe"
+  | "pardig"
+  | "inmet_avisos"
+  | "met_norway"
+  | IdFonteOpenMeteo;
+
+export interface DefinicaoFonteClima {
+  fonteId: IdFonteClima;
+  categoria: CategoriaFonteClima;
+  nomeFonte: string;
+  cicloMinutos: number;
+  resolucaoNativaHoras: number;
+  /** Slot preferencial (0..5 correspondendo a :03, :13, :23, :33, :43, :53), ou `null` para qualquer slot. */
+  slotPreferencial: number | null;
+  modeloOpenMeteo?: string;
+  incluiUvIndex?: boolean;
+}
+
+export interface BackoffFonte {
+  falhas_consecutivas: number;
+  proximo_retry_em: string;
+  ultimo_erro: string;
+}
+
+export const MAX_FONTES_PREVISAO_POR_TICK = 2;
+export const TOLERANCIA_ATRASO_SLOT_MINUTOS = 60;
+export const LIMITE_BACKOFF_MINUTOS = 60;
+export const LIMITE_WALL_CLOCK_PADRAO_MS = 90_000;
+
+/** Catálogo canônico das 12 fontes definidas no Anexo Técnico da PEA-0017 (§2). */
+export const FONTES_CLIMA_REGISTRADAS: ReadonlyArray<DefinicaoFonteClima> = [
+  {
+    fonteId: "cemaden",
+    categoria: "MEDICAO_TEMPO_REAL",
+    nomeFonte: "CEMADEN Pluviômetros",
+    cicloMinutos: 9,
+    resolucaoNativaHoras: 0,
+    slotPreferencial: null,
+  },
+  {
+    fonteId: "rainviewer",
+    categoria: "MEDICAO_TEMPO_REAL",
+    nomeFonte: "RainViewer Radar Doppler",
+    cicloMinutos: 9,
+    resolucaoNativaHoras: 0,
+    slotPreferencial: null,
+  },
+  {
+    fonteId: "nasa_firms_inpe",
+    categoria: "MEDICAO_TEMPO_REAL",
+    nomeFonte: "NASA FIRMS / INPE Queimadas",
+    cicloMinutos: 58,
+    resolucaoNativaHoras: 0,
+    slotPreferencial: 1,
+  },
+  {
+    fonteId: "pardig",
+    categoria: "MEDICAO_COM_ATRASO",
+    nomeFonte: "Google DeepMind PARDIG-NRT",
+    cicloMinutos: 0,
+    resolucaoNativaHoras: 0,
+    slotPreferencial: null,
+  },
+  {
+    fonteId: "inmet_avisos",
+    categoria: "ALERTA_OFICIAL",
+    nomeFonte: "INMET Avisos Meteorológicos",
+    cicloMinutos: 28,
+    resolucaoNativaHoras: 0,
+    slotPreferencial: null,
+  },
+  {
+    fonteId: "open_meteo_ecmwf_ifs",
+    categoria: "PREVISAO",
+    nomeFonte: "ECMWF IFS 0.25°",
+    cicloMinutos: 358,
+    resolucaoNativaHoras: 3,
+    slotPreferencial: 0,
+    modeloOpenMeteo: "ecmwf_ifs025",
+  },
+  {
+    fonteId: "open_meteo_ecmwf_aifs",
+    categoria: "PREVISAO",
+    nomeFonte: "ECMWF AIFS 0.25°",
+    cicloMinutos: 358,
+    resolucaoNativaHoras: 6,
+    slotPreferencial: 1,
+    modeloOpenMeteo: "ecmwf_aifs025_single",
+  },
+  {
+    fonteId: "open_meteo_gfs",
+    categoria: "PREVISAO",
+    nomeFonte: "NOAA GFS Seamless",
+    cicloMinutos: 358,
+    resolucaoNativaHoras: 1,
+    slotPreferencial: 2,
+    modeloOpenMeteo: "gfs_seamless",
+    incluiUvIndex: true,
+  },
+  {
+    fonteId: "open_meteo_icon",
+    categoria: "PREVISAO",
+    nomeFonte: "DWD ICON Global",
+    cicloMinutos: 358,
+    resolucaoNativaHoras: 1,
+    slotPreferencial: 3,
+    modeloOpenMeteo: "icon_global",
+  },
+  {
+    fonteId: "open_meteo_ukmo",
+    categoria: "PREVISAO",
+    nomeFonte: "UK Met Office Global 10 km",
+    cicloMinutos: 358,
+    resolucaoNativaHoras: 1,
+    slotPreferencial: 4,
+    modeloOpenMeteo: "ukmo_global_deterministic_10km",
+  },
+  {
+    fonteId: "met_norway",
+    categoria: "PREVISAO",
+    nomeFonte: "MET Norway Locationforecast",
+    cicloMinutos: 358,
+    resolucaoNativaHoras: 1,
+    slotPreferencial: 5,
+  },
+  {
+    fonteId: "open_meteo_gem",
+    categoria: "PREVISAO",
+    nomeFonte: "CMC GEM Global",
+    cicloMinutos: 718,
+    resolucaoNativaHoras: 3,
+    slotPreferencial: 4,
+    modeloOpenMeteo: "gem_global",
+  },
+];
+
+const MAPA_FONTES = new Map<string, DefinicaoFonteClima>(
+  FONTES_CLIMA_REGISTRADAS.map((f) => [f.fonteId, f]),
+);
+
+/** Retorna a definição declarativa de uma fonte pelo seu `fonte_id`. */
+export function obterDefinicaoFonte(
+  fonteId: string,
+): DefinicaoFonteClima | undefined {
+  return MAPA_FONTES.get(fonteId);
+}
+
+/** Calcula o slot de 10 minutos (`0..5` correspondente a `:03..:53` UTC). */
+export function calcularSlotAtual(agora: Date): number {
+  return Math.floor(agora.getUTCMinutes() / 10);
+}
+
+export interface EntradaSelecaoFontesTick {
+  agora: Date;
+  ultimaAtualizacaoPorFonte: Readonly<Record<string, string>>;
+  backoffPorFonte: Readonly<Record<string, BackoffFonte>>;
+  maxPrevisoesPorTick?: number;
+}
+
+export interface PlanoExecucaoTick {
+  slotAtual: number;
+  executar: IdFonteClima[];
+  puladasPorFrescor: IdFonteClima[];
+  puladasPorBackoff: IdFonteClima[];
+}
+
+/**
+ * Seleciona deterministicamente quais fontes devem executar no tick atual respeitando
+ * ciclo anti-drift, escalonamento por slot, teto de previsões por tick e backoff ativo.
+ */
+export function selecionarFontesParaTick(
+  entrada: EntradaSelecaoFontesTick,
+): PlanoExecucaoTick {
+  const agoraMs = entrada.agora.getTime();
+  const slotAtual = calcularSlotAtual(entrada.agora);
+  const maxPrevisoes = entrada.maxPrevisoesPorTick ?? MAX_FONTES_PREVISAO_POR_TICK;
+
+  const executar: IdFonteClima[] = [];
+  const puladasPorFrescor: IdFonteClima[] = [];
+  const puladasPorBackoff: IdFonteClima[] = [];
+
+  const candidatasPrevisao: Array<{
+    fonte: DefinicaoFonteClima;
+    prioridadeSlot: number;
+    atrasoMinutos: number;
+  }> = [];
+
+  for (const fonte of FONTES_CLIMA_REGISTRADAS) {
+    const backoff = entrada.backoffPorFonte[fonte.fonteId];
+    if (backoff && Date.parse(backoff.proximo_retry_em) > agoraMs) {
+      puladasPorBackoff.push(fonte.fonteId);
+      continue;
+    }
+
+    if (fonte.cicloMinutos === 0) {
+      executar.push(fonte.fonteId);
+      continue;
+    }
+
+    const ultimaIso = entrada.ultimaAtualizacaoPorFonte[fonte.fonteId];
+    const idadeMinutos = ultimaIso && Number.isFinite(Date.parse(ultimaIso))
+      ? (agoraMs - Date.parse(ultimaIso)) / 60_000
+      : Infinity;
+
+    if (idadeMinutos < fonte.cicloMinutos) {
+      puladasPorFrescor.push(fonte.fonteId);
+      continue;
+    }
+
+    if (fonte.categoria !== "PREVISAO") {
+      const noSlot =
+        fonte.slotPreferencial === null || fonte.slotPreferencial === slotAtual;
+      const atrasoSevero =
+        !Number.isFinite(idadeMinutos) ||
+        idadeMinutos >= fonte.cicloMinutos + TOLERANCIA_ATRASO_SLOT_MINUTOS;
+      if (noSlot || atrasoSevero) {
+        executar.push(fonte.fonteId);
+      } else {
+        puladasPorFrescor.push(fonte.fonteId);
+      }
+      continue;
+    }
+
+    const noSlot =
+      fonte.slotPreferencial === null || fonte.slotPreferencial === slotAtual;
+    const atrasoSevero =
+      !Number.isFinite(idadeMinutos) ||
+      idadeMinutos >= fonte.cicloMinutos + TOLERANCIA_ATRASO_SLOT_MINUTOS;
+    if (noSlot || atrasoSevero) {
+      candidatasPrevisao.push({
+        fonte,
+        prioridadeSlot: noSlot ? 0 : 1,
+        atrasoMinutos: idadeMinutos - fonte.cicloMinutos,
+      });
+    } else {
+      puladasPorFrescor.push(fonte.fonteId);
+    }
+  }
+
+  candidatasPrevisao.sort((a, b) => {
+    if (a.prioridadeSlot !== b.prioridadeSlot) {
+      return a.prioridadeSlot - b.prioridadeSlot;
+    }
+    return b.atrasoMinutos - a.atrasoMinutos;
+  });
+
+  const selecionadasPrevisao = candidatasPrevisao.slice(0, maxPrevisoes);
+  const adiadasPrevisao = candidatasPrevisao.slice(maxPrevisoes);
+
+  for (const item of selecionadasPrevisao) {
+    executar.push(item.fonte.fonteId);
+  }
+  for (const item of adiadasPrevisao) {
+    puladasPorFrescor.push(item.fonte.fonteId);
+  }
+
+  return { slotAtual, executar, puladasPorFrescor, puladasPorBackoff };
+}
+
+/** Calcula o próximo backoff exponencial limitado a 60 minutos (`10 -> 20 -> 40 -> 60 min`). */
+export function atualizarBackoffAposFalha(
+  atual: Readonly<Record<string, BackoffFonte>>,
+  fonteId: string,
+  agora: Date,
+  erro: unknown,
+): Record<string, BackoffFonte> {
+  const anterior = atual[fonteId];
+  const falhas = (anterior?.falhas_consecutivas ?? 0) + 1;
+  const atrasoMin = Math.min(
+    LIMITE_BACKOFF_MINUTOS,
+    10 * Math.pow(2, falhas - 1),
+  );
+  return {
+    ...atual,
+    [fonteId]: {
+      falhas_consecutivas: falhas,
+      proximo_retry_em: new Date(
+        agora.getTime() + atrasoMin * 60_000,
+      ).toISOString(),
+      ultimo_erro: erro instanceof Error ? erro.message : String(erro),
+    },
+  };
+}
+
+/** Remove a entrada de backoff de uma fonte após coleta válida. */
+export function limparBackoffFonte(
+  atual: Readonly<Record<string, BackoffFonte>>,
+  fonteId: string,
+): Record<string, BackoffFonte> {
+  if (!(fonteId in atual)) return { ...atual };
+  const copia = { ...atual };
+  delete copia[fonteId];
+  return copia;
+}
+
+/**
+ * Guarda interna de orçamento (*soft deadline*) que interrompe novas coletas antes de um
+ * *hard-kill* (`504` / `WORKER_LIMIT`), permitindo publicar e persistir o que já foi coletado.
+ */
+export class GuardaOrcamentoExecucao {
+  private readonly limiteWallClockMs: number;
+  private readonly agoraMs: () => number;
+  private readonly inicioMs: number;
+  private estourado = false;
+
+  constructor(
+    opcoes: { limiteWallClockMs?: number; agoraMs?: () => number } = {},
+  ) {
+    this.limiteWallClockMs =
+      opcoes.limiteWallClockMs ?? LIMITE_WALL_CLOCK_PADRAO_MS;
+    this.agoraMs = opcoes.agoraMs ?? (() => Date.now());
+    this.inicioMs = this.agoraMs();
+  }
+
+  public decorridoMs(): number {
+    return Math.max(0, this.agoraMs() - this.inicioMs);
+  }
+
+  public possuiOrcamento(): boolean {
+    if (this.decorridoMs() >= this.limiteWallClockMs) {
+      this.estourado = true;
+      return false;
+    }
+    return true;
+  }
+
+  public estourou(): boolean {
+    return this.estourado;
+  }
+}

@@ -1,5 +1,6 @@
 {
   "imports": {
-    "@std/assert": "jsr:@std/assert@^1.0.6"
+    "@std/assert": "jsr:@std/assert@^1.0.6",
+    "fzstd": "npm:fzstd@0.1.1"
   }
 }

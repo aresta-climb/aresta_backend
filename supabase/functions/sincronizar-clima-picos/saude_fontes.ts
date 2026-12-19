@@ -122,6 +122,55 @@ export class RegistroSaudeFontes {
     this.registrar(fonte, "parcial", detalhe);
   }
 
+  /** Preserva um status `parcial` de execução anterior sem atualizar `verificado_em` ou apagar falhas prévias. */
+  registrarParcialPreservado(
+    fonte: string,
+    verificadoEmIso: string,
+    detalhe: string,
+  ): void {
+    const anterior = this.estados.get(fonte);
+    if (anterior && PESO_STATUS[anterior.status] >= PESO_STATUS.parcial) return;
+    this.estados.set(fonte, {
+      status: "parcial",
+      verificado_em: verificadoEmIso,
+      detalhe,
+    });
+  }
+
+  /**
+   * Propaga de `saudeAnterior` o estado preservado (status, `verificado_em` e carimbos Sentry)
+   * para fontes que não foram executadas no tick atual (frescor de slot ou backoff).
+   */
+  propagarNaoExecutadas(
+    saudeAnterior: Readonly<Record<string, EstadoFonteJson>>,
+    fontes: ReadonlyArray<string>,
+  ): void {
+    for (const fonte of fontes) {
+      if (this.estados.has(fonte)) continue;
+      const anterior = saudeAnterior[fonte];
+      if (!anterior) continue;
+      if (anterior.status === "ok") {
+        this.registrarSucessoPreservado(
+          fonte,
+          anterior.verificado_em,
+          anterior.detalhe ?? "",
+        );
+      } else if (anterior.status === "parcial") {
+        this.registrarParcialPreservado(
+          fonte,
+          anterior.verificado_em,
+          anterior.detalhe ?? "",
+        );
+      } else {
+        this.registrarFalhaPreservada(
+          fonte,
+          anterior.verificado_em,
+          anterior.detalhe ?? "",
+        );
+      }
+    }
+  }
+
   registrarFalha(fonte: string, erro: unknown): void {
     const detalhe = erro instanceof Error ? erro.message : String(erro);
     this.registrar(fonte, "falha", detalhe);
