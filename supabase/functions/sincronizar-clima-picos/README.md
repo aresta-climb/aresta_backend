@@ -30,9 +30,9 @@ Orquestrador declarativo único do pipeline climático do ecossistema Aresta Cli
 | `SUPABASE_URL` | Sim | — | URL base do projeto Supabase |
 | `SUPABASE_SERVICE_ROLE_KEY` | Sim | — | Chave `service_role` para tabelas privadas e RPCs |
 | `CRON_SECRET` | Opcional | — | Token alternativo de disparo do `pg_cron` |
-| `R2_ACCOUNT_ID` | Sim | — | Account ID da conta Cloudflare |
-| `R2_ACCESS_KEY_ID` | Sim | — | Access Key ID do token S3 R2 |
-| `R2_SECRET_ACCESS_KEY` | Sim | — | Secret Access Key do token S3 R2 |
+| `R2_DINAMICO_ACCOUNT_ID` | Sim | — | Account ID da conta Cloudflare |
+| `R2_DINAMICO_ACCESS_KEY_ID` | Sim | — | Access Key ID do token S3 R2 |
+| `R2_DINAMICO_SECRET_ACCESS_KEY` | Sim | — | Secret Access Key do token S3 R2 |
 | `R2_BUCKET_DINAMICO` | Não | `aresta-dinamico` | Bucket público servido em `dinamico.arestaclimb.com` |
 | `R2_BUCKET_HISTORICO` | Não | `aresta-clima-historico` | Bucket privado do Data Lake `.json.gz` |
 | `SENTRY_DSN` | Recomendada | — | DSN para erros, saúde de fontes e Sentry Crons |

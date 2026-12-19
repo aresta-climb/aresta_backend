@@ -201,9 +201,9 @@ test(
       cronsFake.limpar();
       const varsComR2: Record<string, string> = {
         ...varsSemR2,
-        R2_ACCOUNT_ID: "conta-teste",
-        R2_ACCESS_KEY_ID: "chave-teste",
-        R2_SECRET_ACCESS_KEY: "segredo-teste",
+        R2_DINAMICO_ACCOUNT_ID: "conta-teste",
+        R2_DINAMICO_ACCESS_KEY_ID: "chave-teste",
+        R2_DINAMICO_SECRET_ACCESS_KEY: "segredo-teste",
       };
       const handlerComR2 = criarManipuladorSincronizarClimaPicos({
         obterVariavelAmbiente: (k) => varsComR2[k],

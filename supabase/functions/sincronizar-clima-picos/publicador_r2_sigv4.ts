@@ -109,7 +109,7 @@ export class PublicadorR2SigV4 implements InterfacePublicadorR2 {
     const secretAccessKey = opcoes.secretAccessKey.trim();
     if (!accountId || !accessKeyId || !secretAccessKey) {
       throw new Error(
-        "Credenciais R2 incompletas: R2_ACCOUNT_ID, R2_ACCESS_KEY_ID e R2_SECRET_ACCESS_KEY são obrigatórias.",
+        "Credenciais R2 incompletas: R2_DINAMICO_ACCOUNT_ID, R2_DINAMICO_ACCESS_KEY_ID e R2_DINAMICO_SECRET_ACCESS_KEY são obrigatórias.",
       );
     }
 

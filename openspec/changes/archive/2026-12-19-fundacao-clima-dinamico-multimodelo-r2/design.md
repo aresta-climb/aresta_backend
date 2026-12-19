@@ -33,7 +33,7 @@ flowchart TD
 ### 1. Contratos Canônicos (`aresta_api`) e Fronteira Zero-Duplicação
 - Todos os tipos e serializadores binários de borda vêm diretamente de `../../../aresta_api/proto/generated/ts/dinamico.ts`.
 - Todos os tipos do Data Lake histórico e rotas dinâmicas vêm diretamente de `../../../aresta_api/openapi/generated/ts/clima_dinamico.ts`.
-- Validação de credenciais R2 (`R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`): executada **após** a validação de método (`405`) e autenticação (`401`), emitindo `relatarErroSentry` + check-in `error` no Sentry Crons antes de responder `HTTP 500` (Fail-Fast observável mesmo quando o `pg_cron` ignora o status HTTP).
+- Validação de credenciais R2 (`R2_DINAMICO_ACCOUNT_ID`, `R2_DINAMICO_ACCESS_KEY_ID`, `R2_DINAMICO_SECRET_ACCESS_KEY`): executada **após** a validação de método (`405`) e autenticação (`401`), emitindo `relatarErroSentry` + check-in `error` no Sentry Crons antes de responder `HTTP 500` (Fail-Fast observável mesmo quando o `pg_cron` ignora o status HTTP).
 
 ### 2. Persistência Privada no Supabase (`20261219000000_estado_orquestrador_e_buffer_clima.sql`)
 Ambas as tabelas têm `ENABLE ROW LEVEL SECURITY`, **zero** políticas para `anon`/`authenticated`, `REVOKE ALL FROM PUBLIC, anon, authenticated` e `GRANT SELECT, INSERT, UPDATE, DELETE TO service_role`:

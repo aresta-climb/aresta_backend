@@ -7,10 +7,10 @@ Serializa e publica no bucket público Cloudflare R2 (`aresta-dinamico` / `dinam
 ## Requirements
 
 ### Requirement: Publicação R2 via S3 PutObject assinado com SigV4 nativo (RFC 3986)
-O sistema SHALL autenticar requisições `PUT` ao Cloudflare R2 com AWS Signature Version 4 calculada exclusivamente via Web Crypto API nativa do Deno, codificando cada segmento do `CanonicalURI` segundo RFC 3986 (incluindo `=` como `%3D`) e exigindo `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID` e `R2_SECRET_ACCESS_KEY` sob Fail-Fast.
+O sistema SHALL autenticar requisições `PUT` ao Cloudflare R2 com AWS Signature Version 4 calculada exclusivamente via Web Crypto API nativa do Deno, codificando cada segmento do `CanonicalURI` segundo RFC 3986 (incluindo `=` como `%3D`) e exigindo `R2_DINAMICO_ACCOUNT_ID`, `R2_DINAMICO_ACCESS_KEY_ID` e `R2_DINAMICO_SECRET_ACCESS_KEY` sob Fail-Fast.
 
 #### Scenario: Falha explícita por ausência de credenciais R2 após autenticação
-- **WHEN** uma requisição autorizada (`POST` com Bearer válido) executa sem `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID` ou `R2_SECRET_ACCESS_KEY`
+- **WHEN** uma requisição autorizada (`POST` com Bearer válido) executa sem `R2_DINAMICO_ACCOUNT_ID`, `R2_DINAMICO_ACCESS_KEY_ID` ou `R2_DINAMICO_SECRET_ACCESS_KEY`
 - **THEN** o sistema SHALL reportar o erro ao Sentry, emitir check-in `error` no Sentry Crons e responder `HTTP 500` sem publicar silenciosamente degradado
 
 #### Scenario: Envio de objeto assinado com chaves contendo caracteres reservados

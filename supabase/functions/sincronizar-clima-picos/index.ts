@@ -284,12 +284,12 @@ export function criarManipuladorSincronizarClimaPicos(
     if (opcoes.publicadorR2) {
       publicadorR2 = opcoes.publicadorR2;
     } else {
-      const r2AccountId = (obterEnv("R2_ACCOUNT_ID") ?? "").trim();
-      const r2AccessKeyId = (obterEnv("R2_ACCESS_KEY_ID") ?? "").trim();
-      const r2SecretAccessKey = (obterEnv("R2_SECRET_ACCESS_KEY") ?? "").trim();
+      const r2AccountId = (obterEnv("R2_DINAMICO_ACCOUNT_ID") ?? "").trim();
+      const r2AccessKeyId = (obterEnv("R2_DINAMICO_ACCESS_KEY_ID") ?? "").trim();
+      const r2SecretAccessKey = (obterEnv("R2_DINAMICO_SECRET_ACCESS_KEY") ?? "").trim();
       if (!r2AccountId || !r2AccessKeyId || !r2SecretAccessKey) {
         const erroConfig = new Error(
-          "Variáveis obrigatórias do Cloudflare R2 ausentes (R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY).",
+          "Variáveis obrigatórias do Cloudflare R2 ausentes (R2_DINAMICO_ACCOUNT_ID, R2_DINAMICO_ACCESS_KEY_ID, R2_DINAMICO_SECRET_ACCESS_KEY).",
         );
         await relatarErroSentry(
           erroConfig,
