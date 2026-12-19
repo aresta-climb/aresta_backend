@@ -451,7 +451,12 @@ Deno.test("ClienteGithubAppFake: sincroniza paleta de labels e executa ciclo com
 
   // 7. Upsert sem idIssueSentry (ex: event_alert sem URL numerica) deduplica por titulo e sync padrao em fake limpo
   const clsSemId = await classificarOcorrenciaSentry({
-    evento: { title: "Evento sem ID", level: "fatal", web_url: "https://aresta-climb.sentry.io/issues/" },
+    evento: {
+      project: "aresta-app",
+      title: "Evento sem ID",
+      level: "fatal",
+      web_url: "https://aresta-climb.sentry.io/issues/",
+    },
   });
   const rSemId = await githubFake.registrarOuPromoverIssueSentry({
     clientId: "cid",
@@ -471,7 +476,81 @@ Deno.test("ClienteGithubAppFake: sincroniza paleta de labels e executa ciclo com
   });
   assertEquals(syncPadrao.issuesAtualizadas, 1);
 
-  // 8. Falha simulada
+  // 8. Janela de supressao de duplicata recente e atraso de reverificacao antes de criar
+  let tempoFakeMs = 1_000_000;
+  const fakeCorrida = new ClienteGithubAppFake(() => tempoFakeMs);
+  const clsFatalEditor = await classificarOcorrenciaSentry({
+    issue: { id: "7908", title: "Crash editor", level: "fatal", project: { slug: "aresta-editor" } },
+    evento: { environment: "robo_caotico", release: "aresta-editor@0.6.10-dev" },
+  });
+
+  const c1 = await fakeCorrida.registrarOuPromoverIssueSentry({
+    clientId: "cid",
+    privateKey: "pk",
+    installationId: "inst",
+    classificacao: clsFatalEditor,
+    janelaSupressaoDuplicataMs: 120_000,
+  });
+  assertEquals(c1.acaoRealizada, "criada");
+
+  // Dentro da janela de 120s sem promocao -> ignorada_duplicata_recente (sem comentario)
+  tempoFakeMs += 10_000;
+  const c2 = await fakeCorrida.registrarOuPromoverIssueSentry({
+    clientId: "cid",
+    privateKey: "pk",
+    installationId: "inst",
+    classificacao: clsFatalEditor,
+    janelaSupressaoDuplicataMs: 120_000,
+  });
+  assertEquals(c2.acaoRealizada, "ignorada_duplicata_recente");
+  assertEquals(fakeCorrida.comentariosAdicionados.length, 0);
+
+  // Apos ultrapassar 120s -> comenta normalmente
+  tempoFakeMs += 130_000;
+  const c3 = await fakeCorrida.registrarOuPromoverIssueSentry({
+    clientId: "cid",
+    privateKey: "pk",
+    installationId: "inst",
+    classificacao: clsFatalEditor,
+    janelaSupressaoDuplicataMs: 120_000,
+  });
+  assertEquals(c3.acaoRealizada, "comentada_aberta");
+  assertEquals(fakeCorrida.comentariosAdicionados.length, 1);
+
+  // Simulacao de outro isolate criando a issue durante o atrasoAntesDeCriarMs
+  const clsOutraIssue = await classificarOcorrenciaSentry({
+    evento: {
+      issue_id: "7909",
+      project: 4511980560515072,
+      title: "Crash concorrente",
+      level: "fatal",
+      environment: "robo_caotico",
+    },
+  });
+  fakeCorrida.aoAguardarAntesDeCriar = async () => {
+    await fakeCorrida.registrarOuPromoverIssueSentry({
+      clientId: "cid",
+      privateKey: "pk",
+      installationId: "inst",
+      classificacao: clsOutraIssue,
+    });
+  };
+  const c4 = await fakeCorrida.registrarOuPromoverIssueSentry({
+    clientId: "cid",
+    privateKey: "pk",
+    installationId: "inst",
+    classificacao: clsOutraIssue,
+    atrasoAntesDeCriarMs: 2500,
+    janelaSupressaoDuplicataMs: 120_000,
+  });
+  assertEquals(c4.acaoRealizada, "ignorada_duplicata_recente");
+  assertEquals(fakeCorrida.atrasosAplicadosMs, [2500]);
+  assertEquals(
+    fakeCorrida.issuesCriadas.filter((i) => i.corpo.includes("issues/7909")).length,
+    1,
+  );
+
+  // 9. Falha simulada
   githubFake.deveFalhar = true;
   const rFalha = await githubFake.registrarOuPromoverIssueSentry({
     clientId: "cid",

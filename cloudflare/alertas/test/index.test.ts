@@ -959,7 +959,11 @@ Deno.test("alertas-worker: suporta modos whatsapp/discord, enfileira falhas no K
 
   const corpoSpike = JSON.stringify({
     action: "triggered",
-    data: { description_title: "Spike outage", web_url: "https://aresta-climb.sentry.io/alerts/1/" },
+    data: {
+      description_title: "Spike outage",
+      web_url: "https://aresta-climb.sentry.io/alerts/1/",
+      metric_alert: { projects: ["aresta-app"] },
+    },
   });
   const sigSpike = await assinarHmacSha256Hex(env.SENTRY_WEBHOOK_SECRET, corpoSpike);
   await worker.fetch(
@@ -1166,6 +1170,12 @@ Deno.test("Clientes HTTP reais (Discord, ntfy, WAHA, Resend, Sentry e GitHub App
         { status: 200 },
       );
     }
+    if (url.includes("/issues?state=all")) {
+      return new Response(
+        JSON.stringify(issueCriadaNoMock ? [issueCriadaNoMock] : []),
+        { status: 200 },
+      );
+    }
     if (url.endsWith("/repos/aresta-climb/aresta_app/issues") && metodo === "POST") {
       const body = JSON.parse(String(init?.body));
       issueCriadaNoMock = {
@@ -1349,6 +1359,9 @@ Deno.test("Clientes HTTP reais (Discord, ntfy, WAHA, Resend, Sentry e GitHub App
       if (url.includes("/issues?state=open")) {
         if (etapaFalha === "list") return new Response("err", { status: 500 });
         if (etapaFalha === "comment_op") return new Response(JSON.stringify([{ number: 7, title: "T" }]), { status: 200 });
+        return new Response("[]", { status: 200 });
+      }
+      if (url.includes("/issues?state=all")) {
         return new Response("[]", { status: 200 });
       }
       if (url.includes("/search/issues")) {
@@ -1874,4 +1887,480 @@ Deno.test("ClienteGithubAppHttp: deduplica issue Sentry mesmo com atraso da Sear
   });
   assertEquals(resFecharRede.sucesso, false);
   assertEquals(resFecharRede.statusHttp, 0);
+});
+
+Deno.test("alertas-worker: webhooks simultaneos issue.created e event_alert do aresta-editor abrem apenas 1 issue no aresta_db sem duplicar no aresta_app nem spammar alertas", async () => {
+  const { RelatorSentryFake } = await import(
+    "../../../supabase/functions/compartilhado/relator_sentry_fake.ts"
+  );
+  let tempoFakeMs = 2_000_000;
+  const discordFake = new ClienteDiscordFake();
+  const ntfyFake = new ClienteNtfyFake();
+  const githubFake = new ClienteGithubAppFake(() => tempoFakeMs);
+  const sentryFake = new ClienteSentryFake();
+  const relatorFake = new RelatorSentryFake();
+
+  const env = criarAmbientePadrao(undefined, new ClienteResendFake(), discordFake);
+  env.CANAL_ALERTAS_ATIVO = "discord";
+  env.SENTRY_DSN = "https://pub@o1.ingest.sentry.io/1";
+  env.SENTRY_API_TOKEN = "sntrys_token";
+  env.ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID = "app-id";
+  env.ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY = "key";
+  env.ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID = "123";
+  env.clienteNtfy = ntfyFake;
+  env.clienteGithubApp = githubFake;
+  env.clienteSentry = sentryFake;
+  env.relatorSentry = relatorFake;
+
+  // 1. Disparo simultaneo fiel ao incidente aresta_db#134 / aresta_app#74 (issue.created + event_alert.triggered sem tag service)
+  sentryFake.registrarEventoMaisRecenteIssue("7908160566", {
+    release: "aresta-editor@0.6.10-dev",
+    level: "fatal",
+    environment: "robo_caotico",
+    tags: [["origem_crash", "robo_caotico"]],
+  });
+  const corpoIssue = JSON.stringify({
+    action: "created",
+    data: {
+      issue: {
+        id: "7908160566",
+        title: "RuntimeError: Erro durante a compilação do croqui",
+        level: "fatal",
+        web_url: "https://aresta-climb.sentry.io/issues/7908160566/",
+        project: { slug: "aresta-editor" },
+      },
+    },
+  });
+  const corpoEventAlert = JSON.stringify({
+    action: "triggered",
+    data: {
+      event: {
+        issue_id: "7908160566",
+        project: 4511980560515072,
+        url: "https://sentry.io/api/0/projects/aresta-climb/aresta-editor/events/c64a0a96ffef49c2a62d353c4b81a405/",
+        web_url:
+          "https://sentry.io/organizations/aresta-climb/issues/7908160566/events/c64a0a96ffef49c2a62d353c4b81a405/",
+        title: "RuntimeError: Erro durante a compilação do croqui",
+        level: "fatal",
+        environment: "robo_caotico",
+        release: "aresta-editor@0.6.10-dev",
+        tags: [["origem_crash", "robo_caotico"]],
+      },
+    },
+  });
+  const sigIssue = await assinarHmacSha256Hex(env.SENTRY_WEBHOOK_SECRET, corpoIssue);
+  const sigEvent = await assinarHmacSha256Hex(env.SENTRY_WEBHOOK_SECRET, corpoEventAlert);
+
+  const [res1, res2] = await Promise.all([
+    worker.fetch(
+      new Request("https://alertas.arestaclimb.com/webhook/sentry", {
+        method: "POST",
+        headers: { "sentry-hook-signature": sigIssue, "sentry-hook-resource": "issue" },
+        body: corpoIssue,
+      }),
+      env,
+    ),
+    worker.fetch(
+      new Request("https://alertas.arestaclimb.com/webhook/sentry", {
+        method: "POST",
+        headers: { "sentry-hook-signature": sigEvent, "sentry-hook-resource": "event_alert" },
+        body: corpoEventAlert,
+      }),
+      env,
+    ),
+  ]);
+  assertEquals(res1.status, 200);
+  assertEquals(res2.status, 200);
+  assertEquals(githubFake.issuesCriadas.length, 1);
+  assertEquals(githubFake.issuesCriadas[0].repositorio, "aresta-climb/aresta_db");
+  assertEquals(githubFake.comentariosAdicionados.length, 0);
+  assertEquals(discordFake.mensagensEnviadas.length, 1);
+  assertEquals(ntfyFake.notificacoesEnviadas.length, 1);
+
+  // 2. Ordem inversa: event_alert chega antes de issue.created para outra issue do editor -> tambem cria apenas 1 issue no aresta_db
+  sentryFake.registrarEventoMaisRecenteIssue("7908160567", {
+    release: "aresta-editor@0.6.10-dev",
+    level: "fatal",
+    environment: "robo_caotico",
+  });
+  const corpoEvent2 = JSON.stringify({
+    action: "triggered",
+    data: {
+      event: {
+        issue_id: "7908160567",
+        project: 4511980560515072,
+        title: "ValueError: imagem PNG invalida",
+        level: "fatal",
+        environment: "robo_caotico",
+        release: "aresta-editor@0.6.10-dev",
+      },
+    },
+  });
+  const corpoIssue2 = JSON.stringify({
+    action: "created",
+    data: {
+      issue: {
+        id: "7908160567",
+        title: "ValueError: imagem PNG invalida",
+        level: "fatal",
+        web_url: "https://aresta-climb.sentry.io/issues/7908160567/",
+        project: { slug: "aresta-editor" },
+      },
+    },
+  });
+  const sigE2 = await assinarHmacSha256Hex(env.SENTRY_WEBHOOK_SECRET, corpoEvent2);
+  const sigI2 = await assinarHmacSha256Hex(env.SENTRY_WEBHOOK_SECRET, corpoIssue2);
+
+  await Promise.all([
+    worker.fetch(
+      new Request("https://alertas.arestaclimb.com/webhook/sentry", {
+        method: "POST",
+        headers: { "sentry-hook-signature": sigE2, "sentry-hook-resource": "event_alert" },
+        body: corpoEvent2,
+      }),
+      env,
+    ),
+    worker.fetch(
+      new Request("https://alertas.arestaclimb.com/webhook/sentry", {
+        method: "POST",
+        headers: { "sentry-hook-signature": sigI2, "sentry-hook-resource": "issue" },
+        body: corpoIssue2,
+      }),
+      env,
+    ),
+  ]);
+  assertEquals(githubFake.issuesCriadas.length, 2);
+  assertEquals(githubFake.issuesCriadas[1].repositorio, "aresta-climb/aresta_db");
+  assertEquals(discordFake.mensagensEnviadas.length, 2);
+  assertEquals(ntfyFake.notificacoesEnviadas.length, 2);
+
+  // 3. Promocao dentro da janela de 2 min (CAOS • FATAL -> PROD • FATAL) NAO e suprimida!
+  tempoFakeMs += 5_000;
+  const corpoPromocao = JSON.stringify({
+    action: "triggered",
+    data: {
+      event: {
+        issue_id: "7908160566",
+        project: 4511980560515072,
+        title: "RuntimeError: Erro durante a compilação do croqui",
+        level: "fatal",
+        release: "aresta-editor@0.6.10",
+        tags: [["canal", "producao"]],
+      },
+    },
+  });
+  const sigPromo = await assinarHmacSha256Hex(env.SENTRY_WEBHOOK_SECRET, corpoPromocao);
+  const resPromo = await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/sentry", {
+      method: "POST",
+      headers: { "sentry-hook-signature": sigPromo, "sentry-hook-resource": "event_alert" },
+      body: corpoPromocao,
+    }),
+    env,
+  );
+  assertEquals(resPromo.status, 200);
+  assertEquals(
+    githubFake.issuesCriadas[0].titulo,
+    "🚨 [PROD • FATAL] RuntimeError: Erro durante a compilação do croqui",
+  );
+  assertEquals(discordFake.mensagensEnviadas.length, 3);
+  assertEquals(ntfyFake.notificacoesEnviadas.at(-1)?.topico, "incidentes-prod");
+
+  // 4. Apos a janela de 120s: event_alert nao-fatal no mesmo patamar e ignorado, mas fatal alerta normalmente
+  tempoFakeMs += 180_000;
+  const corpoNaoFatal = JSON.stringify({
+    action: "triggered",
+    data: {
+      event: {
+        issue_id: "7908160566",
+        project: 4511980560515072,
+        title: "RuntimeError: Erro durante a compilação do croqui",
+        level: "error",
+        release: "aresta-editor@0.6.10-dev",
+      },
+    },
+  });
+  const sigNaoFatal = await assinarHmacSha256Hex(env.SENTRY_WEBHOOK_SECRET, corpoNaoFatal);
+  const resNaoFatal = await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/sentry", {
+      method: "POST",
+      headers: { "sentry-hook-signature": sigNaoFatal, "sentry-hook-resource": "event_alert" },
+      body: corpoNaoFatal,
+    }),
+    env,
+  );
+  assertEquals((await resNaoFatal.json()).ignoradoPorJaEstarNoPatamar, true);
+  assertEquals(ntfyFake.notificacoesEnviadas.length, 3);
+
+  tempoFakeMs += 180_000;
+  const resFatalRecorrente = await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/sentry", {
+      method: "POST",
+      headers: { "sentry-hook-signature": sigPromo, "sentry-hook-resource": "event_alert" },
+      body: corpoPromocao,
+    }),
+    env,
+  );
+  assertEquals(resFatalRecorrente.status, 200);
+  assertEquals(ntfyFake.notificacoesEnviadas.length, 4);
+
+  // 5. Fail-Fast: payload sem projeto identificavel retorna 422, nao cria issue e reporta ao Sentry via relatorSentry
+  const corpoSemProjeto = JSON.stringify({
+    action: "triggered",
+    data: {
+      event: {
+        issue_id: "999999",
+        title: "Erro de projeto desconhecido",
+        level: "fatal",
+      },
+    },
+  });
+  const sigSemProjeto = await assinarHmacSha256Hex(env.SENTRY_WEBHOOK_SECRET, corpoSemProjeto);
+  const resSemProjeto = await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/sentry", {
+      method: "POST",
+      headers: { "sentry-hook-signature": sigSemProjeto, "sentry-hook-resource": "event_alert" },
+      body: corpoSemProjeto,
+    }),
+    env,
+  );
+  assertEquals(resSemProjeto.status, 422);
+  assertEquals(githubFake.issuesCriadas.length, 2);
+  assertEquals(relatorFake.eventos.length, 1);
+
+  // 6. Fechamento no GitHub de issue legada com link /organizations/aresta-climb/issues/<id>/events/... sincroniza resolved no Sentry
+  const corpoFechamentoLegado = JSON.stringify({
+    action: "closed",
+    sender: { login: "renato", type: "User" },
+    repository: { full_name: "aresta-climb/aresta_app" },
+    issue: {
+      number: 62,
+      body: "- **Investigação Sentry:** https://sentry.io/organizations/aresta-climb/issues/7901294909/events/c7ebd0f86184461abce173057f2bdd00/",
+    },
+  });
+  const sigFech = await assinarHmacSha256Hex(env.GITHUB_WEBHOOK_SECRET, corpoFechamentoLegado);
+  const resFech = await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/github", {
+      method: "POST",
+      headers: { "x-github-event": "issues", "x-hub-signature-256": `sha256=${sigFech}` },
+      body: corpoFechamentoLegado,
+    }),
+    env,
+  );
+  assertEquals(resFech.status, 200);
+  assertEquals(sentryFake.atualizacoesStatus.at(-1)?.idIssueSentry, "7901294909");
+  assertEquals(sentryFake.atualizacoesStatus.at(-1)?.novoStatus, "resolved");
+
+  // 7. metric_alert com data.metric_alert.projects roteia para o repositorio correto mesmo com titulo generico (e falha 422 sem projeto)
+  const corpoMetricaEditor = JSON.stringify({
+    action: "critical",
+    data: {
+      description_title: "Spike inesperado (> 10/min)",
+      description_text: "15 eventos",
+      web_url: "https://aresta-climb.sentry.io/alerts/rules/details/99/",
+      metric_alert: { projects: ["aresta-editor"] },
+    },
+  });
+  const sigMetrica = await assinarHmacSha256Hex(env.SENTRY_WEBHOOK_SECRET, corpoMetricaEditor);
+  const resMetrica = await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/sentry", {
+      method: "POST",
+      headers: { "sentry-hook-signature": sigMetrica, "sentry-hook-resource": "metric_alert" },
+      body: corpoMetricaEditor,
+    }),
+    env,
+  );
+  assertEquals(resMetrica.status, 200);
+  assertEquals(githubFake.issuesCriadas.at(-1)?.repositorio, "aresta-climb/aresta_db");
+
+  const corpoMetricaSemProjeto = JSON.stringify({
+    action: "critical",
+    data: {
+      description_title: "Spike anonimo",
+      web_url: "https://aresta-climb.sentry.io/alerts/rules/details/100/",
+    },
+  });
+  const sigMetricaSem = await assinarHmacSha256Hex(env.SENTRY_WEBHOOK_SECRET, corpoMetricaSemProjeto);
+  const resMetricaSem = await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/sentry", {
+      method: "POST",
+      headers: { "sentry-hook-signature": sigMetricaSem, "sentry-hook-resource": "metric_alert" },
+      body: corpoMetricaSemProjeto,
+    }),
+    env,
+  );
+  assertEquals(resMetricaSem.status, 422);
+  assertEquals(relatorFake.eventos.length, 2);
+});
+
+Deno.test("ClienteGithubAppHttp: reverifica KV e listagem fortemente consistente apos atrasoAntesDeCriarMs e suprime duplicata recente", async () => {
+  const { classificarOcorrenciaSentry } = await import("../src/classificador_ambiente_sentry.ts");
+  const parRsa = await crypto.subtle.generateKey(
+    { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
+    true,
+    ["sign", "verify"],
+  );
+  const pkcs8Bytes = new Uint8Array(await crypto.subtle.exportKey("pkcs8", parRsa.privateKey));
+  let bin = "";
+  for (let i = 0; i < pkcs8Bytes.length; i++) bin += String.fromCharCode(pkcs8Bytes[i]);
+  const pemPkcs8 = `-----BEGIN PRIVATE KEY-----\n${btoa(bin)}\n-----END PRIVATE KEY-----`;
+
+  const agoraIso = "2026-12-19T16:00:34.000Z";
+  const agoraMs = Date.parse("2026-12-19T16:00:36.000Z");
+  let chamadasListagemRecentes = 0;
+  let postsCriacao = 0;
+  let postsComentario = 0;
+  const atrasosSolicitados: number[] = [];
+  const kvMap = new Map<string, string>();
+  const kvFake = {
+    async get(chave: string): Promise<string | null> { return kvMap.get(chave) ?? null; },
+    async put(chave: string, valor: string): Promise<void> { kvMap.set(chave, valor); },
+  };
+
+  // 1. Search e 1a listagem vazias; apos atrasoAntesDeCriarMs, 2a listagem fortemente consistente enxerga a issue criada por outro isolate!
+  const ghHttp = new ClienteGithubAppHttp(
+    async (input, init) => {
+      const url = String(input);
+      const m = init?.method || "GET";
+      if (url.endsWith("/access_tokens")) return new Response(JSON.stringify({ token: "tok" }), { status: 201 });
+      if (url.endsWith("/labels")) return new Response("{}", { status: 201 });
+      if (url.includes("/search/issues")) return new Response(JSON.stringify({ items: [] }), { status: 200 });
+      if (url.includes("/issues?state=all")) {
+        chamadasListagemRecentes++;
+        if (chamadasListagemRecentes === 1) {
+          return new Response(JSON.stringify([]), { status: 200 });
+        }
+        return new Response(
+          JSON.stringify([
+            {
+              number: 134,
+              title: "🤖 [CAOS • FATAL] RuntimeError: Erro",
+              state: "open",
+              created_at: agoraIso,
+              updated_at: agoraIso,
+              body: "- **Investigação Sentry:** https://aresta-climb.sentry.io/issues/7908160566/",
+              labels: [{ name: "origem:dev" }, { name: "severidade:fatal" }, { name: "prioridade:p2-media" }],
+              html_url: "https://github.com/aresta-climb/aresta_db/issues/134",
+            },
+          ]),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/issues") && m === "POST") {
+        postsCriacao++;
+        return new Response(JSON.stringify({ number: 135 }), { status: 201 });
+      }
+      if (url.endsWith("/comments") && m === "POST") {
+        postsComentario++;
+        return new Response("{}", { status: 201 });
+      }
+      return new Response("not found", { status: 404 });
+    },
+    async (ms: number) => {
+      atrasosSolicitados.push(ms);
+    },
+    () => agoraMs,
+  );
+
+  const cls = await classificarOcorrenciaSentry({
+    evento: {
+      issue_id: "7908160566",
+      project: 4511980560515072,
+      title: "RuntimeError: Erro",
+      level: "fatal",
+      environment: "robo_caotico",
+    },
+  });
+
+  const res = await ghHttp.registrarOuPromoverIssueSentry({
+    clientId: "cid",
+    privateKey: pemPkcs8,
+    installationId: "1",
+    classificacao: cls,
+    kvCache: kvFake,
+    atrasoAntesDeCriarMs: 2500,
+    janelaSupressaoDuplicataMs: 120_000,
+  });
+
+  assertEquals(res.sucesso, true);
+  assertEquals(res.acaoRealizada, "ignorada_duplicata_recente");
+  assertEquals(res.numeroIssue, 134);
+  assertEquals(atrasosSolicitados, [2500]);
+  assertEquals(chamadasListagemRecentes, 2);
+  assertEquals(postsCriacao, 0);
+  assertEquals(postsComentario, 0);
+
+  // 2. Falha HTTP na 1a e na 2a listagem fortemente consistente retorna erro explicito (sem duplicar cegamente)
+  const ghErroRecentes = new ClienteGithubAppHttp(async (input) => {
+    const url = String(input);
+    if (url.endsWith("/access_tokens")) return new Response(JSON.stringify({ token: "tok" }), { status: 201 });
+    if (url.endsWith("/labels")) return new Response("{}", { status: 201 });
+    if (url.includes("/search/issues")) return new Response(JSON.stringify({ items: [] }), { status: 200 });
+    if (url.includes("/issues?state=all")) return new Response("boom", { status: 502 });
+    return new Response("{}", { status: 200 });
+  });
+  const resErro = await ghErroRecentes.registrarOuPromoverIssueSentry({
+    clientId: "cid",
+    privateKey: pemPkcs8,
+    installationId: "1",
+    classificacao: cls,
+  });
+  assertEquals(resErro.sucesso, false);
+  assertEquals(resErro.statusHttp, 502);
+
+  // 3. Construtor padrao (aguardarFn e agoraMsFn reais): falha na 2a listagem apos atraso e supressao com relogio real
+  let chamadasRecentesPadrao = 0;
+  const ghPadraoErroReverificacao = new ClienteGithubAppHttp(async (input) => {
+    const url = String(input);
+    if (url.endsWith("/access_tokens")) return new Response(JSON.stringify({ token: "tok" }), { status: 201 });
+    if (url.endsWith("/labels")) return new Response("{}", { status: 201 });
+    if (url.includes("/search/issues")) return new Response(JSON.stringify({ items: [] }), { status: 200 });
+    if (url.includes("/issues?state=all")) {
+      chamadasRecentesPadrao++;
+      return chamadasRecentesPadrao === 1
+        ? new Response("[]", { status: 200 })
+        : new Response("indisponivel", { status: 503 });
+    }
+    return new Response("{}", { status: 200 });
+  });
+  const resErroReverif = await ghPadraoErroReverificacao.registrarOuPromoverIssueSentry({
+    clientId: "cid",
+    privateKey: pemPkcs8,
+    installationId: "1",
+    classificacao: cls,
+    atrasoAntesDeCriarMs: 1,
+  });
+  assertEquals(resErroReverif.sucesso, false);
+  assertEquals(resErroReverif.statusHttp, 503);
+
+  const ghPadraoRelogioReal = new ClienteGithubAppHttp(async (input) => {
+    const url = String(input);
+    if (url.endsWith("/access_tokens")) return new Response(JSON.stringify({ token: "tok" }), { status: 201 });
+    if (url.endsWith("/labels")) return new Response("{}", { status: 201 });
+    if (url.includes("/search/issues")) {
+      return new Response(
+        JSON.stringify({
+          items: [
+            {
+              number: 134,
+              title: "🤖 [CAOS • FATAL] RuntimeError: Erro",
+              state: "open",
+              updated_at: new Date().toISOString(),
+              labels: [{ name: "origem:dev" }, { name: "severidade:fatal" }, { name: "prioridade:p2-media" }],
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    }
+    return new Response("{}", { status: 200 });
+  });
+  const resRelogioReal = await ghPadraoRelogioReal.registrarOuPromoverIssueSentry({
+    clientId: "cid",
+    privateKey: pemPkcs8,
+    installationId: "1",
+    classificacao: cls,
+    janelaSupressaoDuplicataMs: 120_000,
+  });
+  assertEquals(resRelogioReal.acaoRealizada, "ignorada_duplicata_recente");
 });

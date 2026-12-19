@@ -140,17 +140,42 @@ export interface ResultadoAvaliacaoHighWaterMark {
 }
 
 /**
+ * Mapeamento canônico de IDs numéricos de projeto do Sentry (`aresta-climb`) para seus slugs oficiais.
+ */
+const SLUGS_PROJETO_SENTRY_POR_ID: Record<string, string> = {
+  "4512313345966080": "aresta-app",
+  "4511980560515072": "aresta-editor",
+  "4512313384239104": "aresta-backend",
+  "4512313437913088": "arestaclimb-com",
+  "4512399433269248": "fixalog",
+};
+
+function normalizarIdentificadorProjetoSentry(valor: unknown): string {
+  const texto = String(valor ?? "").trim();
+  if (!texto) {
+    return "";
+  }
+  return SLUGS_PROJETO_SENTRY_POR_ID[texto] ?? texto;
+}
+
+function extrairSlugProjetoDeUrlEvento(url: unknown): string {
+  const texto = String(url ?? "").trim();
+  const match = texto.match(/\/projects\/[^/]+\/([^/]+)\//);
+  return match ? match[1].trim() : "";
+}
+
+/**
  * Resolve o repositório da organização `aresta-climb` correspondente a um serviço/projeto do Sentry.
+ * Opera em modo Fail-Fast: lança erro explícito quando o identificador não corresponde a nenhum repositório conhecido.
  */
 export function resolverRepositorioPorServicoSentry(servicoTag: string): string {
-  const tagNormalizada = servicoTag.toLowerCase();
+  const tagNormalizada = normalizarIdentificadorProjetoSentry(servicoTag).toLowerCase();
   if (
     tagNormalizada.includes("backend") ||
     tagNormalizada.includes("worker") ||
     tagNormalizada.includes("alertas") ||
     tagNormalizada.includes("supabase") ||
-    tagNormalizada.includes("cloudflare") ||
-    tagNormalizada === "4512313384239104"
+    tagNormalizada.includes("cloudflare")
   ) {
     return "aresta-climb/aresta_backend";
   }
@@ -159,8 +184,7 @@ export function resolverRepositorioPorServicoSentry(servicoTag: string): string 
     tagNormalizada.includes("arestaclimb.com") ||
     tagNormalizada.includes("aresta-web") ||
     tagNormalizada.includes("editor-web") ||
-    tagNormalizada.includes("site") ||
-    tagNormalizada === "4512313437913088"
+    tagNormalizada.includes("site")
   ) {
     return "aresta-climb/arestaclimb.com";
   }
@@ -170,7 +194,16 @@ export function resolverRepositorioPorServicoSentry(servicoTag: string): string 
   if (tagNormalizada.includes("fixalog") || tagNormalizada.includes("fixlog")) {
     return "aresta-climb/fixalog";
   }
-  return "aresta-climb/aresta_app";
+  if (
+    tagNormalizada.includes("aresta-app") ||
+    tagNormalizada.includes("aresta_app") ||
+    tagNormalizada.includes("croquis")
+  ) {
+    return "aresta-climb/aresta_app";
+  }
+  throw new Error(
+    `Projeto ou serviço Sentry desconhecido para roteamento de repositório: "${servicoTag}".`,
+  );
 }
 
 function extrairMapaTags(evento?: Record<string, any>): Map<string, string> {
@@ -369,20 +402,24 @@ export async function classificarOcorrenciaSentry(
   const idIssueSentry = String(
     issue?.id || evento?.issue_id || extrairIdIssueDeUrl(urlBruta) || "",
   ).trim();
-  const urlIssueSentry = urlBruta ||
-    (idIssueSentry
-      ? `https://aresta-climb.sentry.io/issues/${idIssueSentry}/`
-      : "https://aresta-climb.sentry.io/issues/");
+  const urlIssueSentry = idIssueSentry
+    ? `https://aresta-climb.sentry.io/issues/${idIssueSentry}/`
+    : (urlBruta || "https://aresta-climb.sentry.io/issues/");
 
-  const projetoSlug = String(
-    issue?.project?.slug ||
-      issue?.project?.name ||
-      issue?.project?.id ||
-      tags.get("service") ||
-      tags.get("servico") ||
-      entrada.projetoPadrao ||
-      "aresta-app",
-  ).trim();
+  const projetoSlug =
+    normalizarIdentificadorProjetoSentry(issue?.project?.slug) ||
+    normalizarIdentificadorProjetoSentry(issue?.project?.name) ||
+    normalizarIdentificadorProjetoSentry(extrairSlugProjetoDeUrlEvento(evento?.url)) ||
+    normalizarIdentificadorProjetoSentry(tags.get("service")) ||
+    normalizarIdentificadorProjetoSentry(tags.get("servico")) ||
+    normalizarIdentificadorProjetoSentry(issue?.project?.id) ||
+    normalizarIdentificadorProjetoSentry(evento?.project) ||
+    normalizarIdentificadorProjetoSentry(entrada.projetoPadrao);
+  if (!projetoSlug) {
+    throw new Error(
+      "Projeto Sentry ausente no payload: impossível determinar o repositório de destino.",
+    );
+  }
   const repositorio = resolverRepositorioPorServicoSentry(projetoSlug);
 
   const tituloBase = String(
