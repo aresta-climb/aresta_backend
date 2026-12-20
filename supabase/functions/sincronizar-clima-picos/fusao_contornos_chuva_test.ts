@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import http from "node:http";
 import test from "node:test";
+import type { ObservacaoRadarPicoR2 } from "../../../aresta_api/openapi/generated/ts/clima_dinamico.ts";
 import { coletarContornosChuvaAoVivo } from "./fusao_contornos_chuva.ts";
 import { pontoEmPoligono } from "./geometria_contornos.ts";
 import type { EstacaoPluviometricaCemaden } from "./pluviometros_cemaden.ts";
@@ -40,12 +41,14 @@ test(
     const { base, fechar } = await iniciarRadarIndisponivel();
     try {
       const saude = new RegistroSaudeFontes();
+      const observacoesRadar: Record<string, ObservacaoRadarPicoR2> = {};
       const bolhas = await coletarContornosChuvaAoVivo(
         [{ id: "bh_curral", latitude: -19.92, longitude: -43.94 }],
         {
           urlRainViewerMapas: `${base}/public/weather-maps.json`,
           estacoesCemaden: [ESTACAO_CURRAL],
           saude,
+          observacoesRadarPorPico: observacoesRadar,
         },
       );
 
@@ -55,6 +58,13 @@ test(
       assert.equal(bolhas[0].deslocamento_kmh, 0);
       assert.equal(bolhas[0].vento_kmh, 0);
       assert.equal(saude.possuiFalha("radar_rainviewer"), true);
+      assert.deepEqual(observacoesRadar.bh_curral, {
+        coberto: false,
+        baixa_altitude: false,
+        taxa_mm_h: null,
+        deslocamento_rumo_graus: null,
+        deslocamento_kmh: null,
+      });
     } finally {
       fechar();
     }

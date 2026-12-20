@@ -19,7 +19,11 @@ export interface EstacaoPluviometricaCemaden {
   latitude: number;
   longitude: number;
   mmHoraAoVivo: number;
+  /** Leitura bruta de chuva dos últimos 10 min (`ultimovalor`), preservada para o Data Lake (PEA-0017). */
+  ultimos10mMm?: number;
   acumulado1hMm: number;
+  /** Acumulado bruto de 1 h (`acc1hr`); `null` quando a estação não publicou valor válido. */
+  acumulado1hBrutoMm?: number | null;
   /** Acumulado das últimas 24 h; `null` quando a estação não publicou valor válido (nunca vira `0`). */
   acumulado24hMm: number | null;
   idadeMinutos: number;
@@ -213,7 +217,9 @@ export async function coletarPluviometrosCemadenAoVivo(
         latitude: cad.latitude,
         longitude: cad.longitude,
         mmHoraAoVivo: arredondar(mmHoraAoVivo, 2),
+        ultimos10mMm: arredondar(ult10m, 2),
         acumulado1hMm: acc1h ?? 0,
+        acumulado1hBrutoMm: acc1h,
         acumulado24hMm: acc24h,
         idadeMinutos: arredondar(idadeMinutos, 1),
         leituraEm: new Date(instanteMs).toISOString(),

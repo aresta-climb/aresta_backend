@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
 // SPDX-License-Identifier: MPL-2.0
 
+import type { ObservacaoRadarPicoR2 } from "../../../aresta_api/openapi/generated/ts/clima_dinamico.ts";
 import { medirDeslocamentoCelula } from "./deslocamento_radar.ts";
 import {
   agruparRegioesSinoticas,
@@ -39,6 +40,8 @@ export interface OpcoesColetaContornosChuva {
   estacoesCemaden?: ReadonlyArray<EstacaoPluviometricaCemaden>;
   /** Registro de saúde das fontes; falhas de radar ficam gravadas no snapshot. */
   saude?: RegistroSaudeFontes;
+  /** Mapa opcional preenchido com a amostra de radar por pico para o Data Lake privado (PEA-0017). */
+  observacoesRadarPorPico?: Record<string, ObservacaoRadarPicoR2>;
 }
 
 /**
@@ -128,6 +131,37 @@ export async function coletarContornosChuvaAoVivo(
       lat: number,
       lon: number,
     ) => amostrarRadarComCobertura(mosaico, lat, lon, passoLat * 0.5, passoLon * 0.5);
+
+    if (opcoes.observacoesRadarPorPico) {
+      for (const pico of picos) {
+        if (
+          pico.latitude < regiao.minLat ||
+          pico.latitude > regiao.maxLat ||
+          pico.longitude < regiao.minLon ||
+          pico.longitude > regiao.maxLon
+        ) {
+          continue;
+        }
+        if (mosaicoRadar) {
+          const amostra = amostrarRadar(mosaicoRadar, pico.latitude, pico.longitude);
+          opcoes.observacoesRadarPorPico[pico.id] = {
+            coberto: amostra.cobertoPorRadar,
+            baixa_altitude: amostra.coberturaBaixaAltitude,
+            taxa_mm_h: amostra.cobertoPorRadar ? arredondar(amostra.mmHora, 2) : null,
+            deslocamento_rumo_graus: null,
+            deslocamento_kmh: null,
+          };
+        } else if (!opcoes.observacoesRadarPorPico[pico.id]) {
+          opcoes.observacoesRadarPorPico[pico.id] = {
+            coberto: false,
+            baixa_altitude: false,
+            taxa_mm_h: null,
+            deslocamento_rumo_graus: null,
+            deslocamento_kmh: null,
+          };
+        }
+      }
+    }
 
     for (let r = 1; r <= rowsInt; r++) {
       const lat = latsGrade[r];
@@ -314,8 +348,26 @@ export async function coletarContornosChuvaAoVivo(
   }
 
   candidatosGlobais.sort((a, b) => b.relevancia - a.relevancia);
-  return candidatosGlobais.slice(0, 85).map((item, idx) => ({
+  const bolhasFinais = candidatosGlobais.slice(0, 85).map((item, idx) => ({
     id: `tempestade_${idx + 1}`,
     ...item.bolha,
   }));
+
+  if (opcoes.observacoesRadarPorPico) {
+    for (const pico of picos) {
+      const obs = opcoes.observacoesRadarPorPico[pico.id];
+      if (!obs) continue;
+      const bolhaComVetor = bolhasFinais.find(
+        (b) =>
+          b.fonte_deslocamento === "radar" &&
+          pontoEmPoligono(pico.longitude, pico.latitude, b.contorno_externo),
+      );
+      if (bolhaComVetor) {
+        obs.deslocamento_rumo_graus = bolhaComVetor.deslocamento_rumo_graus ?? null;
+        obs.deslocamento_kmh = bolhaComVetor.deslocamento_kmh ?? null;
+      }
+    }
+  }
+
+  return bolhasFinais;
 }

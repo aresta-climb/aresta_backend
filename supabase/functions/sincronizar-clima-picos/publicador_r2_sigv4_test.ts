@@ -1,0 +1,215 @@
+// SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
+// SPDX-License-Identifier: MPL-2.0
+
+import {
+  assert,
+  assertEquals,
+  assertRejects,
+  assertStringIncludes,
+} from "@std/assert";
+import { createHash, createHmac } from "node:crypto";
+import http from "node:http";
+import {
+  calcularSha256Hex,
+  codificarCaminhoRfc3986,
+  PublicadorR2SigV4,
+} from "./publicador_r2_sigv4.ts";
+
+/** Recalcula independentemente a assinatura AWS SigV4 via `node:crypto` no lado receptor do teste. */
+function calcularAssinaturaSigV4Independente(entrada: {
+  secretAccessKey: string;
+  metodo: string;
+  caminhoCanonico: string;
+  headersAssinados: Array<[string, string]>;
+  amzDate: string;
+  corpo: Uint8Array;
+}): string {
+  const hashCorpo = createHash("sha256").update(entrada.corpo).digest("hex");
+  const ordenados = [...entrada.headersAssinados].sort((a, b) =>
+    a[0].localeCompare(b[0])
+  );
+  const canonicalHeaders = ordenados.map(([k, v]) => `${k}:${v}\n`).join("");
+  const signedHeaders = ordenados.map(([k]) => k).join(";");
+  const canonicalRequest = [
+    entrada.metodo,
+    entrada.caminhoCanonico,
+    "",
+    canonicalHeaders,
+    signedHeaders,
+    hashCorpo,
+  ].join("\n");
+  const dataCurta = entrada.amzDate.slice(0, 8);
+  const escopo = `${dataCurta}/auto/s3/aws4_request`;
+  const stringToSign = [
+    "AWS4-HMAC-SHA256",
+    entrada.amzDate,
+    escopo,
+    createHash("sha256").update(canonicalRequest).digest("hex"),
+  ].join("\n");
+  const kDate = createHmac("sha256", `AWS4${entrada.secretAccessKey}`)
+    .update(dataCurta)
+    .digest();
+  const kRegion = createHmac("sha256", kDate).update("auto").digest();
+  const kService = createHmac("sha256", kRegion).update("s3").digest();
+  const kSigning = createHmac("sha256", kService).update("aws4_request").digest();
+  return createHmac("sha256", kSigning).update(stringToSign).digest("hex");
+}
+
+Deno.test("publicador_r2_sigv4: codifica cada segmento do CanonicalURI segundo RFC 3986 incluindo '=' -> '%3D'", () => {
+  assertEquals(
+    codificarCaminhoRfc3986(
+      "aresta-clima-historico",
+      "v1/previsoes/ano=2026/mes=12/dia=18/previsoes_2026-12-18.json.gz",
+    ),
+    "/aresta-clima-historico/v1/previsoes/ano%3D2026/mes%3D12/dia%3D18/previsoes_2026-12-18.json.gz",
+  );
+  assertEquals(
+    codificarCaminhoRfc3986("aresta-dinamico", "/v1/indice.binarypb"),
+    "/aresta-dinamico/v1/indice.binarypb",
+  );
+  assertEquals(
+    codificarCaminhoRfc3986("b", "a!b'c(d)e*f"),
+    "/b/a%21b%27c%28d%29e%2Af",
+  );
+});
+
+Deno.test("publicador_r2_sigv4: assina PUT com AWS4-HMAC-SHA256, envia cabeçalhos canônicos e falha explicitamente em HTTP != 2xx", async () => {
+  const requisicoes: Array<{
+    metodo: string;
+    url: string;
+    headers: http.IncomingHttpHeaders;
+    corpo: Uint8Array;
+  }> = [];
+  let statusResposta = 200;
+
+  const servidor = http.createServer(async (req, res) => {
+    const pedacos: Uint8Array[] = [];
+    for await (const c of req) pedacos.push(c as Uint8Array);
+    requisicoes.push({
+      metodo: req.method ?? "",
+      url: req.url ?? "",
+      headers: req.headers,
+      corpo: new Uint8Array(Buffer.concat(pedacos)),
+    });
+    res.writeHead(statusResposta, { ETag: '"etag-teste-123"' });
+    res.end(statusResposta >= 400 ? "SignatureDoesNotMatch" : "");
+  });
+  await new Promise<void>((r) => servidor.listen(0, "127.0.0.1", r));
+  const porta = (servidor.address() as { port: number }).port;
+
+  try {
+    const publicador = new PublicadorR2SigV4({
+      accountId: "conta123",
+      accessKeyId: "AKIA_TESTE",
+      secretAccessKey: "SEGREDO_TESTE_R2",
+      urlBaseSobrescrita: `http://127.0.0.1:${porta}`,
+      relogio: () => new Date("2026-12-19T12:34:56.000Z"),
+    });
+
+    const bytes = new Uint8Array([10, 20, 30, 40]);
+    const shaEsperado = await calcularSha256Hex(bytes);
+
+    const res1 = await publicador.publicarObjeto({
+      bucket: "aresta-dinamico",
+      chave: "v1/indice.binarypb",
+      corpo: bytes,
+      contentType: "application/x-protobuf",
+      cacheControl: "public, max-age=300",
+    });
+    assertEquals(res1.statusHttp, 200);
+    assertEquals(res1.etag, '"etag-teste-123"');
+    assertEquals(requisicoes[0].metodo, "PUT");
+    assertEquals(requisicoes[0].url, "/aresta-dinamico/v1/indice.binarypb");
+    assertEquals(requisicoes[0].headers["content-type"], "application/x-protobuf");
+    assertEquals(requisicoes[0].headers["cache-control"], "public, max-age=300");
+    assertEquals(requisicoes[0].headers["x-amz-date"], "20261219T123456Z");
+    assertEquals(requisicoes[0].headers["x-amz-content-sha256"], shaEsperado);
+    const auth = String(requisicoes[0].headers["authorization"] ?? "");
+    assertStringIncludes(
+      auth,
+      "AWS4-HMAC-SHA256 Credential=AKIA_TESTE/20261219/auto/s3/aws4_request",
+    );
+    assertStringIncludes(
+      auth,
+      "SignedHeaders=cache-control;content-type;host;x-amz-content-sha256;x-amz-date",
+    );
+    const sigEsperada1 = calcularAssinaturaSigV4Independente({
+      secretAccessKey: "SEGREDO_TESTE_R2",
+      metodo: "PUT",
+      caminhoCanonico: "/aresta-dinamico/v1/indice.binarypb",
+      headersAssinados: [
+        ["cache-control", "public, max-age=300"],
+        ["content-type", "application/x-protobuf"],
+        ["host", `127.0.0.1:${porta}`],
+        ["x-amz-content-sha256", shaEsperado],
+        ["x-amz-date", "20261219T123456Z"],
+      ],
+      amzDate: "20261219T123456Z",
+      corpo: bytes,
+    });
+    assertStringIncludes(auth, `Signature=${sigEsperada1}`);
+    assertEquals(requisicoes[0].corpo, bytes);
+
+    // Chave de Data Lake com '=' e Content-Encoding: gzip
+    await publicador.publicarObjeto({
+      bucket: "aresta-clima-historico",
+      chave: "v1/previsoes/ano=2026/mes=12/dia=18/previsoes_2026-12-18.json.gz",
+      corpo: bytes,
+      contentType: "application/gzip",
+      contentEncoding: "gzip",
+    });
+    assertEquals(
+      requisicoes[1].url,
+      "/aresta-clima-historico/v1/previsoes/ano%3D2026/mes%3D12/dia%3D18/previsoes_2026-12-18.json.gz",
+    );
+    assertEquals(requisicoes[1].headers["content-encoding"], "gzip");
+    const sigEsperada2 = calcularAssinaturaSigV4Independente({
+      secretAccessKey: "SEGREDO_TESTE_R2",
+      metodo: "PUT",
+      caminhoCanonico:
+        "/aresta-clima-historico/v1/previsoes/ano%3D2026/mes%3D12/dia%3D18/previsoes_2026-12-18.json.gz",
+      headersAssinados: [
+        ["content-encoding", "gzip"],
+        ["content-type", "application/gzip"],
+        ["host", `127.0.0.1:${porta}`],
+        ["x-amz-content-sha256", shaEsperado],
+        ["x-amz-date", "20261219T123456Z"],
+      ],
+      amzDate: "20261219T123456Z",
+      corpo: bytes,
+    });
+    assertStringIncludes(
+      String(requisicoes[1].headers["authorization"]),
+      `Signature=${sigEsperada2}`,
+    );
+
+    // Erro HTTP do R2 falha explicitamente
+    statusResposta = 403;
+    await assertRejects(
+      () =>
+        publicador.publicarObjeto({
+          bucket: "aresta-dinamico",
+          chave: "v1/indice.binarypb",
+          corpo: bytes,
+          contentType: "application/x-protobuf",
+        }),
+      Error,
+      "HTTP 403",
+    );
+
+    // Construtor rejeita credenciais vazias sob Fail-Fast
+    let lancou = false;
+    try {
+      new PublicadorR2SigV4({
+        accountId: "",
+        accessKeyId: "k",
+        secretAccessKey: "s",
+      });
+    } catch {
+      lancou = true;
+    }
+    assert(lancou);
+  } finally {
+    servidor.close();
+  }
+});
