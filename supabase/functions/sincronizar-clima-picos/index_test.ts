@@ -19,6 +19,7 @@ import {
   decodificarIndiceDinamico,
   decodificarPrevisaoPicoDetalhada,
   NivelAlertaInmet_Enum,
+  TipoArtefatoDinamico_Enum,
 } from "../../../aresta_api/proto/generated/ts/dinamico.ts";
 import { RelatorSentryCronsFake } from "../compartilhado/sentry_crons_fake.ts";
 import { RelatorSentryFake } from "../compartilhado/relator_sentry_fake.ts";
@@ -529,13 +530,28 @@ test(
       const textoIndiceYaml = new TextDecoder().decode(objIndiceYaml.corpo);
       assert.ok(textoIndiceYaml.includes("pico_id: br_mg_serra_do_cipo"));
       assert.ok(textoIndiceYaml.includes("alerta_inmet_maximo: PERIGO"));
+      assert.ok(textoIndiceYaml.includes("tipo: PREVISAO"));
+      assert.ok(
+        textoIndiceYaml.includes(
+          "caminho_relativo: v1/picos/br_mg_serra_do_cipo/previsao.binarypb",
+        ),
+      );
       const indiceDec = decodificarIndiceDinamico(objIndice.corpo);
       assert.equal(indiceDec.resumos_picos.length, 1);
       assert.equal(
         indiceDec.resumos_picos[0].alerta_inmet_maximo,
         NivelAlertaInmet_Enum.PERIGO,
       );
-      assert.ok(indiceDec.resumos_picos[0].checksum_sha256_previsao.length === 64);
+      assert.equal(indiceDec.resumos_picos[0].arquivos.length, 1);
+      assert.equal(
+        indiceDec.resumos_picos[0].arquivos[0].tipo,
+        TipoArtefatoDinamico_Enum.PREVISAO,
+      );
+      assert.equal(
+        indiceDec.resumos_picos[0].arquivos[0].caminho_relativo,
+        "v1/picos/br_mg_serra_do_cipo/previsao.binarypb",
+      );
+      assert.equal(indiceDec.resumos_picos[0].arquivos[0].checksum_sha256.length, 64);
 
       const objPrev = r2Fake.obterObjeto(
         "aresta-dinamico",

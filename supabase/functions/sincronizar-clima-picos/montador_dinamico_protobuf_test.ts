@@ -10,6 +10,7 @@ import {
   NivelAlertaInmet_Enum,
   StatusMedicaoChuvaDinamico_Enum,
   StatusSaudeFonteDinamica_Enum,
+  TipoArtefatoDinamico_Enum,
 } from "../../../aresta_api/proto/generated/ts/dinamico.ts";
 import {
   alertasInmetIguais,
@@ -241,9 +242,17 @@ Deno.test("montador_dinamico_protobuf: monta IndiceDinamico com consenso D+0..D+
   assertEquals(saudeUkmo.ultima_coleta_valida_em, "2026-12-19T08:00:00.000Z");
   assertEquals(saudeUkmo.detalhe, "HTTP 429");
 
-  // Consenso 5 dias do br_mg_cipo
+  // Consenso 5 dias do br_mg_cipo e artefato tipado publicado
   const resumoCipo = dec.resumos_picos.find((r) => r.pico_id === "br_mg_cipo")!;
-  assertEquals(resumoCipo.checksum_sha256_previsao, "abc123sha");
+  assertEquals(resumoCipo.arquivos, [
+    {
+      tipo: TipoArtefatoDinamico_Enum.PREVISAO,
+      caminho_relativo: "v1/picos/br_mg_cipo/previsao.binarypb",
+      checksum_sha256: "abc123sha",
+    },
+  ]);
+  const resumoSemPrev = dec.resumos_picos.find((r) => r.pico_id === "br_rj_sem_estacao")!;
+  assertEquals(resumoSemPrev.arquivos, []);
   assertEquals(resumoCipo.dias_previsao.length, 5);
   const d0 = resumoCipo.dias_previsao[0];
   assertEquals(d0.data_local, "2026-12-19");
