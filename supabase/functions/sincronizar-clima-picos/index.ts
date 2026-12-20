@@ -90,9 +90,13 @@ import {
 } from "./malha_viaria_osm.ts";
 import {
   alertasInmetIguais,
-  montarIndiceDinamicoBinario,
+  montarIndiceDinamicoCompleto,
   montarPrevisaoPicoDetalhadaBinario,
 } from "./montador_dinamico_protobuf.ts";
+import {
+  serializarIndiceDinamicoParaYaml,
+  serializarPrevisaoPicoParaYaml,
+} from "./serializador_yaml.ts";
 import {
   coletarPluviometrosCemadenAoVivo,
   type EstacaoPluviometricaCemaden,
@@ -153,6 +157,10 @@ function chavePrevisaoPicoR2(picoId: string): string {
     "{pico_id}",
     picoId,
   );
+}
+
+function chaveYamlCorrespondente(chaveBinaria: string): string {
+  return chaveBinaria.replace(/\.binarypb$/, ".yaml");
 }
 
 function extrairAltitudesPorPico(
@@ -931,14 +939,24 @@ export function criarManipuladorSincronizarClimaPicos(
           continue;
         }
         try {
-          await publicadorR2.publicarObjeto({
-            bucket: bucketDinamico,
-            chave: chavePrevisaoPicoR2(pico.id),
-            corpo: serializada.bytes,
-            contentType: "application/x-protobuf",
-            cacheControl: "public, max-age=300",
-          });
-          // Atualiza o checksum publicado SOMENTE após HTTP 200 confirmado
+          const chaveBinaria = chavePrevisaoPicoR2(pico.id);
+          await Promise.all([
+            publicadorR2.publicarObjeto({
+              bucket: bucketDinamico,
+              chave: chaveBinaria,
+              corpo: serializada.bytes,
+              contentType: "application/x-protobuf",
+              cacheControl: "public, max-age=300",
+            }),
+            publicadorR2.publicarObjeto({
+              bucket: bucketDinamico,
+              chave: chaveYamlCorrespondente(chaveBinaria),
+              corpo: serializarPrevisaoPicoParaYaml(serializada.mensagem),
+              contentType: "text/yaml; charset=utf-8",
+              cacheControl: "public, max-age=300",
+            }),
+          ]);
+          // Atualiza o checksum publicado SOMENTE após HTTP 200 confirmado no binário e espelho YAML
           ep.checksum_sha256_previsao_publicado = serializada.checksumSha256;
           ep.atualizado_em = serializada.mensagem.gerado_em;
           previsoesPublicadas++;
@@ -948,7 +966,7 @@ export function criarManipuladorSincronizarClimaPicos(
       }
 
       try {
-        const bytesIndice = montarIndiceDinamicoBinario({
+        const indiceMontado = montarIndiceDinamicoCompleto({
           geradoEm,
           agora,
           picos,
@@ -960,13 +978,22 @@ export function criarManipuladorSincronizarClimaPicos(
           ultimaAtualizacaoPorFonte: estadoOrq.ultima_atualizacao_por_fonte,
           estadoPicos: estadoOrq.estado_picos,
         });
-        await publicadorR2.publicarObjeto({
-          bucket: bucketDinamico,
-          chave: CHAVE_INDICE_DINAMICO,
-          corpo: bytesIndice,
-          contentType: "application/x-protobuf",
-          cacheControl: "public, max-age=300",
-        });
+        await Promise.all([
+          publicadorR2.publicarObjeto({
+            bucket: bucketDinamico,
+            chave: CHAVE_INDICE_DINAMICO,
+            corpo: indiceMontado.bytes,
+            contentType: "application/x-protobuf",
+            cacheControl: "public, max-age=300",
+          }),
+          publicadorR2.publicarObjeto({
+            bucket: bucketDinamico,
+            chave: chaveYamlCorrespondente(CHAVE_INDICE_DINAMICO),
+            corpo: serializarIndiceDinamicoParaYaml(indiceMontado.mensagem),
+            contentType: "text/yaml; charset=utf-8",
+            cacheControl: "public, max-age=300",
+          }),
+        ]);
         if (falhasPublicacaoPrevisao > 0) {
           saude.registrarParcial(
             "publicacao_r2_dinamico",

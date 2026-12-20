@@ -522,6 +522,13 @@ test(
 
       const objIndice = r2Fake.obterObjeto("aresta-dinamico", "v1/indice.binarypb");
       assert.ok(objIndice);
+      const objIndiceYaml = r2Fake.obterObjeto("aresta-dinamico", "v1/indice.yaml");
+      assert.ok(objIndiceYaml);
+      assert.equal(objIndiceYaml.contentType, "text/yaml; charset=utf-8");
+      assert.equal(objIndiceYaml.cacheControl, "public, max-age=300");
+      const textoIndiceYaml = new TextDecoder().decode(objIndiceYaml.corpo);
+      assert.ok(textoIndiceYaml.includes("pico_id: br_mg_serra_do_cipo"));
+      assert.ok(textoIndiceYaml.includes("alerta_inmet_maximo: PERIGO"));
       const indiceDec = decodificarIndiceDinamico(objIndice.corpo);
       assert.equal(indiceDec.resumos_picos.length, 1);
       assert.equal(
@@ -535,6 +542,16 @@ test(
         "v1/picos/br_mg_serra_do_cipo/previsao.binarypb",
       );
       assert.ok(objPrev);
+      const objPrevYaml = r2Fake.obterObjeto(
+        "aresta-dinamico",
+        "v1/picos/br_mg_serra_do_cipo/previsao.yaml",
+      );
+      assert.ok(objPrevYaml);
+      assert.equal(objPrevYaml.contentType, "text/yaml; charset=utf-8");
+      assert.equal(objPrevYaml.cacheControl, "public, max-age=300");
+      const textoPrevYaml = new TextDecoder().decode(objPrevYaml.corpo);
+      assert.ok(textoPrevYaml.includes("pico_id: br_mg_serra_do_cipo"));
+      assert.ok(textoPrevYaml.includes("alertas_inmet:"));
       const prevDec = decodificarPrevisaoPicoDetalhada(objPrev.corpo);
       assert.equal(prevDec.series.length, 2); // cold-start limitado a 2 fontes de previsão
       assert.equal(prevDec.alertas_inmet.length, 1);
@@ -543,9 +560,9 @@ test(
         ["in_progress", "ok"],
       );
 
-      // Ciclo 2 (03:15Z): todas as previsões já frescas -> ZERO reescrita redundante de previsao.binarypb!
+      // Ciclo 2 (03:15Z): todas as previsões já frescas -> ZERO reescrita redundante de previsao.binarypb/.yaml!
       const pubPrevisaoAntes = r2Fake.publicacoes.filter((p) =>
-        p.chave.endsWith("previsao.binarypb")
+        p.chave.endsWith("previsao.binarypb") || p.chave.endsWith("previsao.yaml")
       ).length;
       const estadoAntes = estadoOrquestrador as unknown as {
         ultima_atualizacao_por_fonte: Record<string, string>;
@@ -566,7 +583,7 @@ test(
       const resp2 = await sincronizar();
       assert.equal(resp2.status, 200);
       const pubPrevisaoDepois = r2Fake.publicacoes.filter((p) =>
-        p.chave.endsWith("previsao.binarypb")
+        p.chave.endsWith("previsao.binarypb") || p.chave.endsWith("previsao.yaml")
       ).length;
       assert.equal(pubPrevisaoDepois, pubPrevisaoAntes);
 

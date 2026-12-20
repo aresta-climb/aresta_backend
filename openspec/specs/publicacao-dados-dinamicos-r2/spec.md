@@ -32,8 +32,15 @@ O sistema SHALL montar `PrevisaoPicoDetalhada` em formato colunar UTC (séries o
 - **THEN** o `alertas_atualizados_em` e o `checksum_sha256_previsao` SHALL permanecer idênticos ao checksum publicado e o sistema SHALL pular o `PutObject` de `v1/picos/{pico_id}/previsao.binarypb`
 
 #### Scenario: Falha de upload de previsão preserva checksum publicado anterior para retry
-- **WHEN** o `PutObject` de `v1/picos/{pico_id}/previsao.binarypb` falha com erro HTTP ou de rede
+- **WHEN** o `PutObject` de `v1/picos/{pico_id}/previsao.binarypb` ou do espelho `v1/picos/{pico_id}/previsao.yaml` falha com erro HTTP ou de rede
 - **THEN** o sistema SHALL manter o `checksum_sha256_previsao_publicado` anterior em `estado_orquestrador_clima` e em `v1/indice.binarypb`, registrando falha em `saude_fontes` e garantindo nova tentativa automática no próximo tick
+
+### Requirement: Espelhos YAML legíveis de depuração em paralelo aos binários Protobuf
+O sistema SHALL publicar em paralelo um espelho YAML 1.2 legível (`Content-Type: text/yaml; charset=utf-8`, `Cache-Control: public, max-age=300`) junto a cada artefato binário gravado no bucket público (`v1/indice.yaml` junto a `v1/indice.binarypb` e `v1/picos/{pico_id}/previsao.yaml` junto a `v1/picos/{pico_id}/previsao.binarypb`), traduzindo enumerações Protobuf para nomes simbólicos e ausências (`NaN` / WMO `-1`) para `null`.
+
+#### Scenario: Publicação sincronizada dos espelhos YAML somente quando os binários mudam
+- **WHEN** o orquestrador publica `v1/indice.binarypb` e uma previsão alterada `v1/picos/{pico_id}/previsao.binarypb`
+- **THEN** o sistema SHALL gravar `v1/indice.yaml` e `v1/picos/{pico_id}/previsao.yaml` com o conteúdo equivalente legível para inspeção humana e SHALL omitir a reescrita de `previsao.yaml` nos ticks em que o SHA-256 da previsão não mudar
 
 ### Requirement: Convivência temporária autorizada com estado_clima_picos e preservação da PEA-0015
 O sistema SHALL manter temporariamente a chamada à RPC `rotacionar_estado_clima_picos` em paralelo à publicação no R2 (exceção autorizada na PEA-0017 §5 até a adoção do novo `aresta_app`), preservando integralmente `historico_chuva_picos`, `snapshots_altimetria_picos` e `snapshots_malha_viaria_picos`.

@@ -327,10 +327,10 @@ export interface EntradaMontarIndiceDinamico {
   estadoPicos: Readonly<Record<string, EstadoPicoPersistido>>;
 }
 
-/** Monta e serializa o índice binário global `IndiceDinamico` (`v1/indice.binarypb`). */
-export function montarIndiceDinamicoBinario(
+/** Monta o índice global `IndiceDinamico` retornando tanto a mensagem estruturada quanto os bytes Protobuf. */
+export function montarIndiceDinamicoCompleto(
   entrada: EntradaMontarIndiceDinamico,
-): Uint8Array {
+): { bytes: Uint8Array; mensagem: IndiceDinamico } {
   const bolhasChuva: BolhaChuvaDinamica[] = entrada.bolhasChuva.map((b) => ({
     id: b.id,
     lat: b.lat,
@@ -410,7 +410,7 @@ export function montarIndiceDinamicoBinario(
       };
     });
 
-  const indice: IndiceDinamico = {
+  const mensagem: IndiceDinamico = {
     gerado_em: entrada.geradoEm,
     bolhas_chuva: bolhasChuva,
     bolhas_incendio: bolhasIncendio,
@@ -420,5 +420,12 @@ export function montarIndiceDinamicoBinario(
     resumos_picos: resumosPicos,
   };
 
-  return codificarIndiceDinamico(indice);
+  return { bytes: codificarIndiceDinamico(mensagem), mensagem };
+}
+
+/** Monta e serializa o índice binário global `IndiceDinamico` (`v1/indice.binarypb`). */
+export function montarIndiceDinamicoBinario(
+  entrada: EntradaMontarIndiceDinamico,
+): Uint8Array {
+  return montarIndiceDinamicoCompleto(entrada).bytes;
 }

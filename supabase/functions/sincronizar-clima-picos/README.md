@@ -16,8 +16,8 @@ Orquestrador declarativo único do pipeline climático do ecossistema Aresta Cli
    - `inmet_avisos` (`28 min`): cruzamento geométrico GeoJSON (`Polygon`/`MultiPolygon` com furos internos) por pico.
 4. **Entrega em borda no Cloudflare R2 (`aresta-dinamico` / `dinamico.arestaclimb.com`)**:
    - Publicação via S3 `PutObject` assinado com AWS SigV4 nativo (Web Crypto API, codificação RFC 3986).
-   - `v1/indice.binarypb` (`IndiceDinamico`) publicado a cada tick com estado ao vivo e consenso diário de 5 dias (limiar `>= 1,0 mm/dia`, pesos iguais).
-   - `v1/picos/{pico_id}/previsao.binarypb` (`PrevisaoPicoDetalhada`, colunar UTC) publicado imediatamente somente quando o `SHA-256` mudar.
+   - `v1/indice.binarypb` (`IndiceDinamico`) e espelho legível de depuração `v1/indice.yaml` (`text/yaml; charset=utf-8`) publicados em paralelo a cada tick com estado ao vivo e consenso diário de 5 dias (limiar `>= 1,0 mm/dia`, pesos iguais).
+   - `v1/picos/{pico_id}/previsao.binarypb` (`PrevisaoPicoDetalhada`, colunar UTC) e espelho `v1/picos/{pico_id}/previsao.yaml` publicados em paralelo imediatamente somente quando o `SHA-256` do binário mudar.
 5. **Data Lake histórico privado no Cloudflare R2 (`aresta-clima-historico`)**:
    - Acumulação diária em `buffer_historico_clima_diario` e fechamento imutável `.json.gz` (`v1/previsoes/...` e `v1/observacoes/...`, `versao_schema: 1`) a partir das `08:00 UTC` (quando PARDIG `23:45Z` existir) ou teto rígido das `12:00 UTC` (`pardig_completo: false`), com retenção de até 7 dias em caso de falha do R2.
 6. **Observabilidade**:
