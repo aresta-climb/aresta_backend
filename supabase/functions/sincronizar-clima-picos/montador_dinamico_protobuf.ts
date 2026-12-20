@@ -12,9 +12,13 @@
  *   filtrando em `D+0` apenas horas `>= truncarParaHoraUtc(agora)`.
  */
 
-import type { SeriePrevisaoHistoricoR2 } from "../../../aresta_api/openapi/generated/ts/clima_dinamico.ts";
+import {
+  ROTA_OBTER_PREVISAO_PICO,
+  type SeriePrevisaoHistoricoR2,
+} from "../../../aresta_api/openapi/generated/ts/clima_dinamico.ts";
 import {
   type AlertaOficialInmet,
+  type ArtefatoDinamicoPico,
   type BolhaChuvaDinamica,
   type BolhaIncendioDinamica,
   type Chuva24hPicoDinamico,
@@ -29,6 +33,7 @@ import {
   type SeriePrevisaoFonte,
   StatusMedicaoChuvaDinamico_Enum,
   StatusSaudeFonteDinamica_Enum,
+  TipoArtefatoDinamico_Enum,
 } from "../../../aresta_api/proto/generated/ts/dinamico.ts";
 import type { EstadoPicoPersistido } from "./cliente_estado_orquestrador.ts";
 import { calcularNivelMaximoAlertaInmet } from "./coletor_alertas_inmet.ts";
@@ -400,13 +405,24 @@ export function montarIndiceDinamicoCompleto(
       const estadoPico = entrada.estadoPicos[pico.id];
       const series = estadoPico?.series_por_fonte ?? {};
       const alertas = estadoPico?.alertas_inmet ?? [];
+      const checksumPrevisao = estadoPico?.checksum_sha256_previsao_publicado ?? "";
+      const arquivos: ArtefatoDinamicoPico[] = checksumPrevisao.length > 0
+        ? [
+          {
+            tipo: TipoArtefatoDinamico_Enum.PREVISAO,
+            caminho_relativo: ROTA_OBTER_PREVISAO_PICO
+              .replace(/^\/+/, "")
+              .replace("{pico_id}", pico.id),
+            checksum_sha256: checksumPrevisao,
+          },
+        ]
+        : [];
       return {
         pico_id: pico.id,
-        checksum_sha256_previsao:
-          estadoPico?.checksum_sha256_previsao_publicado ?? "",
         atualizado_em: estadoPico?.atualizado_em ?? "",
         alerta_inmet_maximo: calcularNivelMaximoAlertaInmet(alertas),
         dias_previsao: calcularResumoDiasPrevisao(pico.id, series, entrada.agora),
+        arquivos,
       };
     });
 

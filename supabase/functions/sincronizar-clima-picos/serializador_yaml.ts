@@ -21,6 +21,7 @@ import {
   type SeriePrevisaoFonte,
   StatusMedicaoChuvaDinamico_Enum,
   StatusSaudeFonteDinamica_Enum,
+  TipoArtefatoDinamico_Enum,
 } from "../../../aresta_api/proto/generated/ts/dinamico.ts";
 
 const PALAVRAS_RESERVADAS_YAML = new Set([
@@ -159,6 +160,11 @@ function nomeNivelAlertaInmet(codigo: number): string {
   return "NENHUM";
 }
 
+function nomeTipoArtefatoDinamico(codigo: number): string {
+  if (codigo === TipoArtefatoDinamico_Enum.PREVISAO) return "PREVISAO";
+  return "INDEFINIDO";
+}
+
 /** Converte `IndiceDinamico` em bytes UTF-8 YAML legíveis para depuração em `v1/indice.yaml`. */
 export function serializarIndiceDinamicoParaYaml(
   indice: IndiceDinamico,
@@ -208,9 +214,13 @@ export function serializarIndiceDinamicoParaYaml(
     })),
     resumos_picos: indice.resumos_picos.map((r) => ({
       pico_id: r.pico_id,
-      checksum_sha256_previsao: textoOuNulo(r.checksum_sha256_previsao),
       atualizado_em: textoOuNulo(r.atualizado_em),
       alerta_inmet_maximo: nomeNivelAlertaInmet(r.alerta_inmet_maximo),
+      arquivos: r.arquivos.map((a) => ({
+        tipo: nomeTipoArtefatoDinamico(a.tipo),
+        caminho_relativo: a.caminho_relativo,
+        checksum_sha256: a.checksum_sha256,
+      })),
       dias_previsao: r.dias_previsao.map((d) => ({
         data_local: d.data_local,
         modelos_com_chuva: d.modelos_com_chuva,

@@ -9,6 +9,7 @@ import {
   type PrevisaoPicoDetalhada,
   StatusMedicaoChuvaDinamico_Enum,
   StatusSaudeFonteDinamica_Enum,
+  TipoArtefatoDinamico_Enum,
 } from "../../../aresta_api/proto/generated/ts/dinamico.ts";
 import {
   serializarIndiceDinamicoParaYaml,
@@ -162,7 +163,18 @@ Deno.test("serializador_yaml: converte IndiceDinamico em YAML legível com nomes
     resumos_picos: [
       {
         pico_id: "cipo",
-        checksum_sha256_previsao: "abc123",
+        arquivos: [
+          {
+            tipo: TipoArtefatoDinamico_Enum.PREVISAO,
+            caminho_relativo: "v1/picos/cipo/previsao.binarypb",
+            checksum_sha256: "abc123",
+          },
+          {
+            tipo: TipoArtefatoDinamico_Enum.INDEFINIDO,
+            caminho_relativo: "v1/picos/cipo/desconhecido.binarypb",
+            checksum_sha256: "def456",
+          },
+        ],
         atualizado_em: "2026-12-19T15:00:00Z",
         alerta_inmet_maximo: NivelAlertaInmet_Enum.GRANDE_PERIGO,
         dias_previsao: [
@@ -204,6 +216,10 @@ Deno.test("serializador_yaml: converte IndiceDinamico em YAML legível com nomes
   assertStringIncludes(yaml, "status: PARCIAL");
   assertStringIncludes(yaml, "status: INDISPONIVEL");
   assertStringIncludes(yaml, "alerta_inmet_maximo: GRANDE_PERIGO");
+  assertStringIncludes(yaml, "tipo: PREVISAO");
+  assertStringIncludes(yaml, "tipo: INDEFINIDO");
+  assertStringIncludes(yaml, "caminho_relativo: v1/picos/cipo/previsao.binarypb");
+  assertStringIncludes(yaml, "checksum_sha256: abc123");
   assertStringIncludes(yaml, "chuva_mediana_mm: null");
   assertStringIncludes(yaml, "picos_sob_radar: [cipo]");
 });
