@@ -601,6 +601,17 @@ export function carregarConfiguracaoMonitorEnv(
   };
 }
 
+/** Opções sanitizadas para execução de `df -Pk` sem herdar `LD_LIBRARY_PATH` nem segredos do ambiente. */
+export function criarOpcoesComandoDf(caminhoRaiz: string): Deno.CommandOptions {
+  return {
+    args: ["-Pk", caminhoRaiz],
+    clearEnv: true,
+    env: { PATH: "/bin:/usr/bin" },
+    stdout: "piped",
+    stderr: "piped",
+  };
+}
+
 /**
  * Coleta as métricas reais do host Linux (`/proc/meminfo`, `/proc/loadavg`, `df -Pk` e socket Docker).
  */
@@ -615,11 +626,7 @@ export async function coletarMetricasHostVm(
   },
 ): Promise<MetricasVm> {
   const lerDf = adaptadores?.executarDf ?? (async (caminhoRaiz: string) => {
-    const comando = new Deno.Command("df", {
-      args: ["-Pk", caminhoRaiz],
-      stdout: "piped",
-      stderr: "piped",
-    });
+    const comando = new Deno.Command("df", criarOpcoesComandoDf(caminhoRaiz));
     const saida = await comando.output();
     if (!saida.success) {
       const erroTexto = new TextDecoder().decode(saida.stderr).trim();

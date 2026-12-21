@@ -1,6 +1,6 @@
 # VM de Serviços no Google Cloud (`gcp/vm-servicos`)
 
-Infraestrutura declarativa da instância dedicada no Google Cloud (`Always Free`, `1 GB RAM`) que hospeda os serviços auxiliares de borda do ecossistema **Aresta Climb**: notificações push (`ntfy`), ponte WhatsApp (`waha`), proxy reverso autenticado com compressão **Brotli** para a API Open-Meteo (`open-meteo-proxy`), túnel zero-trust (`cloudflared`) e monitor leve de saúde integrado ao **Sentry** e **Sentry Crons** (`monitor-saude`).
+Infraestrutura declarativa da instância dedicada no Google Cloud (`Always Free`, `1 GB RAM`) que hospeda os serviços auxiliares de borda do ecossistema **Aresta Climb**: notificações push (`ntfy`), ponte WhatsApp (`waha`), proxy reverso autenticado com compressão **Zstd/Gzip** para a API Open-Meteo (`open-meteo-proxy`), túnel zero-trust (`cloudflared`) e monitor leve de saúde integrado ao **Sentry** e **Sentry Crons** (`monitor-saude`).
 
 ## Arquitetura
 
@@ -11,7 +11,7 @@ flowchart TD
   CF --> CFD["cloudflared\n(64 MiB)"]
   CFD --> NTFY["ntfy\n(128 MiB)"]
   CFD --> WAHA["waha\n(384 MiB)"]
-  CFD --> CADDY["open-meteo-proxy\nCaddy 2 + Brotli (64 MiB)"]
+  CFD --> CADDY["open-meteo-proxy\nCaddy 2 + Zstd/Gzip (64 MiB)"]
   CADDY -->|"IP dedicado GCP\nAccept-Encoding: identity"| OM["api.open-meteo.com"]
   MON["monitor-saude\nDeno 2.1 (96 MiB)"] -->|"Leitura /proc, df\ne /var/run/docker.sock"| HOST["Host Linux + Docker"]
   MON -->|"Check-ins 5 min + Alertas\npor transição / 6h"| SENTRY["Sentry + Sentry Crons"]
@@ -24,7 +24,7 @@ flowchart TD
 | `waha` | `devlikeapro/waha:noweb` | `384 MiB` | Ponte opcional WhatsApp |
 | `ntfy` | `binwiederhier/ntfy:latest` | `128 MiB` | Servidor próprio de push mobile (`ntfy.arestaclimb.com`) |
 | `monitor-saude` | `Dockerfile.monitor` (`denoland/deno:alpine-2.1.4`) | `96 MiB` | Monitor de RAM, disco, load e contêineres com Sentry Crons (`vm-servicos-saude`) |
-| `open-meteo-proxy` | `caddy:2-alpine` | `64 MiB` | Proxy reverso autenticado (`/v1/forecast`) com compressão Brotli (`br`) e fallback `gzip` |
+| `open-meteo-proxy` | `caddy:2-alpine` | `64 MiB` | Proxy reverso autenticado (`/v1/forecast`) com compressão Zstd (`zstd`) e fallback `gzip` |
 | `cloudflared` | `cloudflare/cloudflared:latest` | `64 MiB` | Túnel Cloudflare Zero Trust (sem portas públicas na VM) |
 
 **Total máximo reservado:** `736 MiB`, preservando ~`280 MiB` livres para o kernel Linux e Docker daemon sem risco de OOM.
@@ -77,7 +77,7 @@ curl -i https://open-meteo-proxy.arestaclimb.com/health
 # Sem token deve retornar HTTP 401
 curl -i "https://open-meteo-proxy.arestaclimb.com/v1/forecast?latitude=-22.95&longitude=-43.21&hourly=temperature_2m"
 
-# Com token deve retornar HTTP 200 com Content-Encoding: br
+# Com token deve retornar HTTP 200 com Content-Encoding: zstd ou gzip (ou br via Cloudflare)
 curl -i --compressed -H "Authorization: Bearer $TOKEN_PROXY" \
   "https://open-meteo-proxy.arestaclimb.com/v1/forecast?latitude=-22.95&longitude=-43.21&hourly=temperature_2m&forecast_days=1"
 ```

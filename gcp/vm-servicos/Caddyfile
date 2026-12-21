@@ -17,7 +17,7 @@
 		}
 		respond @nao_autorizado "Nao autorizado" 401
 
-		encode br gzip
+		encode zstd gzip
 		reverse_proxy https://api.open-meteo.com {
 			header_up Host {upstream_hostport}
 			header_up Accept-Encoding identity

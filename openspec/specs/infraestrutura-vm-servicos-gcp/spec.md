@@ -13,12 +13,12 @@ O repositório SHALL manter a definição Docker Compose da VM dedicada exclusiv
 - **WHEN** `docker compose -f gcp/vm-servicos/docker-compose.yml --env-file gcp/vm-servicos/.env.example config -q` é executado em CI ou localmente
 - **THEN** a configuração SHALL ser validada sem erros, declarando os 5 serviços (`ntfy`, `waha`, `open-meteo-proxy`, `cloudflared`, `monitor-saude`), seus limites `mem_limit` e o template completo de variáveis em `.env.example`
 
-### Requirement: Proxy reverso Open-Meteo autenticado com compressão Brotli e isolamento de IP
-O serviço `open-meteo-proxy` (`Caddyfile`) SHALL responder `HTTP 200` em `/health`, exigir `Authorization: Bearer <OPEN_METEO_PROXY_TOKEN>` em `/v1/forecast` (encaminhando para `https://api.open-meteo.com` sem cabeçalhos do chamador) e comprimir a resposta de saída com Brotli (`br`) ou `gzip`.
+### Requirement: Proxy reverso Open-Meteo autenticado com compressão Zstd/Gzip e isolamento de IP
+O serviço `open-meteo-proxy` (`Caddyfile`) SHALL responder `HTTP 200` em `/health`, exigir `Authorization: Bearer <OPEN_METEO_PROXY_TOKEN>` em `/v1/forecast` (encaminhando para `https://api.open-meteo.com` sem cabeçalhos do chamador) e comprimir a resposta de saída com Zstd (`zstd`) ou `gzip`.
 
-#### Scenario: Proteção e compressão Brotli no proxy Open-Meteo
+#### Scenario: Proteção e compressão Zstd/Gzip no proxy Open-Meteo
 - **WHEN** uma requisição destinada a `https://open-meteo-proxy.arestaclimb.com/v1/forecast` chega ao Caddy com Bearer token válido
-- **THEN** o Caddy SHALL encaminhar a consulta para `https://api.open-meteo.com` sem `Authorization` nem `X-Forwarded-*`, com `Accept-Encoding: identity`, e devolver a resposta comprimida em `br` (ou `gzip`)
+- **THEN** o Caddy SHALL encaminhar a consulta para `https://api.open-meteo.com` sem `Authorization` nem `X-Forwarded-*`, com `Accept-Encoding: identity`, e devolver a resposta comprimida em `zstd` (ou `gzip`)
 - **AND** qualquer requisição sem o Bearer token exato SHALL receber `HTTP 401`, e rotas desconhecidas fora de `/health` e `/v1/forecast` SHALL receber `HTTP 404`
 
 ### Requirement: Monitoramento contínuo de saúde da VM integrado ao Sentry e Sentry Crons

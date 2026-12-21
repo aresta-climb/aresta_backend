@@ -42,12 +42,16 @@ jobs:
             supabase/functions/compartilhado/validador_cabecalhos_spdx_test.ts
           deno test -A --config supabase/functions/deno.json gcp/vm-servicos/
 
-      - name: Validar Sintaxe do Docker Compose
+      - name: Validar Sintaxe do Docker Compose e do Caddyfile
         run: |
           docker compose \
             -f gcp/vm-servicos/docker-compose.yml \
             --env-file gcp/vm-servicos/.env.example \
             config -q
+          docker run --rm \
+            -e OPEN_METEO_PROXY_TOKEN=token-validacao-ci \
+            -v "$PWD/gcp/vm-servicos/Caddyfile:/etc/caddy/Caddyfile:ro" \
+            caddy:2-alpine caddy validate --config /etc/caddy/Caddyfile
 
   deploy:
     name: Atualizar VM GCP via IAP Tunnel
