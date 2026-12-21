@@ -22,6 +22,7 @@ export interface OpcoesRelatoSentry {
   extras?: Record<string, unknown>;
   contextoExecucao?: ContextoExecucaoAssincrona;
   fetchFn?: typeof fetch;
+  timeoutMs?: number;
 }
 
 /**

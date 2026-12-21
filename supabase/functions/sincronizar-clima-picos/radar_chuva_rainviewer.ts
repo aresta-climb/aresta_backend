@@ -39,6 +39,16 @@ export interface AmostraRadarComCobertura {
   coberturaBaixaAltitude: boolean;
 }
 
+export const TIMEOUT_RADAR_RAINVIEWER_MS = 8_000;
+
+/** Contadores diagnósticos acumulados durante o download de tiles de radar e cobertura. */
+export interface DiagnosticoMosaicoRadar {
+  totalRadar: number;
+  falhasRadar: number;
+  totalCobertura: number;
+  falhasCobertura: number;
+}
+
 /**
  * Consulta o catálogo público `weather-maps.json` do RainViewer para obter o quadro mais recente
  * do composto global de radares meteorológicos (atualizado a cada 10 min).
@@ -46,10 +56,12 @@ export interface AmostraRadarComCobertura {
 export async function carregarMetadadosRadarRainViewer(
   urlMapas: string = URL_RAINVIEWER_MAPAS,
   saude?: RegistroSaudeFontes,
+  timeoutMs: number = TIMEOUT_RADAR_RAINVIEWER_MS,
 ): Promise<MetadadosRadarAoVivo | null> {
   try {
     const resp = await fetch(urlMapas, {
       headers: { "User-Agent": "ArestaSupabaseClimaSync/2.4" },
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (!resp.ok) throw new Error(`Catálogo RainViewer HTTP ${resp.status}`);
     const json = await resp.json();
@@ -79,7 +91,7 @@ export async function carregarMetadadosRadarRainViewer(
         : null,
     };
   } catch (erro) {
-    saude?.registrarFalha("radar_rainviewer", erro);
+    saude?.registrarFalha("rainviewer", erro);
     console.warn(
       `[sincronizar-clima-picos] Radar RainViewer indisponível (${erro}); falha registrada em saude_fontes.`,
     );
@@ -90,19 +102,20 @@ export async function carregarMetadadosRadarRainViewer(
 /**
  * Baixa e decodifica com concorrência controlada os tiles de refletividade `z=7` (`~1,1 km/px`)
  * e a máscara leve `z=5` de cobertura física das estações de radar (`DECEA/REDEMET` + `CEMADEN`).
- * `opcoes.caminhoQuadro` permite carregar outro quadro (ex.: o anterior) registrando sua saúde
- * sob `opcoes.chaveSaude`.
  */
 export async function carregarMosaicoRadarRegiao(
   meta: MetadadosRadarAoVivo,
   regiao: RegiaoSinotica,
   cacheCompartilhado: Map<string, Float32Array>,
   cacheCoberturaCompartilhado: Map<string, Uint8Array> = new Map(),
-  saude?: RegistroSaudeFontes,
-  opcoes: { caminhoQuadro?: string; chaveSaude?: string } = {},
+  opcoes: {
+    caminhoQuadro?: string;
+    timeoutMs?: number;
+    diagnostico?: DiagnosticoMosaicoRadar;
+  } = {},
 ): Promise<MosaicoRadarRegiao | null> {
   const caminhoQuadro = opcoes.caminhoQuadro ?? meta.caminhoQuadroAtual;
-  const chaveSaude = opcoes.chaveSaude ?? "radar_rainviewer";
+  const timeoutMs = opcoes.timeoutMs ?? TIMEOUT_RADAR_RAINVIEWER_MS;
   const z = ZOOM_RADAR_RAINVIEWER;
   const maxTile = (1 << z) - 1;
   const txMin = Math.max(0, Math.min(maxTile, lonParaTileX(regiao.minLon, z)));
@@ -146,6 +159,7 @@ export async function carregarMosaicoRadarRegiao(
         const url = `${meta.host}${caminhoQuadro}/256/${z}/${tx}/${ty}/2/1_0.png`;
         const resp = await fetch(url, {
           headers: { "User-Agent": "ArestaSupabaseClimaSync/2.4" },
+          signal: AbortSignal.timeout(timeoutMs),
         });
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         const bytes = new Uint8Array(await resp.arrayBuffer());
@@ -161,6 +175,7 @@ export async function carregarMosaicoRadarRegiao(
         const url = `${meta.host}/v2/coverage/0/256/${zCov}/${tx}/${ty}/0/0_0.png`;
         const resp = await fetch(url, {
           headers: { "User-Agent": "ArestaSupabaseClimaSync/2.4" },
+          signal: AbortSignal.timeout(timeoutMs),
         });
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         const bytes = new Uint8Array(await resp.arrayBuffer());
@@ -183,37 +198,11 @@ export async function carregarMosaicoRadarRegiao(
     }),
   );
 
-  const totalRadar = chavesRadarPendentes.length;
-  if (totalRadar > 0) {
-    if (falhasRadar === 0) {
-      saude?.registrarSucesso(chaveSaude, `${totalRadar} tiles z=${z}`);
-    } else if (falhasRadar < totalRadar) {
-      saude?.registrarParcial(
-        chaveSaude,
-        `${falhasRadar} de ${totalRadar} tiles de radar falharam`,
-      );
-    } else {
-      saude?.registrarFalha(
-        chaveSaude,
-        `todos os ${totalRadar} tiles de radar falharam`,
-      );
-    }
-  }
-  const totalCobertura = chavesCovPendentes.length;
-  if (totalCobertura > 0) {
-    if (falhasCobertura === 0) {
-      saude?.registrarSucesso("cobertura_radar", `${totalCobertura} tiles z=${zCov}`);
-    } else if (falhasCobertura < totalCobertura) {
-      saude?.registrarParcial(
-        "cobertura_radar",
-        `${falhasCobertura} de ${totalCobertura} tiles de cobertura falharam`,
-      );
-    } else {
-      saude?.registrarFalha(
-        "cobertura_radar",
-        `todos os ${totalCobertura} tiles de cobertura falharam`,
-      );
-    }
+  if (opcoes.diagnostico) {
+    opcoes.diagnostico.totalRadar += chavesRadarPendentes.length;
+    opcoes.diagnostico.falhasRadar += falhasRadar;
+    opcoes.diagnostico.totalCobertura += chavesCovPendentes.length;
+    opcoes.diagnostico.falhasCobertura += falhasCobertura;
   }
 
   if (cacheCompartilhado.size === 0) return null;
@@ -223,6 +212,39 @@ export async function carregarMosaicoRadarRegiao(
     tilesMmHora: cacheCompartilhado,
     tilesCoberturaAlfa: cacheCoberturaCompartilhado,
   };
+}
+
+/**
+ * Amostra apenas a taxa de precipitação do radar (`mm/h`) na vizinhança `3x3` sem executar
+ * projeções Mercator da máscara de cobertura (`v2/coverage`), ideal para a grade sinótica.
+ */
+export function amostrarTaxaRadarMmHora(
+  mosaico: MosaicoRadarRegiao,
+  latCentro: number,
+  lonCentro: number,
+  meioPassoLat: number,
+  meioPassoLon: number,
+): number {
+  let pico = 0;
+  let soma = 0;
+  let totalAmostras = 0;
+
+  for (let sy = -1; sy <= 1; sy++) {
+    const lat = Math.max(-85, Math.min(85, latCentro + sy * meioPassoLat * 0.42));
+    for (let sx = -1; sx <= 1; sx++) {
+      const lon = lonCentro + sx * meioPassoLon * 0.42;
+      const val = lerPixelRadarMmHora(mosaico, lat, lon);
+      if (val > pico) pico = val;
+      soma += val;
+      totalAmostras++;
+    }
+  }
+
+  if (pico < 0.35) {
+    return 0;
+  }
+  const media = soma / Math.max(1, totalAmostras);
+  return pico * 0.55 + media * 0.45;
 }
 
 /**
@@ -248,27 +270,15 @@ export function amostrarRadarComCobertura(
     lerCoberturaRadar(mosaico, latCentro, lonCentro + deltaBorda) &&
     lerCoberturaRadar(mosaico, latCentro, lonCentro - deltaBorda);
 
-  let pico = 0;
-  let soma = 0;
-  let totalAmostras = 0;
-
-  for (let sy = -1; sy <= 1; sy++) {
-    const lat = Math.max(-85, Math.min(85, latCentro + sy * meioPassoLat * 0.42));
-    for (let sx = -1; sx <= 1; sx++) {
-      const lon = lonCentro + sx * meioPassoLon * 0.42;
-      const val = lerPixelRadarMmHora(mosaico, lat, lon);
-      if (val > pico) pico = val;
-      soma += val;
-      totalAmostras++;
-    }
-  }
-
-  if (pico < 0.35) {
-    return { mmHora: 0, cobertoPorRadar, coberturaBaixaAltitude };
-  }
-  const media = soma / Math.max(1, totalAmostras);
+  const mmHora = amostrarTaxaRadarMmHora(
+    mosaico,
+    latCentro,
+    lonCentro,
+    meioPassoLat,
+    meioPassoLon,
+  );
   return {
-    mmHora: pico * 0.55 + media * 0.45,
+    mmHora,
     cobertoPorRadar,
     coberturaBaixaAltitude,
   };

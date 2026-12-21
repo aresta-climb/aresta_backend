@@ -19,9 +19,10 @@ import {
 } from "./pluviometros_cemaden.ts";
 import {
   amostrarRadarComCobertura,
+  amostrarTaxaRadarMmHora,
   carregarMetadadosRadarRainViewer,
   carregarMosaicoRadarRegiao,
-  type MosaicoRadarRegiao,
+  type DiagnosticoMosaicoRadar,
 } from "./radar_chuva_rainviewer.ts";
 import type { RegistroSaudeFontes } from "./saude_fontes.ts";
 import {
@@ -32,16 +33,19 @@ import {
   type ParLonLat,
   type PicoCoordenada,
   URL_RAINVIEWER_MAPAS,
+  ZOOM_RADAR_RAINVIEWER,
 } from "./tipos_clima.ts";
 
 export interface OpcoesColetaContornosChuva {
   urlRainViewerMapas?: string;
   /** Leituras físicas recentes de pluviômetros telemétricos CEMADEN para cobrir chuva rasa sob feixe alto. */
   estacoesCemaden?: ReadonlyArray<EstacaoPluviometricaCemaden>;
-  /** Registro de saúde das fontes; falhas de radar ficam gravadas no snapshot. */
+  /** Registro de saúde das fontes; falhas de radar ficam gravadas no snapshot sob `"rainviewer"`. */
   saude?: RegistroSaudeFontes;
   /** Mapa opcional preenchido com a amostra de radar por pico para o Data Lake privado (PEA-0017). */
   observacoesRadarPorPico?: Record<string, ObservacaoRadarPicoR2>;
+  /** Timeout HTTP por requisição ao RainViewer (padrão `8_000 ms`). */
+  timeoutMs?: number;
 }
 
 /**
@@ -65,13 +69,20 @@ export async function coletarContornosChuvaAoVivo(
   const metadadosRadar = await carregarMetadadosRadarRainViewer(
     urlMapasRadar,
     saude,
+    opcoes.timeoutMs,
   );
-  if (metadadosRadar && !metadadosRadar.caminhoQuadroAnterior) {
-    saude?.registrarFalha(
-      "radar_quadro_anterior",
-      "catálogo do radar sem quadro anterior; deslocamento indisponível",
-    );
-  }
+  const diagAtual: DiagnosticoMosaicoRadar = {
+    totalRadar: 0,
+    falhasRadar: 0,
+    totalCobertura: 0,
+    falhasCobertura: 0,
+  };
+  const diagAnterior: DiagnosticoMosaicoRadar = {
+    totalRadar: 0,
+    falhasRadar: 0,
+    totalCobertura: 0,
+    falhasCobertura: 0,
+  };
   const cacheTilesRadar = new Map<string, Float32Array>();
   const cacheTilesRadarAnterior = new Map<string, Float32Array>();
   const cacheCoberturaRadar = new Map<string, Uint8Array>();
@@ -90,7 +101,7 @@ export async function coletarContornosChuvaAoVivo(
         regiao,
         cacheTilesRadar,
         cacheCoberturaRadar,
-        saude,
+        { timeoutMs: opcoes.timeoutMs, diagnostico: diagAtual },
       )
       : null;
     const mosaicoAnterior =
@@ -100,10 +111,10 @@ export async function coletarContornosChuvaAoVivo(
           regiao,
           cacheTilesRadarAnterior,
           cacheCoberturaRadar,
-          saude,
           {
             caminhoQuadro: metadadosRadar.caminhoQuadroAnterior,
-            chaveSaude: "radar_quadro_anterior",
+            timeoutMs: opcoes.timeoutMs,
+            diagnostico: diagAnterior,
           },
         )
         : null;
@@ -126,11 +137,8 @@ export async function coletarContornosChuvaAoVivo(
     const radarAtual = gradeZerada();
     const radarAnterior = gradeZerada();
 
-    const amostrarRadar = (
-      mosaico: MosaicoRadarRegiao,
-      lat: number,
-      lon: number,
-    ) => amostrarRadarComCobertura(mosaico, lat, lon, passoLat * 0.5, passoLon * 0.5);
+    const meioPassoLat = passoLat * 0.5;
+    const meioPassoLon = passoLon * 0.5;
 
     if (opcoes.observacoesRadarPorPico) {
       for (const pico of picos) {
@@ -143,7 +151,13 @@ export async function coletarContornosChuvaAoVivo(
           continue;
         }
         if (mosaicoRadar) {
-          const amostra = amostrarRadar(mosaicoRadar, pico.latitude, pico.longitude);
+          const amostra = amostrarRadarComCobertura(
+            mosaicoRadar,
+            pico.latitude,
+            pico.longitude,
+            meioPassoLat,
+            meioPassoLon,
+          );
           opcoes.observacoesRadarPorPico[pico.id] = {
             coberto: amostra.cobertoPorRadar,
             baixa_altitude: amostra.coberturaBaixaAltitude,
@@ -173,12 +187,23 @@ export async function coletarContornosChuvaAoVivo(
           lon,
         );
         if (mosaicoRadar) {
-          // Leitura observada do radar; onde não há cobertura física, a amostra é 0 e apenas
-          // os pluviômetros contribuem (nenhuma estimativa de modelo)
-          radarAtual[r][c] = amostrarRadar(mosaicoRadar, lat, lon).mmHora;
+          // Leitura observada do radar (sem projeções extras de cobertura na grade sinótica)
+          radarAtual[r][c] = amostrarTaxaRadarMmHora(
+            mosaicoRadar,
+            lat,
+            lon,
+            meioPassoLat,
+            meioPassoLon,
+          );
         }
         if (mosaicoAnterior) {
-          radarAnterior[r][c] = amostrarRadar(mosaicoAnterior, lat, lon).mmHora;
+          radarAnterior[r][c] = amostrarTaxaRadarMmHora(
+            mosaicoAnterior,
+            lat,
+            lon,
+            meioPassoLat,
+            meioPassoLon,
+          );
         }
         campoFino[r][c] = Math.max(radarAtual[r][c], mmPluviometroSolo);
       }
@@ -344,6 +369,49 @@ export async function coletarContornosChuvaAoVivo(
         bolha: bolhaSemId,
         relevancia: areaAbs * (0.5 + picoMmH),
       });
+    }
+  }
+
+  if (metadadosRadar && saude) {
+    if (diagAtual.totalRadar > 0 && diagAtual.falhasRadar === diagAtual.totalRadar) {
+      saude.registrarFalha(
+        "rainviewer",
+        `todos os ${diagAtual.totalRadar} tiles de radar falharam`,
+      );
+    } else {
+      const problemas: string[] = [];
+      if (diagAtual.falhasRadar > 0) {
+        problemas.push(
+          `${diagAtual.falhasRadar} de ${diagAtual.totalRadar} tiles de radar falharam`,
+        );
+      }
+      if (diagAtual.falhasCobertura > 0) {
+        problemas.push(
+          diagAtual.falhasCobertura === diagAtual.totalCobertura
+            ? `todos os ${diagAtual.totalCobertura} tiles de cobertura falharam`
+            : `${diagAtual.falhasCobertura} de ${diagAtual.totalCobertura} tiles de cobertura falharam`,
+        );
+      }
+      if (!metadadosRadar.caminhoQuadroAnterior) {
+        problemas.push(
+          "catálogo sem quadro anterior (deslocamento indisponível)",
+        );
+      } else if (diagAnterior.falhasRadar > 0) {
+        problemas.push(
+          diagAnterior.falhasRadar === diagAnterior.totalRadar
+            ? `quadro anterior indisponível (todos os ${diagAnterior.totalRadar} tiles falharam)`
+            : `quadro anterior parcial (${diagAnterior.falhasRadar}/${diagAnterior.totalRadar} tiles falharam)`,
+        );
+      }
+
+      if (problemas.length > 0) {
+        saude.registrarParcial("rainviewer", problemas.join("; "));
+      } else {
+        saude.registrarSucesso(
+          "rainviewer",
+          `${diagAtual.totalRadar} tiles z=${ZOOM_RADAR_RAINVIEWER}`,
+        );
+      }
     }
   }
 

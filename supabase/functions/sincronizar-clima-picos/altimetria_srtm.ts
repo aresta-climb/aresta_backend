@@ -35,7 +35,9 @@ export async function extrairCotasSrtm30m(
 
     let gradeTile = cacheTiles.get(chave);
     if (!gradeTile) {
-      const resp = await fetch(`${URL_BASE_TERRARIUM}/${chave}.png`);
+      const resp = await fetch(`${URL_BASE_TERRARIUM}/${chave}.png`, {
+        signal: AbortSignal.timeout(8_000),
+      });
       if (!resp.ok) {
         throw new Error(`Falha HTTP ${resp.status} no tile SRTM ${chave}`);
       }

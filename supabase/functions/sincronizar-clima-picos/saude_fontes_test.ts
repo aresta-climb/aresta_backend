@@ -227,7 +227,7 @@ test(
 );
 
 test(
-  "reportarTransicoesSaudeSentry isola fingerprint por fonte e exige 2 ciclos consecutivos para alertar oscilação pontual de cemaden_pluviometros",
+  "reportarTransicoesSaudeSentry isola fingerprint por fonte e exige 2 ciclos consecutivos para alertar oscilação pontual de cemaden",
   async () => {
     const sentryFake = new RelatorSentryFake();
     const dsn = "https://chave@o1.ingest.sentry.io/999";
@@ -236,14 +236,14 @@ test(
     const t0 = new Date("2026-12-19T02:20:00.000Z");
     const saudeCiclo1 = new RegistroSaudeFontes(() => t0);
     saudeCiclo1.registrarParcial(
-      "cemaden_pluviometros",
+      "cemaden",
       "1026 PCDs ativas; 1/6 UFs falharam",
     );
 
     const enviados1 = await reportarTransicoesSaudeSentry({
       saudeAtual: saudeCiclo1,
       saudeAnterior: {
-        cemaden_pluviometros: {
+        cemaden: {
           status: "ok",
           verificado_em: "2026-12-19T02:10:00.000Z",
           detalhe: "1200 PCDs ativas",
@@ -257,21 +257,41 @@ test(
     assert.equal(enviados1, 0);
     assert.equal(sentryFake.eventos.length, 0);
     assert.equal(
-      limparCarimboAlertaSentry(saudeCiclo1.paraJson()["cemaden_pluviometros"].detalhe),
+      limparCarimboAlertaSentry(saudeCiclo1.paraJson()["cemaden"].detalhe),
       "1026 PCDs ativas; 1/6 UFs falharam",
     );
 
-    // Ciclo 2 (10 min depois): continua degradado (2º ciclo consecutivo) -> dispara alerta com fingerprint dedicado!
+    // Ciclo intermediário pulado por backoff (propagado): NÃO incrementa falhas_consecutivas nem dispara queda falsa!
+    const tBackoff = new Date("2026-12-19T02:25:00.000Z");
+    const saudePropagada = new RegistroSaudeFontes(() => tBackoff);
+    saudePropagada.propagarNaoExecutadas(saudeCiclo1.paraJson(), ["cemaden"]);
+    assert.equal(saudePropagada.ehPropagada("cemaden"), true);
+
+    const enviadosBackoff = await reportarTransicoesSaudeSentry({
+      saudeAtual: saudePropagada,
+      saudeAnterior: saudeCiclo1.paraJson(),
+      relator: sentryFake,
+      dsn,
+      agora: tBackoff,
+    });
+    assert.equal(enviadosBackoff, 0);
+    assert.equal(sentryFake.eventos.length, 0);
+    assert.match(
+      saudePropagada.paraJson()["cemaden"].detalhe,
+      /\[falhas_consecutivas=1\]/,
+    );
+
+    // Ciclo 2 (10 min depois): executa de verdade e continua degradado (2º ciclo real) -> dispara alerta com fingerprint dedicado!
     const t1 = new Date("2026-12-19T02:30:00.000Z");
     const saudeCiclo2 = new RegistroSaudeFontes(() => t1);
     saudeCiclo2.registrarFalha(
-      "cemaden_pluviometros",
+      "cemaden",
       new Error("Signal timed out"),
     );
 
     const enviados2 = await reportarTransicoesSaudeSentry({
       saudeAtual: saudeCiclo2,
-      saudeAnterior: saudeCiclo1.paraJson(),
+      saudeAnterior: saudePropagada.paraJson(),
       relator: sentryFake,
       dsn,
       agora: t1,
@@ -282,11 +302,11 @@ test(
     assert.deepEqual(sentryFake.eventos[0].fingerprint, [
       "saude-fonte",
       "supabase-sincronizar-clima-picos",
-      "cemaden_pluviometros",
+      "cemaden",
     ]);
     assert.equal(sentryFake.eventos[0].tags["transicao"], "queda");
     assert.equal(
-      extrairUltimoAlertaSentryIso(saudeCiclo2.paraJson()["cemaden_pluviometros"].detalhe),
+      extrairUltimoAlertaSentryIso(saudeCiclo2.paraJson()["cemaden"].detalhe),
       "2026-12-19T02:30:00.000Z",
     );
 
@@ -294,7 +314,7 @@ test(
     const t2 = new Date("2026-12-19T02:40:00.000Z");
     const saudeCiclo3 = new RegistroSaudeFontes(() => t2);
     saudeCiclo3.registrarFalha(
-      "cemaden_pluviometros",
+      "cemaden",
       new Error("Signal timed out"),
     );
 
@@ -308,6 +328,20 @@ test(
 
     assert.equal(enviados3, 0);
     assert.equal(sentryFake.eventos.length, 1);
+
+    // Após 6h, mesmo propagada (em backoff), uma fonte já alertada reemite batimento de persistência
+    const t6h = new Date("2026-12-19T08:35:00.000Z");
+    const saude6hPropagada = new RegistroSaudeFontes(() => t6h);
+    saude6hPropagada.propagarNaoExecutadas(saudeCiclo3.paraJson(), ["cemaden"]);
+    const enviados6h = await reportarTransicoesSaudeSentry({
+      saudeAtual: saude6hPropagada,
+      saudeAnterior: saudeCiclo3.paraJson(),
+      relator: sentryFake,
+      dsn,
+      agora: t6h,
+    });
+    assert.equal(enviados6h, 1);
+    assert.equal(sentryFake.eventos[1].tags["transicao"], "persistencia_6h");
   },
 );
 

@@ -75,6 +75,7 @@ Deno.test("RelatorSentry: monta envelope valido, sanitiza cabecalhos sensiveis e
     corpoEnvelope = String(init?.body ?? "");
     const headers = new Headers(init?.headers);
     contentType = headers.get("content-type") ?? "";
+    assertEquals(init?.signal instanceof AbortSignal, true);
     return Promise.resolve(new Response("{}", { status: 200 }));
   };
 

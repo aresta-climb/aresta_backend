@@ -5,11 +5,14 @@ import { assertEquals, assertRejects } from "@std/assert";
 import http from "node:http";
 import {
   acumularBufferHistoricoClimaSupabase,
+  auditarSaudeInfraClimaSupabase,
   criarEstadoOrquestradorVazio,
   lerBufferHistoricoDiaSupabase,
+  lerCacheCadastroCemadenSupabase,
   lerEstadoOrquestradorSupabase,
   listarDatasBufferHistoricoSupabase,
   removerDatasBufferHistoricoSupabase,
+  salvarCacheCadastroCemadenSupabase,
   salvarEstadoOrquestradorSupabase,
 } from "./cliente_estado_orquestrador.ts";
 
@@ -154,6 +157,117 @@ Deno.test("cliente_estado_orquestrador: lê/salva estado privado, lista datas le
     await assertRejects(() => lerBufferHistoricoDiaSupabase(base, "sr", "2026-12-18"), Error, "HTTP 500");
     falharProximo = true;
     await assertRejects(() => removerDatasBufferHistoricoSupabase(base, "sr", ["2026-12-18"]), Error, "500");
+  } finally {
+    servidor.close();
+  }
+});
+
+Deno.test("cliente_estado_orquestrador: lê/salva cache_cadastro_cemaden e executa RPC auditar_saude_infra_clima sob Fail-Fast", async () => {
+  let cacheArmazenado: Record<string, unknown> | null = null;
+  let falhar = false;
+  let cursorRecebido = -1;
+
+  const servidor = http.createServer(async (req, res) => {
+    const u = new URL(req.url ?? "/", "http://127.0.0.1");
+    if (falhar) {
+      res.writeHead(500).end("erro banco");
+      return;
+    }
+    const pedacos: Uint8Array[] = [];
+    for await (const c of req) pedacos.push(c as Uint8Array);
+    const texto = Buffer.concat(pedacos).toString("utf-8");
+
+    if (u.pathname === "/rest/v1/cache_cadastro_cemaden" && req.method === "GET") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify(cacheArmazenado ? [cacheArmazenado] : []));
+      return;
+    }
+    if (u.pathname === "/rest/v1/rpc/salvar_cache_cadastro_cemaden") {
+      const p = JSON.parse(texto);
+      cacheArmazenado = {
+        chave: "principal",
+        atualizado_em: p.p_atualizado_em,
+        hash_picos: p.p_hash_picos,
+        ufs_alvo: p.p_ufs_alvo,
+        estacoes: p.p_estacoes,
+      };
+      res.writeHead(204).end();
+      return;
+    }
+    if (u.pathname === "/rest/v1/rpc/auditar_saude_infra_clima") {
+      const p = JSON.parse(texto);
+      cursorRecebido = p.p_ultimo_id_auditado;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          tamanho_banco_bytes: 123_456_789,
+          maior_id_http_response: 42,
+          falhas_http: [
+            {
+              id: 42,
+              status_code: 546,
+              timed_out: false,
+              error_msg: "",
+              content: '{"code":"WORKER_LIMIT","message":"CPUTime"}',
+              created: "2026-12-20T12:33:32.000Z",
+            },
+          ],
+        }),
+      );
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise<void>((r) => servidor.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${(servidor.address() as { port: number }).port}`;
+
+  try {
+    assertEquals(await lerCacheCadastroCemadenSupabase(base, "sr"), null);
+
+    await salvarCacheCadastroCemadenSupabase(base, "sr", {
+      atualizado_em: "2026-12-21T00:00:00.000Z",
+      hash_picos: "abc123",
+      ufs_alvo: ["MG", "PA"],
+      estacoes: [[3064, -19.85, -43.97, "MG", "Pampulha"]],
+    });
+
+    const relido = await lerCacheCadastroCemadenSupabase(base, "sr");
+    assertEquals(relido, {
+      atualizado_em: "2026-12-21T00:00:00.000Z",
+      hash_picos: "abc123",
+      ufs_alvo: ["MG", "PA"],
+      estacoes: [[3064, -19.85, -43.97, "MG", "Pampulha"]],
+    });
+
+    const auditoria = await auditarSaudeInfraClimaSupabase(base, "sr", 40);
+    assertEquals(cursorRecebido, 40);
+    assertEquals(auditoria.tamanho_banco_bytes, 123_456_789);
+    assertEquals(auditoria.maior_id_http_response, 42);
+    assertEquals(auditoria.falhas_http.length, 1);
+    assertEquals(auditoria.falhas_http[0].status_code, 546);
+
+    falhar = true;
+    await assertRejects(
+      () => lerCacheCadastroCemadenSupabase(base, "sr"),
+      Error,
+      "HTTP 500",
+    );
+    await assertRejects(
+      () =>
+        salvarCacheCadastroCemadenSupabase(base, "sr", {
+          atualizado_em: "2026-12-21T00:00:00.000Z",
+          hash_picos: "abc123",
+          ufs_alvo: [],
+          estacoes: [],
+        }),
+      Error,
+      "500",
+    );
+    await assertRejects(
+      () => auditarSaudeInfraClimaSupabase(base, "sr", 0),
+      Error,
+      "500",
+    );
   } finally {
     servidor.close();
   }

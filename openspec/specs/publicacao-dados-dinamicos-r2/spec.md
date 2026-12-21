@@ -7,7 +7,7 @@ Serializa e publica no bucket público Cloudflare R2 (`aresta-dinamico` / `dinam
 ## Requirements
 
 ### Requirement: Publicação R2 via S3 PutObject assinado com SigV4 nativo (RFC 3986)
-O sistema SHALL autenticar requisições `PUT` ao Cloudflare R2 com AWS Signature Version 4 calculada exclusivamente via Web Crypto API nativa do Deno, codificando cada segmento do `CanonicalURI` segundo RFC 3986 (incluindo `=` como `%3D`) e exigindo `R2_DINAMICO_ACCOUNT_ID`, `R2_DINAMICO_ACCESS_KEY_ID` e `R2_DINAMICO_SECRET_ACCESS_KEY` sob Fail-Fast.
+O sistema SHALL autenticar requisições `PUT` ao Cloudflare R2 com AWS Signature Version 4 via Web Crypto API nativa do Deno com cache da chave derivada por data UTC (`YYYYMMDD`), codificando cada segmento do `CanonicalURI` segundo RFC 3986 (`=` como `%3D`), aplicando `AbortSignal.timeout` em cada envio e exigindo credenciais R2 sob Fail-Fast.
 
 #### Scenario: Falha explícita por ausência de credenciais R2 após autenticação
 - **WHEN** uma requisição autorizada (`POST` com Bearer válido) executa sem `R2_DINAMICO_ACCOUNT_ID`, `R2_DINAMICO_ACCESS_KEY_ID` ou `R2_DINAMICO_SECRET_ACCESS_KEY`
@@ -15,7 +15,7 @@ O sistema SHALL autenticar requisições `PUT` ao Cloudflare R2 com AWS Signatur
 
 #### Scenario: Envio de objeto assinado com chaves contendo caracteres reservados
 - **WHEN** um objeto é publicado com chave simples (`v1/indice.binarypb`) ou com chave contendo `=` (`v1/previsoes/ano=2026/mes=12/dia=18/previsoes_2026-12-18.json.gz`)
-- **THEN** o sistema SHALL calcular o `CanonicalURI` codificando `=` como `%3D` em cada segmento, incluir `Authorization: AWS4-HMAC-SHA256 ...`, `x-amz-content-sha256` e os cabeçalhos de `Content-Type`/`Cache-Control` solicitados
+- **THEN** o sistema SHALL calcular o `CanonicalURI` codificando `=` como `%3D` em cada segmento, reutilizar a chave derivada SigV4 do dia UTC corrente, incluir `Authorization: AWS4-HMAC-SHA256 ...`, `x-amz-content-sha256` e os cabeçalhos de `Content-Type`/`Cache-Control` solicitados sob `AbortSignal.timeout`
 
 ### Requirement: Montagem e publicação do índice dinâmico global com consenso de 5 dias e ausência explícita
 O sistema SHALL montar e publicar `v1/indice.binarypb` (`IndiceDinamico`) a cada tick com estado ao vivo, `saude_fontes` consolidada (sem carimbos internos do Sentry) e `resumos_picos` contendo `arquivos` (`repeated ArtefatoDinamicoPico` tipado via `ROTA_OBTER_PREVISAO_PICO` somente quando houver SHA-256 confirmado) e consenso de 5 dias no fuso do pico (limiar `>= 1,0 mm/dia`, `NaN` para ausências).
@@ -25,11 +25,11 @@ O sistema SHALL montar e publicar `v1/indice.binarypb` (`IndiceDinamico`) a cada
 - **THEN** o sistema SHALL filtrar em `D+0` apenas horas `>= truncarParaHoraUtc(agora)`, contar em `modelos_com_chuva` modelos com acumulado `>= 1,0 mm`, gravar `NaN` em `ResumoDiaPrevisao` sem dados válidos e em `Chuva24hPicoDinamico.mm`/`distancia_km` quando ausentes (nunca `0`), preencher `arquivos` com `{ tipo: PREVISAO, caminho_relativo: "v1/picos/{pico_id}/previsao.binarypb", checksum_sha256 }` para o pico publicado e manter `arquivos: []` para o pico ainda sem previsão publicada
 
 ### Requirement: Publicação imediata de previsões detalhadas condicionada a confirmação de SHA-256
-O sistema SHALL montar `PrevisaoPicoDetalhada` em formato colunar UTC (séries ordenadas por `fonte_id`, alertas ordenados por `id_aviso`, `gerado_em` derivado do maior timestamp entre `coletado_em` das séries e `alertas_atualizados_em` atualizado apenas quando o conjunto de alertas mudar), publicar `v1/picos/{pico_id}/previsao.binarypb` quando o SHA-256 diferir do último checksum confirmado no R2 e atualizar `checksum_sha256_previsao_publicado` somente após `HTTP 200` confirmado.
+O sistema SHALL montar `PrevisaoPicoDetalhada` colunar UTC somente para picos com alteração de previsão ou alerta no tick (ou sem checksum publicado), publicar `v1/picos/{pico_id}/previsao.binarypb` e seu espelho YAML com concorrência controlada quando o SHA-256 diferir do confirmado no R2 e atualizar `checksum_sha256_previsao_publicado` somente após `HTTP 200` confirmado.
 
 #### Scenario: Supressão de escrita R2 em ticks sem mudança real de previsão ou alerta
-- **WHEN** ocorre um tick de tempo real ou uma re-coleta do INMET que mantém inalterado o conjunto de alertas de um pico
-- **THEN** o `alertas_atualizados_em` e o `checksum_sha256_previsao` SHALL permanecer idênticos ao checksum publicado e o sistema SHALL pular o `PutObject` de `v1/picos/{pico_id}/previsao.binarypb`
+- **WHEN** ocorre um tick de tempo real ou uma re-coleta do INMET que mantém inalterado o conjunto de alertas de um pico já publicado
+- **THEN** o sistema SHALL pular a re-serialização e o `PutObject` de `v1/picos/{pico_id}/previsao.binarypb`, mantendo `alertas_atualizados_em` e `checksum_sha256_previsao_publicado` idênticos
 
 #### Scenario: Falha de upload de previsão preserva checksum publicado anterior para retry
 - **WHEN** o `PutObject` de `v1/picos/{pico_id}/previsao.binarypb` ou do espelho `v1/picos/{pico_id}/previsao.yaml` falha com erro HTTP ou de rede

@@ -4,15 +4,19 @@
 import { decodificarIndice } from "../../../aresta_api/proto/generated/ts/indice.ts";
 import type { PicoCoordenada } from "./tipos_clima.ts";
 
+export const TIMEOUT_INDICE_CATALOGO_MS = 8_000;
+
 /**
  * Baixa `indice.binarypb` do servidor de catálogo Aresta e extrai todos os picos
  * com coordenadas geográficas válidas usando o decodificador gerado por `aresta_api`.
  */
 export async function buscarPicosDoIndiceProtobuf(
   urlIndice: string,
+  timeoutMs: number = TIMEOUT_INDICE_CATALOGO_MS,
 ): Promise<PicoCoordenada[]> {
   const resp = await fetch(urlIndice, {
     headers: { "User-Agent": "ArestaSupabaseClimaSync/2.0" },
+    signal: AbortSignal.timeout(timeoutMs),
   });
   if (!resp.ok) {
     throw new Error(`Falha HTTP ${resp.status} ao baixar ${urlIndice}`);

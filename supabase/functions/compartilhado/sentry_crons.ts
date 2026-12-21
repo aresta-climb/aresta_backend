@@ -14,6 +14,8 @@ export type {
   StatusCheckInSentry,
 };
 
+export const TIMEOUT_SENTRY_CRONS_PADRAO_MS = 5_000;
+
 /** Gera um identificador hexadecimal de 32 caracteres exigido pelo protocolo Sentry Crons. */
 export function gerarIdCheckInSentry(): string {
   return crypto.randomUUID().replace(/-/g, "");
@@ -71,6 +73,9 @@ export class RelatorSentryCrons implements InterfaceRelatorSentryCrons {
         method: "POST",
         headers: { "Content-Type": "application/x-sentry-envelope" },
         body: corpo,
+        signal: AbortSignal.timeout(
+          opcoes.timeoutMs ?? TIMEOUT_SENTRY_CRONS_PADRAO_MS,
+        ),
       });
       await resp.body?.cancel();
       return resp.ok;

@@ -31,9 +31,12 @@ export const SENSORES_NASA_FIRMS_VIIRS = [
   "VIIRS_NOAA21_NRT",
 ] as const;
 
+export const TIMEOUT_INCENDIOS_PADRAO_MS = 8_000;
+
 export interface OpcoesColetaIncendios {
   urlBaseNasaFirms?: string;
   urlBaseInpe?: string;
+  timeoutMs?: number;
 }
 
 interface FocoCalorSatelite {
@@ -61,6 +64,8 @@ export async function coletarIncendiosFlorestaisContornos(
   let fontePrimaria = "NASA_FIRMS_VIIRS_375M";
   let usarInpe = true;
 
+  const timeoutMs = opcoes.timeoutMs ?? TIMEOUT_INCENDIOS_PADRAO_MS;
+
   if (chaveNasaFirms.length > 0) {
     try {
       focosBrutos = await buscarFocosNasaFirmsViirs(
@@ -68,6 +73,7 @@ export async function coletarIncendiosFlorestaisContornos(
         chaveNasaFirms,
         opcoes.urlBaseNasaFirms ?? URL_NASA_FIRMS_AREA_CSV,
         saude,
+        timeoutMs,
       );
       usarInpe = false;
     } catch (erroNasa) {
@@ -84,6 +90,7 @@ export async function coletarIncendiosFlorestaisContornos(
       regioes,
       saude,
       opcoes.urlBaseInpe ?? URL_INPE_FOCOS_DIARIO_BR,
+      timeoutMs,
     );
   }
 
@@ -305,6 +312,7 @@ async function buscarFocosNasaFirmsViirs(
   chaveNasaFirms: string,
   urlBaseNasaFirms: string,
   saude?: RegistroSaudeFontes,
+  timeoutMs: number = TIMEOUT_INCENDIOS_PADRAO_MS,
 ): Promise<FocoCalorSatelite[]> {
   const focos: FocoCalorSatelite[] = [];
   const falhas: string[] = [];
@@ -317,6 +325,7 @@ async function buscarFocosNasaFirmsViirs(
         const url = `${urlBaseNasaFirms}/${encodeURIComponent(chaveNasaFirms)}/${sensor}/${bbox}/1`;
         const resp = await fetch(url, {
           headers: { "User-Agent": "ArestaSupabaseClimaSync/2.5" },
+          signal: AbortSignal.timeout(timeoutMs),
         });
         if (!resp.ok) {
           const corpo = (await resp.text()).trim().replace(/\s+/g, " ").slice(0, 120);
@@ -370,6 +379,7 @@ async function buscarFocosInpeBdQueimadas(
   regioes: RegiaoSinotica[],
   saude?: RegistroSaudeFontes,
   urlBaseInpe = URL_INPE_FOCOS_DIARIO_BR,
+  timeoutMs: number = TIMEOUT_INCENDIOS_PADRAO_MS,
 ): Promise<FocoCalorSatelite[]> {
   const agora = new Date();
   const datasUtc = [agora];
@@ -387,6 +397,7 @@ async function buscarFocosInpeBdQueimadas(
     try {
       resp = await fetch(url, {
         headers: { "User-Agent": "ArestaSupabaseClimaSync/2.4" },
+        signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (erro) {
       falhas.push(`${formatarDia(d)}: ${erro}`);

@@ -70,10 +70,28 @@ export function resolverFusoHorarioPico(picoId: string): string {
   return FUSO_POR_UF[match[1].toLowerCase()] ?? "America/Sao_Paulo";
 }
 
-function dataCivilNoFuso(instante: Date, fusoIana: string): string {
-  return new Intl.DateTimeFormat("en-CA", { timeZone: fusoIana }).format(
-    instante,
-  );
+const CACHE_FORMATADORES_DATA = new Map<string, Intl.DateTimeFormat>();
+
+function obterFormatadorDataCivil(fusoIana: string): Intl.DateTimeFormat {
+  let fmt = CACHE_FORMATADORES_DATA.get(fusoIana);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat("en-CA", { timeZone: fusoIana });
+    CACHE_FORMATADORES_DATA.set(fusoIana, fmt);
+  }
+  return fmt;
+}
+
+function dataCivilNoFusoMs(
+  instanteMs: number,
+  fusoIana: string,
+  cacheDatas?: Map<string, string>,
+): string {
+  const chave = `${fusoIana}:${instanteMs}`;
+  const emCache = cacheDatas?.get(chave);
+  if (emCache !== undefined) return emCache;
+  const formatada = obterFormatadorDataCivil(fusoIana).format(instanteMs);
+  cacheDatas?.set(chave, formatada);
+  return formatada;
 }
 
 function truncarParaHoraUtcMs(instante: Date): number {
@@ -216,9 +234,10 @@ export function calcularResumoDiasPrevisao(
   picoId: string,
   seriesPorFonte: Readonly<Record<string, SeriePrevisaoHistoricoR2>>,
   agora: Date,
+  cacheDatas: Map<string, string> = new Map(),
 ): ResumoDiaPrevisao[] {
   const fuso = resolverFusoHorarioPico(picoId);
-  const dataHoje = dataCivilNoFuso(agora, fuso);
+  const dataHoje = dataCivilNoFusoMs(agora.getTime(), fuso, cacheDatas);
   const horaAtualUtcMs = truncarParaHoraUtcMs(agora);
 
   const datasAlvo: string[] = [];
@@ -239,7 +258,7 @@ export function calcularResumoDiasPrevisao(
 
     for (let i = 0; i < serie.horizonte_horas; i++) {
       const instanteMs = inicioMs + i * passoMs;
-      const dataLocal = dataCivilNoFuso(new Date(instanteMs), fuso);
+      const dataLocal = dataCivilNoFusoMs(instanteMs, fuso, cacheDatas);
       if (!chuvasPorDia.has(dataLocal)) continue;
       // Em D+0, compara apenas horas restantes (>= hora atual UTC) entre modelos coletados em slots distintos
       if (dataLocal === dataHoje && instanteMs < horaAtualUtcMs) continue;
@@ -399,6 +418,7 @@ export function montarIndiceDinamicoCompleto(
       };
     });
 
+  const cacheDatasCivis = new Map<string, string>();
   const resumosPicos: ResumoDinamicoPico[] = [...entrada.picos]
     .sort((a, b) => a.id.localeCompare(b.id))
     .map((pico) => {
@@ -421,7 +441,12 @@ export function montarIndiceDinamicoCompleto(
         pico_id: pico.id,
         atualizado_em: estadoPico?.atualizado_em ?? "",
         alerta_inmet_maximo: calcularNivelMaximoAlertaInmet(alertas),
-        dias_previsao: calcularResumoDiasPrevisao(pico.id, series, entrada.agora),
+        dias_previsao: calcularResumoDiasPrevisao(
+          pico.id,
+          series,
+          entrada.agora,
+          cacheDatasCivis,
+        ),
         arquivos,
       };
     });

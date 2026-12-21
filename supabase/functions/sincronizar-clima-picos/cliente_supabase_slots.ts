@@ -14,10 +14,13 @@ import {
   ROTA_CONSULTAR_SNAPSHOTS_MALHA_VIARIA_PICOS,
 } from "../../../aresta_api/openapi/generated/ts/clima.ts";
 
+export const TIMEOUT_SUPABASE_PADRAO_MS = 10_000;
+
 /** Lê o snapshot de altimetria já consolidado no Supabase (`atual`, com fallback para `copia_seguranca`). */
 export async function lerAltimetriaExistenteSupabase(
   supabaseUrl: string,
   chaveServiceRole: string,
+  timeoutMs: number = TIMEOUT_SUPABASE_PADRAO_MS,
 ): Promise<Record<string, CotaAltimetricaDem>> {
   for (const slot of ["atual", "copia_seguranca"]) {
     const resp = await fetch(
@@ -28,6 +31,7 @@ export async function lerAltimetriaExistenteSupabase(
           Authorization: `Bearer ${chaveServiceRole}`,
           Accept: "application/json",
         },
+        signal: AbortSignal.timeout(timeoutMs),
       },
     );
     if (!resp.ok) {
@@ -52,6 +56,7 @@ export async function lerAltimetriaExistenteSupabase(
 export async function lerVersaoMalhaViariaSupabase(
   supabaseUrl: string,
   chaveServiceRole: string,
+  timeoutMs: number = TIMEOUT_SUPABASE_PADRAO_MS,
 ): Promise<string | null> {
   for (const slot of ["atual", "copia_seguranca"]) {
     const resp = await fetch(
@@ -62,6 +67,7 @@ export async function lerVersaoMalhaViariaSupabase(
           Authorization: `Bearer ${chaveServiceRole}`,
           Accept: "application/json",
         },
+        signal: AbortSignal.timeout(timeoutMs),
       },
     );
     if (!resp.ok) {
@@ -88,6 +94,7 @@ export async function lerVersaoMalhaViariaSupabase(
 export async function lerSaudeFontesAnteriorSupabase(
   supabaseUrl: string,
   chaveServiceRole: string,
+  timeoutMs: number = TIMEOUT_SUPABASE_PADRAO_MS,
 ): Promise<Record<string, EstadoFonteJson>> {
   for (const slot of ["atual", "copia_seguranca"]) {
     const resp = await fetch(
@@ -98,6 +105,7 @@ export async function lerSaudeFontesAnteriorSupabase(
           Authorization: `Bearer ${chaveServiceRole}`,
           Accept: "application/json",
         },
+        signal: AbortSignal.timeout(timeoutMs),
       },
     );
     if (!resp.ok) {
@@ -122,6 +130,7 @@ export async function lerHistoricoChuvaRecenteSupabase(
   supabaseUrl: string,
   chaveServiceRole: string,
   dataMinima: string,
+  timeoutMs: number = TIMEOUT_SUPABASE_PADRAO_MS,
 ): Promise<LinhaHistoricoChuvaPico[]> {
   const resp = await fetch(
     `${supabaseUrl}${ROTA_CONSULTAR_HISTORICO_CHUVA_PICOS}?data=gte.${dataMinima}&order=data.asc`,
@@ -131,6 +140,7 @@ export async function lerHistoricoChuvaRecenteSupabase(
         Authorization: `Bearer ${chaveServiceRole}`,
         Accept: "application/json",
       },
+      signal: AbortSignal.timeout(timeoutMs),
     },
   );
   if (!resp.ok) {
@@ -153,6 +163,7 @@ export async function chamarRotaRpcSupabase(
   chaveServiceRole: string,
   rotaRpc: string,
   parametros: unknown,
+  timeoutMs: number = TIMEOUT_SUPABASE_PADRAO_MS,
 ): Promise<void> {
   const resp = await fetch(`${supabaseUrl}${rotaRpc}`, {
     method: "POST",
@@ -162,6 +173,7 @@ export async function chamarRotaRpcSupabase(
       "Content-Type": "application/json",
     },
     body: JSON.stringify(parametros),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   if (!resp.ok) {
     const erroTxt = await resp.text();
