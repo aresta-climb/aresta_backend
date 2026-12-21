@@ -424,8 +424,8 @@ test(
       );
       // Princípio XI: deslocamento não medido DEVE ser 0 (jamais rumo ou velocidade inventados!)
       assert.equal(bolhas[0].fonte_deslocamento, "indisponivel");
-      assert.equal(bolhas[0].vento_kmh, 0);
-      assert.equal(bolhas[0].vento_rumo_graus, 0);
+      assert.equal(bolhas[0].deslocamento_kmh, 0);
+      assert.equal(bolhas[0].deslocamento_rumo_graus, 0);
     } finally {
       servidor.close();
     }

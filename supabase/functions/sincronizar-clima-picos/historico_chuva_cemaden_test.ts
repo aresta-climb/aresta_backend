@@ -5,13 +5,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   associarPluviometrosAosPicos,
+  contarPicosComChuvaRecente,
   dataCivilSaoPaulo,
   deslocarDataIso,
   horaCivilSaoPaulo,
   identificarPicosSobRadar,
   montarRegistrosHistoricoDiario,
   paraChuva24hJson,
-  projetarChuvaPorPicoLegada,
 } from "./historico_chuva_cemaden.ts";
 import type {
   EstacaoCadastradaCemaden,
@@ -214,7 +214,7 @@ test("historico_chuva_cemaden: fora da janela uma leitura válida não represent
   assert.equal(registro.estacao_id, 3064);
 });
 
-test("historico_chuva_cemaden: projeta chuva_por_pico legado apenas com dias medidos acima de zero dentro da janela de 5 dias", () => {
+test("historico_chuva_cemaden: conta picos distintos com chuva medida acima de zero na janela de 5 dias", () => {
   const historico: LinhaHistoricoChuvaPico[] = [
     {
       pico_id: CIPO.id,
@@ -231,7 +231,7 @@ test("historico_chuva_cemaden: projeta chuva_por_pico legado apenas com dias med
       registrado_em: "x",
     },
     {
-      pico_id: CIPO.id,
+      pico_id: BAU.id,
       data: "2026-12-09",
       status: "medido",
       mm: 22,
@@ -265,13 +265,7 @@ test("historico_chuva_cemaden: projeta chuva_por_pico legado apenas com dias med
     },
   ];
 
-  assert.deepEqual(projetarChuvaPorPicoLegada(historico, "2026-12-15"), {
-    [CIPO.id]: [
-      { data: "2026-12-10", mm: 15 },
-      { data: "2026-12-11", mm: 3.1 },
-      { data: "2026-12-14", mm: 8.2 },
-    ],
-  });
+  assert.equal(contarPicosComChuvaRecente(historico, "2026-12-15"), 1);
 });
 
 test("historico_chuva_cemaden: identifica picos dentro do contorno externo de bolhas de chuva ativas", () => {
@@ -280,8 +274,6 @@ test("historico_chuva_cemaden: identifica picos dentro do contorno externo de bo
     lat: -19.34,
     lon: -43.62,
     intensidade_mm_h: 3,
-    vento_rumo_graus: 0,
-    vento_kmh: 0,
     deslocamento_rumo_graus: 0,
     deslocamento_kmh: 0,
     fonte_deslocamento: "indisponivel",

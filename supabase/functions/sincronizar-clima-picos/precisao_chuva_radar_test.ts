@@ -227,7 +227,7 @@ test(
       });
 
       assert.equal(bolhas[0].fonte_deslocamento, "indisponivel");
-      assert.equal(bolhas[0].vento_kmh, 0);
+      assert.equal(bolhas[0].deslocamento_kmh, 0);
       assert.equal(
         bolhas.length,
         1,
@@ -406,9 +406,6 @@ test(
         bolha.deslocamento_kmh >= 20 && bolha.deslocamento_kmh <= 70,
         `velocidade ${bolha.deslocamento_kmh} fora da faixa plausível`,
       );
-      // Campos depreciados espelham o deslocamento medido
-      assert.equal(bolha.vento_rumo_graus, bolha.deslocamento_rumo_graus);
-      assert.equal(bolha.vento_kmh, bolha.deslocamento_kmh);
       assert.equal(saude.paraJson()["rainviewer"].status, "ok");
       assert.equal(saude.paraJson()["radar_quadro_anterior"], undefined);
     } finally {

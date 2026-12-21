@@ -3,12 +3,9 @@
 
 import {
   type CotaAltimetricaDem,
-  type EstadoFonteJson,
-  type LinhaEstadoClimaPicos,
   type LinhaHistoricoChuvaPico,
   type LinhaSnapshotAltimetriaPicos,
   type LinhaSnapshotMalhaViariaPicos,
-  ROTA_CONSULTAR_ESTADO_CLIMA_PICOS,
   ROTA_CONSULTAR_HISTORICO_CHUVA_PICOS,
   ROTA_CONSULTAR_SNAPSHOTS_ALTIMETRIA_PICOS,
   ROTA_CONSULTAR_SNAPSHOTS_MALHA_VIARIA_PICOS,
@@ -85,41 +82,6 @@ export async function lerVersaoMalhaViariaSupabase(
     }
   }
   return null;
-}
-
-/**
- * Lê a saúde das fontes gravada no snapshot anterior (`atual`, com fallback para `copia_seguranca`),
- * usada para alertar o Sentry apenas em transições de estado.
- */
-export async function lerSaudeFontesAnteriorSupabase(
-  supabaseUrl: string,
-  chaveServiceRole: string,
-  timeoutMs: number = TIMEOUT_SUPABASE_PADRAO_MS,
-): Promise<Record<string, EstadoFonteJson>> {
-  for (const slot of ["atual", "copia_seguranca"]) {
-    const resp = await fetch(
-      `${supabaseUrl}${ROTA_CONSULTAR_ESTADO_CLIMA_PICOS}?slot=eq.${slot}&select=saude_fontes&limit=1`,
-      {
-        headers: {
-          apikey: chaveServiceRole,
-          Authorization: `Bearer ${chaveServiceRole}`,
-          Accept: "application/json",
-        },
-        signal: AbortSignal.timeout(timeoutMs),
-      },
-    );
-    if (!resp.ok) {
-      throw new Error(
-        `Leitura de ${ROTA_CONSULTAR_ESTADO_CLIMA_PICOS} (${slot}) falhou: HTTP ${resp.status} ${await resp.text()}`,
-      );
-    }
-    const linhas = (await resp.json()) as LinhaEstadoClimaPicos[];
-    const saude = linhas[0]?.saude_fontes;
-    if (saude && typeof saude === "object" && Object.keys(saude).length > 0) {
-      return saude;
-    }
-  }
-  return {};
 }
 
 /**

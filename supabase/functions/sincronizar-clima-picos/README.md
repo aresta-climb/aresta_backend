@@ -42,7 +42,3 @@ Orquestrador declarativo único do pipeline climático do ecossistema Aresta Cli
 | `OPEN_METEO_PROXY_URL` | Não | — | URL do proxy reverso dedicado na VM GCP (fallback direto ao `api.open-meteo.com` se falhar) |
 | `OPEN_METEO_PROXY_TOKEN` | Não | — | Token Bearer enviado ao proxy dedicado na VM GCP |
 | `ARESTA_SERVING_INDICE_URL` | Não | `https://serving.arestaclimb.com/v4/indice.binarypb` | Catálogo oficial de coordenadas dos picos |
-
-## Convivência Temporária (`PEA-0017` §5)
-
-A rotação da tabela legada `estado_clima_picos` (`rotacionar_estado_clima_picos`) permanece ativa em paralelo à publicação no R2 apenas até o lançamento e adoção da nova versão do `aresta_app` consumindo `dinamico.arestaclimb.com/v1/indice.binarypb`.
