@@ -49,8 +49,7 @@ interface FocoCalorSatelite {
 /**
  * Coleta focos termais orbitais (`NASA FIRMS VIIRS 375m` em 3 satélites -> `INPE BDQueimadas`),
  * filtra anomalias industriais e zonas sob chuva observada (bolhas de radar/pluviômetros),
- * agrupa clusters genuínos de incêndio e extrai perímetros suavizados. Sem fonte observada de
- * vento (PEA-0015), a pluma de fumaça é sempre vertical (`vento_* = 0`).
+ * agrupa clusters genuínos de incêndio e extrai perímetros suavizados.
  */
 export async function coletarIncendiosFlorestaisContornos(
   picos: PicoCoordenada[],
@@ -278,9 +277,6 @@ export async function coletarIncendiosFlorestaisContornos(
       lon: cand.lonCentro,
       potencia_frp_mw: cand.potenciaTotalMw,
       total_focos: cand.totalFocosInternos,
-      // Campos depreciados (PEA-0015, Etapa 1): pluma vertical sem direção de vento
-      vento_rumo_graus: 0,
-      vento_kmh: 0,
       fonte_satelite: fontePrimaria,
       contorno_externo: cand.contornoSuave,
     };

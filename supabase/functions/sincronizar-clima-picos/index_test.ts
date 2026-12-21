@@ -7,13 +7,10 @@ import test from "node:test";
 import {
   type LinhaHistoricoChuvaPico,
   type ParametrosRegistrarHistoricoChuva,
-  type ParametrosRotacionarEstadoClima,
-  ROTA_CONSULTAR_ESTADO_CLIMA_PICOS,
   ROTA_CONSULTAR_HISTORICO_CHUVA_PICOS,
   ROTA_CONSULTAR_SNAPSHOTS_ALTIMETRIA_PICOS,
   ROTA_CONSULTAR_SNAPSHOTS_MALHA_VIARIA_PICOS,
   ROTA_REGISTRAR_HISTORICO_CHUVA_PICOS,
-  ROTA_ROTACIONAR_ESTADO_CLIMA_PICOS,
 } from "../../../aresta_api/openapi/generated/ts/clima.ts";
 import {
   decodificarIndiceDinamico,
@@ -253,7 +250,7 @@ test(
 
     const historico: LinhaHistoricoChuvaPico[] = [];
     const chamadasRegistrar: ParametrosRegistrarHistoricoChuva[] = [];
-    let ultimoEstado: ParametrosRotacionarEstadoClima | null = null;
+    let chamadasTabelaLegada = 0;
     let estadoOrquestrador: Record<string, unknown> | null = null;
     let cacheCemaden: Record<string, unknown> | null = null;
     let downloadsCadastroCemaden = 0;
@@ -311,8 +308,9 @@ test(
         json([{ versao_hash: hashViario }]);
         return;
       }
-      if (u.pathname === ROTA_CONSULTAR_ESTADO_CLIMA_PICOS) {
-        json(ultimoEstado ? [{ saude_fontes: ultimoEstado.p_saude_fontes }] : []);
+      if (u.pathname.includes("estado_clima_picos")) {
+        chamadasTabelaLegada++;
+        res.writeHead(410).end("Tabela legada removida (PEA-0017 Fase 2)");
         return;
       }
       if (u.pathname === ROTA_ESTADO_ORQUESTRADOR_CLIMA) {
@@ -405,11 +403,6 @@ test(
             historico.push(r);
           }
         }
-        res.writeHead(204).end();
-        return;
-      }
-      if (u.pathname === ROTA_ROTACIONAR_ESTADO_CLIMA_PICOS) {
-        ultimoEstado = JSON.parse(await lerCorpo(req)) as ParametrosRotacionarEstadoClima;
         res.writeHead(204).end();
         return;
       }
@@ -633,16 +626,18 @@ test(
       leituraCemaden = "16/12/26 03:10";
       const resp2 = await sincronizar();
       assert.equal(resp2.status, 200);
+      const json2 = await resp2.json();
       const pubPrevisaoDepois = r2Fake.publicacoes.filter((p) =>
         p.chave.endsWith("previsao.binarypb") || p.chave.endsWith("previsao.yaml")
       ).length;
       assert.equal(pubPrevisaoDepois, pubPrevisaoAntes);
-      // Cache de 24 h do CEMADEN evitou segundo download de 311_24.json e saúde usa apenas chaves canônicas
+      // Cache de 24 h do CEMADEN evitou segundo download de 311_24.json, tabela legada nunca é chamada e saúde usa apenas chaves canônicas
       assert.equal(downloadsCadastroCemaden, 1);
-      assert.equal(ultimoEstado!.p_saude_fontes.cemaden_pluviometros, undefined);
-      assert.equal(ultimoEstado!.p_saude_fontes.radar_rainviewer, undefined);
-      assert.equal(ultimoEstado!.p_saude_fontes.cemaden.status, "ok");
-      assert.equal(ultimoEstado!.p_saude_fontes.rainviewer.status, "parcial"); // catálogo de teste tem 1 quadro (sem quadro anterior)
+      assert.equal(chamadasTabelaLegada, 0);
+      assert.equal(json2.saude_fontes.cemaden_pluviometros, undefined);
+      assert.equal(json2.saude_fontes.radar_rainviewer, undefined);
+      assert.equal(json2.saude_fontes.cemaden.status, "ok");
+      assert.equal(json2.saude_fontes.rainviewer.status, "parcial"); // catálogo de teste tem 1 quadro (sem quadro anterior)
 
       // Ciclo 3 (dia seguinte 12:05Z): dispara flush diário de 2026-12-16 para o bucket privado aresta-clima-historico
       alertaInmetAtivo = false;
@@ -678,6 +673,7 @@ test(
       leituraCemaden = "17/12/26 18:50";
       const resp4FalhaPrev = await sincronizar();
       assert.equal(resp4FalhaPrev.status, 200);
+      const json4Falha = await resp4FalhaPrev.json();
       const checksumAposFalha = (
         estadoOrquestrador as unknown as {
           estado_picos: Record<string, { checksum_sha256_previsao_publicado: string }>;
@@ -685,7 +681,7 @@ test(
       ).estado_picos.br_mg_serra_do_cipo.checksum_sha256_previsao_publicado;
       assert.equal(checksumAposFalha, checksumAntesFalha);
       assert.equal(
-        ultimoEstado!.p_saude_fontes.publicacao_r2_dinamico.status,
+        json4Falha.saude_fontes.publicacao_r2_dinamico.status,
         "parcial",
       );
 
@@ -780,8 +776,6 @@ test(
             lat: -19.34,
             lon: -43.62,
             intensidade_mm_h: 2.0,
-            vento_rumo_graus: 90,
-            vento_kmh: 15,
             deslocamento_rumo_graus: 90,
             deslocamento_kmh: 15,
             fonte_deslocamento: "radar",
@@ -802,7 +796,6 @@ test(
       estado_picos: {},
     };
     const bufferPorData = new Map<string, Record<string, unknown>>();
-    let ultimoEstadoRotacionado: ParametrosRotacionarEstadoClima | null = null;
 
     const lerCorpo = (req: http.IncomingMessage) =>
       new Promise<string>((resolve) => {
@@ -870,20 +863,11 @@ test(
         json([{ versao_hash: hashViario }]);
         return;
       }
-      if (u.pathname === ROTA_CONSULTAR_ESTADO_CLIMA_PICOS) {
-        json([]);
-        return;
-      }
       if (u.pathname === ROTA_CONSULTAR_HISTORICO_CHUVA_PICOS) {
         json([]);
         return;
       }
       if (u.pathname === ROTA_REGISTRAR_HISTORICO_CHUVA_PICOS) {
-        res.writeHead(204).end();
-        return;
-      }
-      if (u.pathname === ROTA_ROTACIONAR_ESTADO_CLIMA_PICOS) {
-        ultimoEstadoRotacionado = JSON.parse(await lerCorpo(req));
         res.writeHead(204).end();
         return;
       }
@@ -1010,9 +994,10 @@ test(
       falharEstadoOrq = false;
       const r2Ok = await executar();
       assert.equal(r2Ok.status, 200);
-      assert.equal(ultimoEstadoRotacionado!.p_bolhas_chuva.length, 1); // cache preservado!
-      assert.equal(ultimoEstadoRotacionado!.p_saude_fontes.rainviewer.status, "falha");
-      assert.equal(ultimoEstadoRotacionado!.p_saude_fontes.nasa_firms_inpe.status, "parcial");
+      const jsonR2Ok = await r2Ok.json();
+      assert.equal(jsonR2Ok.bolhas_ativas, 1); // cache preservado!
+      assert.equal(jsonR2Ok.saude_fontes.rainviewer.status, "falha");
+      assert.equal(jsonR2Ok.saude_fontes.nasa_firms_inpe.status, "parcial");
 
       const tickHoje = (
         bufferPorData.get("2026-12-16") as {
@@ -1055,21 +1040,24 @@ test(
         open_meteo_gem: "2026-12-16T04:05:00.000Z",
       };
       estadoOrq.ultimo_quadro_pardig_utc = "2026-12-15T23:30:00.000Z";
-      relogioAtual = new Date("2026-12-16T04:10:00.000Z"); // rainviewer ainda em backoff (até 04:15)
+      relogioAtual = new Date("2026-12-16T04:10:00.000Z"); // rainviewer ainda em backoff (até 04:14)
       const r3Falhas = await executar();
       assert.equal(r3Falhas.status, 200);
+      const jsonR3Falhas = await r3Falhas.json();
       assert.equal(
-        ultimoEstadoRotacionado!.p_saude_fontes.publicacao_r2_dinamico.status,
+        jsonR3Falhas.saude_fontes.publicacao_r2_dinamico.status,
         "falha",
       );
       assert.equal(
-        ultimoEstadoRotacionado!.p_saude_fontes.arquivamento_r2_historico.status,
+        jsonR3Falhas.saude_fontes.arquivamento_r2_historico.status,
         "falha",
       );
-      // Cache de chuva_24h_por_pico preservado na falha do CEMADEN
+      // Cache de chuva_24h_por_pico preservado na falha do CEMADEN no estado do orquestrador
       assert.equal(
-        (ultimoEstadoRotacionado!.p_chuva_24h_por_pico as Record<string, { status: string; mm?: number }>)
-          .br_mg_serra_do_cipo.mm,
+        (
+          (estadoOrq.cache_estado_tempo_real as Record<string, unknown>)
+            .chuva_24h_por_pico as Record<string, { status: string; mm?: number }>
+        ).br_mg_serra_do_cipo.mm,
         9.5,
       );
       const backoffs = estadoOrq.backoff_por_fonte as Record<string, unknown>;

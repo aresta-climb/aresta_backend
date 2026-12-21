@@ -354,9 +354,6 @@ export async function coletarContornosChuvaAoVivo(
         lat: latCentro,
         lon: lonCentro,
         intensidade_mm_h: arredondar(picoMmH, 2),
-        // Campos depreciados (PEA-0015, Etapa 1): espelham o deslocamento medido pelo radar
-        vento_rumo_graus: deslocamento.rumoGraus,
-        vento_kmh: deslocamento.velocidadeKmh,
         deslocamento_rumo_graus: deslocamento.rumoGraus,
         deslocamento_kmh: deslocamento.velocidadeKmh,
         fonte_deslocamento: deslocamento.fonte,

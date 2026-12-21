@@ -194,9 +194,6 @@ test(
       assert.equal(bolhas.length, 1);
       // Potência deduplicada: max(18.0, 24.5) + 16.5 = 41.0 MW (sem somar 18.0 + 24.5!)
       assert.equal(bolhas[0].potencia_frp_mw, 41.0);
-      // Sem fonte observada de vento (PEA-0015), a pluma é vertical: nunca inventa 270° / 14 km/h
-      assert.equal(bolhas[0].vento_kmh, 0);
-      assert.equal(bolhas[0].vento_rumo_graus, 0);
     } finally {
       servidor.close();
     }

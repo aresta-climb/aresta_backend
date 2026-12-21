@@ -56,7 +56,6 @@ test(
       assert.equal(pontoEmPoligono(-43.94, -19.92, bolhas[0].contorno_externo), true);
       assert.equal(bolhas[0].fonte_deslocamento, "indisponivel");
       assert.equal(bolhas[0].deslocamento_kmh, 0);
-      assert.equal(bolhas[0].vento_kmh, 0);
       assert.equal(saude.possuiFalha("rainviewer"), true);
       assert.equal(saude.paraJson()["radar_rainviewer"], undefined);
       assert.deepEqual(observacoesRadar.bh_curral, {

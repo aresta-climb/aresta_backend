@@ -14,18 +14,15 @@
 //    `v1/indice.binarypb` no bucket R2 público `aresta-dinamico` (`dinamico.arestaclimb.com`).
 // 6. Acumula `buffer_historico_clima_diario` e fecha diariamente `.json.gz` imutáveis no bucket
 //    R2 privado `aresta-clima-historico` (`08:00`–`12:00 UTC`, proteção de retenção de 7 dias).
-// 7. Mantém temporariamente `rotacionar_estado_clima_picos` em paralelo até a adoção do novo app.
 
 import {
   type EstadoFonteJson,
   type LinhaHistoricoChuvaPico,
   type ParametrosRegistrarHistoricoChuva,
   type ParametrosRotacionarAltimetria,
-  type ParametrosRotacionarEstadoClima,
   type ParametrosRotacionarMalhaViaria,
   type RespostaSincronizarClimaPicos,
   ROTA_REGISTRAR_HISTORICO_CHUVA_PICOS,
-  ROTA_ROTACIONAR_ESTADO_CLIMA_PICOS,
   ROTA_ROTACIONAR_SNAPSHOT_ALTIMETRIA_PICOS,
   ROTA_ROTACIONAR_SNAPSHOT_MALHA_VIARIA_PICOS,
 } from "../../../aresta_api/openapi/generated/ts/clima.ts";
@@ -78,12 +75,12 @@ import { coletarPrevisaoOpenMeteo } from "./coletor_previsao_open_meteo.ts";
 import { coletarContornosChuvaAoVivo } from "./fusao_contornos_chuva.ts";
 import {
   associarPluviometrosAosPicos,
+  contarPicosComChuvaRecente,
   dataCivilSaoPaulo,
   deslocarDataIso,
   identificarPicosSobRadar,
   montarRegistrosHistoricoDiario,
   paraChuva24hJson,
-  projetarChuvaPorPicoLegada,
 } from "./historico_chuva_cemaden.ts";
 import { coletarIncendiosFlorestaisContornos } from "./incendios_satelite.ts";
 import { buscarPicosDoIndiceProtobuf } from "./leitor_indice_catalogo.ts";
@@ -716,7 +713,7 @@ export function criarManipuladorSincronizarClimaPicos(
         saude.registrarFalha("historico_cemaden", erroHistorico);
       }
 
-      const chuvaPorPico = projetarChuvaPorPicoLegada(
+      const picosComChuvaRecente = contarPicosComChuvaRecente(
         historicoRecente,
         dataLocalHoje,
       );
@@ -1282,23 +1279,6 @@ export function criarManipuladorSincronizarClimaPicos(
       const saudeJson = saude.paraJson();
       estadoOrq.saude_fontes = saudeJson;
 
-      // Convivência temporária autorizada (PEA-0017 §5): rotaciona estado_clima_picos até adoção do novo app
-      const payloadClima: ParametrosRotacionarEstadoClima = {
-        p_gerado_em: geradoEm,
-        p_bolhas_chuva: bolhasChuva,
-        p_chuva_por_pico: chuvaPorPico,
-        p_chuva_24h_por_pico: chuva24hPorPico,
-        p_picos_sob_radar: picosSobRadar,
-        p_bolhas_incendio: bolhasIncendio,
-        p_saude_fontes: saudeJson,
-      };
-      await chamarRotaRpcSupabase(
-        supabaseUrl,
-        chaveServiceRole,
-        ROTA_ROTACIONAR_ESTADO_CLIMA_PICOS,
-        payloadClima,
-      );
-
       await salvarEstadoOrquestradorSupabase(
         supabaseUrl,
         chaveServiceRole,
@@ -1329,7 +1309,7 @@ export function criarManipuladorSincronizarClimaPicos(
         malha_viaria_rotacionada: malhaViariaRotacionada,
         bolhas_ativas: bolhasChuva.length,
         bolhas_incendio_ativas: bolhasIncendio.length,
-        picos_com_chuva_recente: Object.keys(chuvaPorPico).length,
+        picos_com_chuva_recente: picosComChuvaRecente,
         picos_sem_pluviometro: picosSemPluviometro,
         dias_historico_registrados: diasHistoricoRegistrados,
         fontes_degradadas: saude.fontesDegradadas(),

@@ -3,8 +3,8 @@
 
 /**
  * Regras puras do histórico de chuva observada (PEA-0015): associação pluviômetro-pico,
- * acumulado de 24 h, fechamento diário à meia-noite de São Paulo, picos sob células de radar
- * e projeção dos campos legados da Etapa 1. Nenhum dia não medido é convertido em `0 mm`.
+ * acumulado de 24 h, fechamento diário à meia-noite de São Paulo e picos sob células de radar.
+ * Nenhum dia não medido é convertido em `0 mm`.
  */
 
 import { arredondar, pontoEmPoligono } from "./geometria_contornos.ts";
@@ -15,7 +15,6 @@ import type {
 import type {
   BolhaChuvaJson,
   Chuva24hPicoJson,
-  EventoChuvaJson,
   LinhaHistoricoChuvaPico,
   PicoCoordenada,
 } from "./tipos_clima.ts";
@@ -203,32 +202,28 @@ export function montarRegistrosHistoricoDiario(entrada: {
 }
 
 /**
- * Projeta o campo depreciado `chuva_por_pico` (Etapa 1) apenas com dias `medido` e `mm > 0`
- * dentro de `[dataHoje - dias, dataHoje]`, para versões antigas do app.
+ * Conta quantos picos distintos registraram chuva medida (`status = medido` e `mm > 0`)
+ * dentro da janela recente `[dataHoje - dias, dataHoje]`.
  */
-export function projetarChuvaPorPicoLegada(
+export function contarPicosComChuvaRecente(
   historico: ReadonlyArray<LinhaHistoricoChuvaPico>,
   dataHoje: string,
   dias = 5,
-): Record<string, EventoChuvaJson[]> {
+): number {
   const dataMinima = deslocarDataIso(dataHoje, -dias);
-  const resultado: Record<string, EventoChuvaJson[]> = {};
+  const picosComChuva = new Set<string>();
   for (const linha of historico) {
     if (
-      linha.status !== "medido" ||
-      linha.mm === undefined ||
-      linha.mm <= 0 ||
-      linha.data < dataMinima ||
-      linha.data > dataHoje
+      linha.status === "medido" &&
+      linha.mm !== undefined &&
+      linha.mm > 0 &&
+      linha.data >= dataMinima &&
+      linha.data <= dataHoje
     ) {
-      continue;
+      picosComChuva.add(linha.pico_id);
     }
-    (resultado[linha.pico_id] ??= []).push({ data: linha.data, mm: linha.mm });
   }
-  for (const eventos of Object.values(resultado)) {
-    eventos.sort((a, b) => a.data.localeCompare(b.data));
-  }
-  return resultado;
+  return picosComChuva.size;
 }
 
 /** Identificadores dos picos cobertos pelo contorno externo de alguma bolha de chuva ativa. */
