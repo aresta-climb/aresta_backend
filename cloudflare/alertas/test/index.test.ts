@@ -3,8 +3,11 @@
 
 import {
   assertEquals,
+  assertRejects,
   assertStringIncludes,
 } from "https://deno.land/std@0.224.0/assert/mod.ts";
+import { RelatorSentryFake } from "../../../supabase/functions/compartilhado/relator_sentry_fake.ts";
+import { RelatorSentryCronsFake } from "../../../supabase/functions/compartilhado/sentry_crons_fake.ts";
 import {
   ClienteDiscordFake,
   ClienteGithubAppFake,
@@ -30,6 +33,7 @@ import worker, {
   ClienteSentryHttp,
   ClienteWahaHttp,
   FilaRetentativasKv,
+  executarCronAlertas,
   processarFilaRetentativas,
   sanitizarEventoProprioSentry,
 } from "../src/index.ts";
@@ -2363,4 +2367,71 @@ Deno.test("ClienteGithubAppHttp: reverifica KV e listagem fortemente consistente
     janelaSupressaoDuplicataMs: 120_000,
   });
   assertEquals(resRelogioReal.acaoRealizada, "ignorada_duplicata_recente");
+});
+
+Deno.test("alertas-worker: scheduled emite check-ins Sentry Crons (in_progress -> ok) em execucao saudavel", async () => {
+  const relatorCronsFake = new RelatorSentryCronsFake();
+  const filaFake = new FilaRetentativasFake();
+  const env: AmbienteAlertas = {
+    ...criarAmbientePadrao(),
+    SENTRY_DSN: "https://chave@o123.ingest.sentry.io/456",
+    SENTRY_ENVIRONMENT: "producao",
+    filaRetentativas: filaFake,
+    relatorSentryCrons: relatorCronsFake,
+  };
+
+  await (worker as any).scheduled(
+    { cron: "*/5 * * * *", scheduledTime: Date.now() },
+    env,
+    { waitUntil: () => {} },
+  );
+
+  assertEquals(relatorCronsFake.checkIns.length, 2);
+  assertEquals(relatorCronsFake.checkIns[0].monitorSlug, "aresta-alertas-worker");
+  assertEquals(relatorCronsFake.checkIns[0].status, "in_progress");
+  assertEquals(relatorCronsFake.checkIns[0].expressaoCron, "*/5 * * * *");
+  assertEquals(relatorCronsFake.checkIns[1].status, "ok");
+  assertEquals(
+    relatorCronsFake.checkIns[1].checkInId,
+    relatorCronsFake.checkIns[0].checkInId,
+  );
+  assertEquals(
+    typeof relatorCronsFake.checkIns[1].duracaoSegundos,
+    "number",
+  );
+});
+
+Deno.test("alertas-worker: executarCronAlertas reporta erro ao Sentry, emite check-in error e relanca excecao em falha", async () => {
+  const relatorCronsFake = new RelatorSentryCronsFake();
+  const relatorSentryFake = new RelatorSentryFake();
+  const filaComFalha = {
+    enfileirar: () => Promise.resolve(),
+    listarPendentes: () => Promise.reject(new Error("KV indisponivel")),
+    remover: () => Promise.resolve(),
+  };
+  const env: AmbienteAlertas = {
+    ...criarAmbientePadrao(),
+    SENTRY_DSN: "https://chave@o123.ingest.sentry.io/456",
+    SENTRY_CRONS_MONITOR_SLUG: "alertas-custom-cron",
+    filaRetentativas: filaComFalha,
+    relatorSentry: relatorSentryFake,
+    relatorSentryCrons: relatorCronsFake,
+  };
+
+  await assertRejects(
+    () => executarCronAlertas(env, { cron: "*/5 * * * *" }),
+    Error,
+    "KV indisponivel",
+  );
+
+  assertEquals(relatorSentryFake.eventos.length, 1);
+  assertEquals(relatorSentryFake.eventos[0].servico, "aresta-alertas-worker");
+  assertEquals(relatorCronsFake.checkIns.length, 2);
+  assertEquals(relatorCronsFake.checkIns[0].monitorSlug, "alertas-custom-cron");
+  assertEquals(relatorCronsFake.checkIns[0].status, "in_progress");
+  assertEquals(relatorCronsFake.checkIns[1].status, "error");
+  assertEquals(
+    relatorCronsFake.checkIns[1].checkInId,
+    relatorCronsFake.checkIns[0].checkInId,
+  );
 });

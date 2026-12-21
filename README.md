@@ -10,7 +10,7 @@ Este repositório contém a infraestrutura de backend e as Edge Functions do **A
 2. **Sistema de Feedback In-App**:
    - `app-feedback`: Processamento seguro de relatórios, capturas de tela e diagnósticos do app móvel (com validação via Firebase App Check) para abertura de Issues no GitHub e persistência restrita no Supabase.
 3. **Clima Regional, Incêndios, Altimetria SRTM, Malha Viária e Contas/Comunidade**:
-   - `sincronizar-clima-picos`: Coletor servidor-a-servidor acionado a cada 10 minutos (`3-59/10 * * * *` via `pg_cron` + `pg_net`) que funde apenas observações físicas — radar Doppler (`RainViewer`, com o deslocamento das células medido entre quadros) e pluviômetros (`CEMADEN`, com fechamento diário em `historico_chuva_picos`) —, focos termais orbitais (`NASA FIRMS` / `INPE`), altimetria DEM `30m` (`NASA SRTM`) e rodovias pavimentadas (`OpenStreetMap`), rotacionando atomicamente `atual` $\rightarrow$ `copia_seguranca` em `estado_clima_picos`, `snapshots_altimetria_picos` e `snapshots_malha_viaria_picos` (contratos em `aresta_api/openapi/clima.yaml`).
+   - `sincronizar-clima-picos`: Coletor servidor-a-servidor acionado a cada 10 minutos (`3-59/10 * * * *` via `pg_cron` + `pg_net`) que funde observações físicas — radar Doppler (`RainViewer`), pluviômetros (`CEMADEN`, com cache diário de cadastro em `cache_cadastro_cemaden` e histórico em `historico_chuva_picos`), focos termais (`NASA FIRMS` / `INPE`), previsões multimodelo (`Open-Meteo` via proxy dedicado na VM GCP + `Met Norway`), alertas `INMET`, satélite `PARDIG-NRT`, altimetria DEM `30m` (`NASA SRTM`) e rodovias pavimentadas (`OpenStreetMap`), publicando `v1/indice.binarypb` e `v1/picos/{pico_id}/previsao.binarypb` no Cloudflare R2 (`dinamico.arestaclimb.com`, contratos em `aresta_api/openapi/{clima,clima_dinamico}.yaml`).
    - Esquemas PostgreSQL/RLS e PowerSync (`supabase/migrations/` e `supabase/powersync_sync_rules.yaml`): tabelas `perfis`, `cadenas`, `fila_interacoes`, bucket `avatars` e RPC `excluir_minha_conta` (contratos em `aresta_api/openapi/{perfil,caderneta,interacoes_comunidade}.yaml`).
 4. **Cloudflare Workers em Borda (`cloudflare/`)**:
    - `catalogo` (`catalogo.arestaclimb.com`): Sincronização incremental (Delta Squash) do catálogo SQLite (`catalogo.db`) via Cloudflare D1.
@@ -27,11 +27,12 @@ Este repositório contém a infraestrutura de backend e as Edge Functions do **A
 ```text
 cloudflare/
 ├── alertas/              # Worker roteador de alertas em 3 canais: ntfy + Discord + WAHA + fallback Resend (alertas.arestaclimb.com)
-│   └── infra/            # Docker Compose da VM GCP e2-micro (ntfy + WAHA + Cloudflare Tunnel)
 ├── app-links/            # Worker de App Links, OpenGraph SSR e Umami (aresta.cc)
 ├── catalogo/             # Worker de Delta Sync do catálogo SQLite (catalogo.arestaclimb.com)
 ├── feedback/             # Worker de proxy de anexos de feedback (feedback.arestaclimb.com)
 └── previa/               # Worker de prévia de Pull Requests (previa.arestaclimb.com)
+gcp/
+└── vm-servicos/          # Docker Compose da VM dedicada GCP (ntfy + WAHA + proxy Open-Meteo Brotli + Cloudflare Tunnel + monitor-saude Sentry)
 docs/
 └── acompanhamento_alertas_celular.md # Instruções públicas para acompanhar alertas no celular via ntfy e Discord
 supabase/
@@ -92,7 +93,7 @@ As Edge Functions utilizam as seguintes variáveis de ambiente:
 Conforme estabelecido em nossos [Princípios de Engenharia](AGENTS.md), seguimos TDD com testes orientados a comportamento e 100% de cobertura. Para rodar todos os testes unitários, de integração e de conformidade SPDX (incluindo Supabase Edge Functions e Cloudflare Workers):
 
 ```bash
-deno test -A --config supabase/functions/deno.json supabase/functions/ cloudflare/alertas/test/ cloudflare/app-links/test/ cloudflare/catalogo/test/ cloudflare/feedback/test/ cloudflare/fixalog/test/ cloudflare/previa/test/
+deno test -A --config supabase/functions/deno.json supabase/functions/ gcp/vm-servicos/ cloudflare/alertas/test/ cloudflare/app-links/test/ cloudflare/catalogo/test/ cloudflare/feedback/test/ cloudflare/fixalog/test/ cloudflare/previa/test/
 ```
 
 ---

@@ -78,6 +78,11 @@ import {
   relatarErroSentry,
   relatorSentryPadrao,
 } from "../../../supabase/functions/compartilhado/relator_sentry.ts";
+import {
+  enviarCheckInSentryCrons,
+  gerarIdCheckInSentry,
+  type InterfaceRelatorSentryCrons,
+} from "../../../supabase/functions/compartilhado/sentry_crons.ts";
 import * as Sentry from "@sentry/cloudflare";
 
 export interface KvNamespaceCompativel {
@@ -118,6 +123,8 @@ export interface AmbienteAlertas {
   EMAIL_REMETENTE_ALERTA?: string;
   EMAIL_DESTINATARIO_FALLBACK?: string;
   SENTRY_DSN?: string;
+  SENTRY_ENVIRONMENT?: string;
+  SENTRY_CRONS_MONITOR_SLUG?: string;
   ATRASO_REVERIFICACAO_EVENT_ALERT_MS?: number;
   JANELA_SUPRESSAO_DUPLICATA_SENTRY_MS?: number;
   FILA_RETENTATIVAS_ALERTAS?: KvNamespaceCompativel;
@@ -130,6 +137,7 @@ export interface AmbienteAlertas {
   verificadorLojas?: InterfaceVerificadorLojasPublicacao;
   filaRetentativas?: InterfaceFilaRetentativas;
   relatorSentry?: InterfaceRelatorSentry;
+  relatorSentryCrons?: InterfaceRelatorSentryCrons;
 }
 
 const CABECALHOS_PADRAO: Record<string, string> = {
@@ -2694,6 +2702,74 @@ export interface ContextoExecucaoAlertas {
   waitUntil(promessa: Promise<unknown>): void;
 }
 
+/**
+ * Executa o gatilho agendado (`scheduled`) do Worker com monitoramento Sentry Crons
+ * (`in_progress` -> `ok`/`error`) e reporte Fail-Fast de exceções não tratadas ao Sentry.
+ */
+export async function executarCronAlertas(
+  env: AmbienteAlertas,
+  controller?: { cron?: string },
+): Promise<void> {
+  const inicioMs = Date.now();
+  const monitorSlug = env.SENTRY_CRONS_MONITOR_SLUG?.trim() || "aresta-alertas-worker";
+  const ambiente = env.SENTRY_ENVIRONMENT?.trim() || "producao";
+  const expressaoCron = controller?.cron || "*/5 * * * *";
+  const checkInId = gerarIdCheckInSentry();
+
+  await enviarCheckInSentryCrons(
+    {
+      dsn: env.SENTRY_DSN,
+      monitorSlug,
+      checkInId,
+      status: "in_progress",
+      ambiente,
+      expressaoCron,
+    },
+    env.relatorSentryCrons,
+  );
+
+  try {
+    await processarFilaRetentativas(env);
+    const duracaoSegundos = Math.max(0, Date.now() - inicioMs) / 1000;
+    await enviarCheckInSentryCrons(
+      {
+        dsn: env.SENTRY_DSN,
+        monitorSlug,
+        checkInId,
+        status: "ok",
+        ambiente,
+        duracaoSegundos,
+      },
+      env.relatorSentryCrons,
+    );
+  } catch (erro) {
+    await relatarErroSentry(
+      erro,
+      {
+        dsn: env.SENTRY_DSN,
+        servico: "aresta-alertas-worker",
+        ambiente,
+        nivel: "error",
+        tags: { origem: "scheduled" },
+      },
+      env.relatorSentry ?? relatorSentryPadrao,
+    );
+    const duracaoSegundos = Math.max(0, Date.now() - inicioMs) / 1000;
+    await enviarCheckInSentryCrons(
+      {
+        dsn: env.SENTRY_DSN,
+        monitorSlug,
+        checkInId,
+        status: "error",
+        ambiente,
+        duracaoSegundos,
+      },
+      env.relatorSentryCrons,
+    );
+    throw erro;
+  }
+}
+
 export default Sentry.withSentry(
   (env: AmbienteAlertas) => ({
     dsn: env.SENTRY_DSN,
@@ -2709,8 +2785,8 @@ export default Sentry.withSentry(
       ctx?.waitUntil?.(promessa);
       return promessa;
     },
-    scheduled(_controller: any, env: AmbienteAlertas): Promise<void> {
-      return processarFilaRetentativas(env);
+    scheduled(controller: any, env: AmbienteAlertas): Promise<void> {
+      return executarCronAlertas(env, controller);
     },
   },
 );

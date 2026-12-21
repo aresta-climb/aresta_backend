@@ -191,6 +191,26 @@ for (const nomeWorker of ["alertas", "app-links", "catalogo", "feedback", "fixal
   });
 }
 
+Deno.test("validador_cabecalhos_spdx: escopo gcp em gcp/vm-servicos possui cabecalho SPDX MPL-2.0", async () => {
+  const semSpdx = await validarCabecalhosSpdxRepositorio(
+    `${RAIZ_REPOSITORIO}/gcp/vm-servicos`,
+  );
+  assertEquals(semSpdx, []);
+});
+
+Deno.test("validador_cabecalhos_spdx: workflow deploy-gcp.yml valida testes e docker compose antes de deploy via IAP preservando .env", async () => {
+  const conteudoWorkflow = await Deno.readTextFile(
+    `${RAIZ_REPOSITORIO}/.github/workflows/deploy-gcp.yml`,
+  );
+  assertStringIncludes(conteudoWorkflow, 'gcp/vm-servicos/**');
+  assertStringIncludes(conteudoWorkflow, "deno test -A --config supabase/functions/deno.json gcp/vm-servicos/");
+  assertStringIncludes(conteudoWorkflow, "docker compose");
+  assertStringIncludes(conteudoWorkflow, "--env-file gcp/vm-servicos/.env.example");
+  assertStringIncludes(conteudoWorkflow, "google-github-actions/auth@v2");
+  assertStringIncludes(conteudoWorkflow, "--tunnel-through-iap");
+  assertStringIncludes(conteudoWorkflow, "docker compose up -d --build --remove-orphans");
+});
+
 Deno.test("validador_cabecalhos_spdx: todos os arquivos de codigo, migracoes SQL e workflows do repositorio possuem cabecalho SPDX MPL-2.0", async () => {
   const arquivosSemSpdx = await validarCabecalhosSpdxRepositorio(RAIZ_REPOSITORIO);
   assertEquals(

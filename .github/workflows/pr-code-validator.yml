@@ -87,6 +87,31 @@ jobs:
           deno test -A --config supabase/functions/deno.json \
             "cloudflare/${{ matrix.worker }}/test/"
 
+  testar-gcp-infra:
+    name: Testar Infraestrutura GCP (gcp/vm-servicos)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Setup Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Testar SPDX, Monitor de Saúde e Docker Compose
+        run: |
+          deno test -A --config supabase/functions/deno.json \
+            --filter "/escopo gcp|deploy-gcp/" \
+            supabase/functions/compartilhado/validador_cabecalhos_spdx_test.ts
+          deno test -A --config supabase/functions/deno.json gcp/vm-servicos/
+          docker compose \
+            -f gcp/vm-servicos/docker-compose.yml \
+            --env-file gcp/vm-servicos/.env.example \
+            config -q
+
   validacao-geral:
     name: Validação Geral do Backend (PR)
     runs-on: ubuntu-latest
@@ -95,6 +120,7 @@ jobs:
       - governanca
       - testar-supabase-functions
       - testar-cloudflare-workers
+      - testar-gcp-infra
     if: always()
     steps:
       - name: Verificar Resultado de Todos os Jobs
@@ -102,9 +128,10 @@ jobs:
           RES_GOV: ${{ needs.governanca.result }}
           RES_FN: ${{ needs.testar-supabase-functions.result }}
           RES_WK: ${{ needs.testar-cloudflare-workers.result }}
+          RES_GCP: ${{ needs.testar-gcp-infra.result }}
         run: |
-          echo "governanca=$RES_GOV | supabase-functions=$RES_FN | cloudflare-workers=$RES_WK"
-          if [ "$RES_GOV" != "success" ] || [ "$RES_FN" != "success" ] || [ "$RES_WK" != "success" ]; then
+          echo "governanca=$RES_GOV | supabase-functions=$RES_FN | cloudflare-workers=$RES_WK | gcp-infra=$RES_GCP"
+          if [ "$RES_GOV" != "success" ] || [ "$RES_FN" != "success" ] || [ "$RES_WK" != "success" ] || [ "$RES_GCP" != "success" ]; then
             echo "::error::Uma ou mais checagens obrigatórias do backend falharam."
             exit 1
           fi

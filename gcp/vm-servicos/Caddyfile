@@ -1,0 +1,34 @@
+# SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
+# SPDX-License-Identifier: MPL-2.0
+
+{
+	admin off
+	auto_https off
+}
+
+:8080 {
+	handle /health {
+		respond "ok" 200
+	}
+
+	handle /v1/forecast {
+		@nao_autorizado {
+			not header Authorization "Bearer {$OPEN_METEO_PROXY_TOKEN}"
+		}
+		respond @nao_autorizado "Nao autorizado" 401
+
+		encode br gzip
+		reverse_proxy https://api.open-meteo.com {
+			header_up Host {upstream_hostport}
+			header_up Accept-Encoding identity
+			header_up -Authorization
+			header_up -X-Forwarded-For
+			header_up -X-Forwarded-Host
+			header_up -X-Forwarded-Proto
+		}
+	}
+
+	handle {
+		respond "Nao encontrado" 404
+	}
+}
