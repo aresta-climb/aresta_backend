@@ -14,6 +14,7 @@ import {
   coletarMetricasHostVm,
   consultarContainersViaConexao,
   ControladorAlertasTransicao,
+  criarOpcoesComandoDf,
   executarCicloMonitoramento,
   executarTickSeguro,
   INTERVALO_BATIMENTO_PERSISTENCIA_MS,
@@ -361,6 +362,12 @@ Deno.test("monitor_saude: carregarConfiguracaoMonitorEnv aplica padroes e falha 
   assertEquals(cfgCustom.limites, { ramPct: 90, discoPct: 80, load1m: 1.5 });
   assertEquals(cfgCustom.containersEsperados, ["ntfy", "open-meteo-proxy"]);
   assertEquals(cfgCustom.monitorSlug, "vm-custom");
+
+  // Comando df usa ambiente limpo para evitar herança de LD_LIBRARY_PATH no Alpine/Deno 2
+  const opcoesDf = criarOpcoesComandoDf("/host/root");
+  assertEquals(opcoesDf.args, ["-Pk", "/host/root"]);
+  assertEquals(opcoesDf.clearEnv, true);
+  assertEquals(opcoesDf.env, { PATH: "/bin:/usr/bin" });
 });
 
 Deno.test("monitor_saude: coletarMetricasHostVm le /proc real e socket Docker e executarTickSeguro registra sucesso e erro", async () => {

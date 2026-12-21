@@ -111,6 +111,10 @@ jobs:
             -f gcp/vm-servicos/docker-compose.yml \
             --env-file gcp/vm-servicos/.env.example \
             config -q
+          docker run --rm \
+            -e OPEN_METEO_PROXY_TOKEN=token-validacao-ci \
+            -v "$PWD/gcp/vm-servicos/Caddyfile:/etc/caddy/Caddyfile:ro" \
+            caddy:2-alpine caddy validate --config /etc/caddy/Caddyfile
 
   validacao-geral:
     name: Validação Geral do Backend (PR)
