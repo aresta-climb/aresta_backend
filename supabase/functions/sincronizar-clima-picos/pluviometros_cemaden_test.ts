@@ -4,8 +4,10 @@
 import assert from "node:assert/strict";
 import http from "node:http";
 import test from "node:test";
+import { RelatorSentryFake } from "../compartilhado/relator_sentry_fake.ts";
 import { pontoEmPoligono } from "./geometria_contornos.ts";
 import {
+  calcularHashPicosCemaden,
   coletarPluviometrosCemadenAoVivo,
   interpolarChuvaPluviometrosCemaden,
 } from "./pluviometros_cemaden.ts";
@@ -170,7 +172,8 @@ test(
 
       // Apenas as 3 estações válidas e frescas permanecem (Angola defasada e Sabará com spike descartadas!)
       assert.equal(estacoes.length, 3);
-      assert.equal(saude.paraJson()["cemaden_pluviometros"]?.status, "ok");
+      assert.equal(saude.paraJson()["cemaden"]?.status, "ok");
+      assert.equal(saude.paraJson()["cemaden_pluviometros"], undefined);
       // O cadastro preserva todas as estações ativas (inclusive defasadas) para classificar a proximidade
       assert.equal(coleta.cadastradas?.length, 5);
       assert.deepEqual(
@@ -487,13 +490,16 @@ test(
       const saude = new RegistroSaudeFontes();
       const emFalha = await coletarPluviometrosCemadenAoVivo(picosMg, { ...opcoes, saude });
       assert.deepEqual(emFalha, { validas: [], cadastradas: null });
-      assert.equal(saude.possuiFalha("cemaden_pluviometros"), true);
+      assert.equal(saude.possuiFalha("cemaden"), true);
+      assert.equal(saude.paraJson()["cemaden_pluviometros"], undefined);
 
+      falhar = false;
       const foraDoBrasil = await coletarPluviometrosCemadenAoVivo(
         [{ id: "chamonix", latitude: 45.92, longitude: 6.87 }],
         opcoes,
       );
-      assert.deepEqual(foraDoBrasil, { validas: [], cadastradas: [] });
+      assert.deepEqual(foraDoBrasil.validas, []);
+      assert.deepEqual(foraDoBrasil.cadastradas, []);
     } finally {
       servidor.close();
     }
@@ -576,7 +582,7 @@ test(
       assert.equal(tentativasCadastro, 2);
       assert.equal(tentativasUfMg, 2);
       assert.equal(coleta.validas.length, 1);
-      assert.equal(saude.paraJson()["cemaden_pluviometros"]?.status, "ok");
+      assert.equal(saude.paraJson()["cemaden"]?.status, "ok");
 
       // HTTP 404 não deve retentar (falha definitiva 4xx)
       const saude404 = new RegistroSaudeFontes();
@@ -591,7 +597,180 @@ test(
         },
       );
       assert.deepEqual(falha404, { validas: [], cadastradas: null });
-      assert.equal(saude404.possuiFalha("cemaden_pluviometros"), true);
+      assert.equal(saude404.possuiFalha("cemaden"), true);
+    } finally {
+      servidor.close();
+    }
+  },
+);
+
+test(
+  "Pluviômetros CEMADEN: usa cache de 24 h sem baixar 311_24.json, descobre qualquer das 27 UFs automaticamente (ex.: PA), reutiliza cache em falha de renovação, detalha UFs falhas e alerta Sentry sobre pico sem cobertura",
+  async () => {
+    let downloadsCadastro = 0;
+    let falharCadastro = false;
+    let falharUfPa = false;
+    let datahoraLeitura = "21/12/26 12:00";
+    const ufsRequisitadas: string[] = [];
+
+    const servidor = http.createServer((req, res) => {
+      const u = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (u.pathname === "/dados/311_24.json") {
+        downloadsCadastro++;
+        if (falharCadastro) {
+          res.writeHead(503).end();
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/javascript" });
+        res.end(
+          "estacoes(" +
+            JSON.stringify([{
+              estacao: [
+                {
+                  idestacao: 3064,
+                  uf: "MG",
+                  nomeestacao: "Cipó",
+                  latitude: -19.37,
+                  longitude: -43.62,
+                  status: 0,
+                },
+                {
+                  idestacao: 9100,
+                  uf: "PA",
+                  nomeestacao: "Belém",
+                  latitude: -1.45,
+                  longitude: -48.50,
+                  status: 0,
+                },
+              ],
+            }]) +
+            ");",
+        );
+        return;
+      }
+      if (u.pathname === "/graficos/interativo/getJson2.php") {
+        const uf = u.searchParams.get("uf") ?? "";
+        ufsRequisitadas.push(uf);
+        if (uf === "PA" && falharUfPa) {
+          res.writeHead(502).end();
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify(
+            uf === "MG"
+              ? [{
+                idestacao: 3064,
+                uf: "MG",
+                nomeestacao: "Cipó",
+                ultimovalor: 0.4,
+                acc1hr: 1.0,
+                acc24hr: 4.5,
+                datahoraUltimovalor: datahoraLeitura,
+              }]
+              : uf === "PA"
+              ? [{
+                idestacao: 9100,
+                uf: "PA",
+                nomeestacao: "Belém",
+                ultimovalor: 0.8,
+                acc1hr: 2.0,
+                acc24hr: 12.0,
+                datahoraUltimovalor: datahoraLeitura,
+              }]
+              : [],
+          ),
+        );
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((r) => servidor.listen(0, "127.0.0.1", r));
+    const base = `http://127.0.0.1:${(servidor.address() as { port: number }).port}`;
+
+    try {
+      const picosMgPa: PicoCoordenada[] = [
+        { id: "br_mg_cipo", latitude: -19.34, longitude: -43.62 },
+        { id: "br_pa_belem", latitude: -1.46, longitude: -48.49 },
+      ];
+      const t0 = new Date("2026-12-21T12:05:00.000Z");
+
+      // 1. Cold-start: baixa 311_24.json, descobre MG e PA automaticamente (PA não existia em ENVELOPES_UF!)
+      const saude1 = new RegistroSaudeFontes(() => t0);
+      const res1 = await coletarPluviometrosCemadenAoVivo(picosMgPa, {
+        urlCadastroJsonp: `${base}/dados/311_24.json`,
+        urlLeiturasUfBase: `${base}/graficos/interativo/getJson2.php`,
+        agoraUtc: t0,
+        saude: saude1,
+        atrasoRetentativaMs: 0,
+      });
+      assert.equal(downloadsCadastro, 1);
+      assert.deepEqual(res1.cacheCadastroAtualizado?.ufs_alvo, ["MG", "PA"]);
+      assert.equal(res1.cacheCadastroAtualizado?.hash_picos, calcularHashPicosCemaden(picosMgPa));
+      assert.equal(res1.validas.length, 2);
+      assert.equal(saude1.paraJson()["cemaden"].status, "ok");
+
+      // 2. Cache hit (< 24h e mesmo hash_picos): 0 downloads de 311_24.json e não retorna cacheCadastroAtualizado
+      const t1 = new Date("2026-12-21T12:15:00.000Z");
+      const saude2 = new RegistroSaudeFontes(() => t1);
+      const res2 = await coletarPluviometrosCemadenAoVivo(picosMgPa, {
+        urlCadastroJsonp: `${base}/dados/311_24.json`,
+        urlLeiturasUfBase: `${base}/graficos/interativo/getJson2.php`,
+        agoraUtc: t1,
+        saude: saude2,
+        cacheCadastroAnterior: res1.cacheCadastroAtualizado,
+        atrasoRetentativaMs: 0,
+      });
+      assert.equal(downloadsCadastro, 1);
+      assert.equal(res2.cacheCadastroAtualizado, undefined);
+      assert.equal(res2.validas.length, 2);
+      assert.equal(saude2.paraJson()["cemaden"].status, "ok");
+
+      // 3. Cache expirado (> 24h) + falha ao baixar 311_24.json + falha na UF PA:
+      //    reutiliza cache anterior (escape hatch), NÃO sobrescreve cache, registra 'parcial' detalhando renovação e UF PA
+      falharCadastro = true;
+      falharUfPa = true;
+      datahoraLeitura = "22/12/26 12:05";
+      const tExpirado = new Date("2026-12-22T12:10:00.000Z");
+      const saude3 = new RegistroSaudeFontes(() => tExpirado);
+      const res3 = await coletarPluviometrosCemadenAoVivo(picosMgPa, {
+        urlCadastroJsonp: `${base}/dados/311_24.json`,
+        urlLeiturasUfBase: `${base}/graficos/interativo/getJson2.php`,
+        agoraUtc: tExpirado,
+        saude: saude3,
+        cacheCadastroAnterior: res1.cacheCadastroAtualizado,
+        atrasoRetentativaMs: 0,
+        maxTentativas: 1,
+      });
+      assert.equal(downloadsCadastro, 2);
+      assert.equal(res3.cacheCadastroAtualizado, undefined);
+      assert.equal(res3.validas.length, 1); // MG continuou funcionando via cache!
+      assert.equal(saude3.paraJson()["cemaden"].status, "parcial");
+      assert.match(saude3.paraJson()["cemaden"].detalhe, /cache anterior reutilizado/);
+      assert.match(saude3.paraJson()["cemaden"].detalhe, /PA \(.*502/);
+
+      // 4. Novo pico em região sem nenhuma estação cadastrada (ex.: RR) alerta Sentry ao atualizar cache
+      falharCadastro = false;
+      falharUfPa = false;
+      const sentryFake = new RelatorSentryFake();
+      const picosComRr = [
+        ...picosMgPa,
+        { id: "br_rr_monte_roraima", latitude: 5.14, longitude: -60.76 },
+      ];
+      await coletarPluviometrosCemadenAoVivo(picosComRr, {
+        urlCadastroJsonp: `${base}/dados/311_24.json`,
+        urlLeiturasUfBase: `${base}/graficos/interativo/getJson2.php`,
+        agoraUtc: tExpirado,
+        cacheCadastroAnterior: res1.cacheCadastroAtualizado, // hash mudou -> força renovação
+        relatorSentry: sentryFake,
+        dsnSentry: "https://pub@o1.ingest.sentry.io/999",
+        atrasoRetentativaMs: 0,
+      });
+      assert.equal(sentryFake.eventos.length, 1);
+      assert.deepEqual(sentryFake.eventos[0].fingerprint, [
+        "cemaden-picos-sem-cobertura-regional",
+      ]);
+      assert.match(sentryFake.eventos[0].mensagem, /br_rr_monte_roraima/);
     } finally {
       servidor.close();
     }

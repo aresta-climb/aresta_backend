@@ -57,7 +57,8 @@ test(
       assert.equal(bolhas[0].fonte_deslocamento, "indisponivel");
       assert.equal(bolhas[0].deslocamento_kmh, 0);
       assert.equal(bolhas[0].vento_kmh, 0);
-      assert.equal(saude.possuiFalha("radar_rainviewer"), true);
+      assert.equal(saude.possuiFalha("rainviewer"), true);
+      assert.equal(saude.paraJson()["radar_rainviewer"], undefined);
       assert.deepEqual(observacoesRadar.bh_curral, {
         coberto: false,
         baixa_altitude: false,
@@ -83,6 +84,33 @@ test(
       assert.deepEqual(bolhas, []);
     } finally {
       fechar();
+    }
+  },
+);
+
+test(
+  "fusao_contornos_chuva: interrompe requisição travada do RainViewer via AbortSignal.timeout e registra falha sob rainviewer",
+  async () => {
+    const servidorTravado = http.createServer((_req, _res) => {
+      // Intencionalmente não responde para exercitar timeout
+    });
+    await new Promise<void>((r) => servidorTravado.listen(0, "127.0.0.1", r));
+    const base = `http://127.0.0.1:${(servidorTravado.address() as { port: number }).port}`;
+    try {
+      const saude = new RegistroSaudeFontes();
+      const bolhas = await coletarContornosChuvaAoVivo(
+        [{ id: "bh_curral", latitude: -19.92, longitude: -43.94 }],
+        {
+          urlRainViewerMapas: `${base}/public/weather-maps.json`,
+          saude,
+          timeoutMs: 60,
+        },
+      );
+      assert.deepEqual(bolhas, []);
+      assert.equal(saude.possuiFalha("rainviewer"), true);
+    } finally {
+      servidorTravado.close();
+      servidorTravado.closeAllConnections?.();
     }
   },
 );

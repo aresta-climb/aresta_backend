@@ -15,6 +15,8 @@ export type {
 };
 export { sanitizarCabecalhos };
 
+export const TIMEOUT_SENTRY_PADRAO_MS = 5_000;
+
 /**
  * Resolve o DSN do Sentry a partir de um valor explícito ou do segredo de ambiente `SENTRY_DSN`.
  */
@@ -226,6 +228,7 @@ export class RelatorSentry implements InterfaceRelatorSentry {
           "Content-Type": "application/x-sentry-envelope",
         },
         body: corpoEnvelope,
+        signal: AbortSignal.timeout(opcoes.timeoutMs ?? TIMEOUT_SENTRY_PADRAO_MS),
       });
 
       return resposta.ok;

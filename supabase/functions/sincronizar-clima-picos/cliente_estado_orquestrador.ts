@@ -24,6 +24,8 @@ import type {
   EstadoFonteJson,
 } from "./tipos_clima.ts";
 
+export const TIMEOUT_ORQUESTRADOR_SUPABASE_MS = 10_000;
+
 export const ROTA_ESTADO_ORQUESTRADOR_CLIMA =
   "/rest/v1/estado_orquestrador_clima";
 export const ROTA_BUFFER_HISTORICO_CLIMA =
@@ -34,13 +36,49 @@ export const ROTA_RPC_ACUMULAR_BUFFER_HISTORICO =
   "/rest/v1/rpc/acumular_buffer_historico_clima_diario";
 export const ROTA_RPC_REMOVER_BUFFER_HISTORICO =
   "/rest/v1/rpc/remover_buffer_historico_clima_diario";
+export const ROTA_CACHE_CADASTRO_CEMADEN =
+  "/rest/v1/cache_cadastro_cemaden";
+export const ROTA_RPC_SALVAR_CACHE_CEMADEN =
+  "/rest/v1/rpc/salvar_cache_cadastro_cemaden";
+export const ROTA_RPC_AUDITAR_SAUDE_INFRA_CLIMA =
+  "/rest/v1/rpc/auditar_saude_infra_clima";
 
-/** Cache persistido do estado de tempo real entre ticks (preserva incêndios de 58 min e backoff). */
+/** Tupla compacta persistida em `cache_cadastro_cemaden.estacoes`: `[id, lat, lon, uf, nome]`. */
+export type TuplaEstacaoCemaden = [number, number, number, string, string];
+
+/** Cache derivado de 24 h do cadastro de estações CEMADEN para o conjunto atual de picos. */
+export interface CacheCadastroCemaden {
+  atualizado_em: string;
+  hash_picos: string;
+  ufs_alvo: string[];
+  estacoes: TuplaEstacaoCemaden[];
+}
+
+/** Falha HTTP 5xx/546/timeout registrada em `net._http_response` (`pg_net`). */
+export interface FalhaHttpPgNetAuditoria {
+  id: number;
+  status_code: number | null;
+  timed_out: boolean;
+  error_msg: string;
+  content: string;
+  created: string;
+}
+
+/** Retorno estruturado da RPC `auditar_saude_infra_clima`. */
+export interface ResultadoAuditoriaInfraClima {
+  tamanho_banco_bytes: number;
+  maior_id_http_response: number;
+  falhas_http: FalhaHttpPgNetAuditoria[];
+}
+
+/** Cache persistido do estado de tempo real entre ticks (preserva incêndios de 58 min, backoff e cursores de auditoria). */
 export interface CacheEstadoTempoReal {
   bolhas_chuva?: BolhaChuvaJson[];
   bolhas_incendio?: BolhaIncendioJson[];
   chuva_24h_por_pico?: Record<string, Chuva24hPicoJson>;
   picos_sob_radar?: string[];
+  ultimo_http_response_auditado_id?: number;
+  ultimo_alerta_tamanho_banco_em?: string;
 }
 
 /** Estado persistido por pico das séries de previsão, alertas INMET e checksum confirmado no R2. */
@@ -100,10 +138,14 @@ function cabecalhosServiceRole(chaveServiceRole: string): Record<string, string>
 export async function lerEstadoOrquestradorSupabase(
   supabaseUrl: string,
   chaveServiceRole: string,
+  timeoutMs: number = TIMEOUT_ORQUESTRADOR_SUPABASE_MS,
 ): Promise<EstadoOrquestradorClima> {
   const resp = await fetch(
     `${supabaseUrl}${ROTA_ESTADO_ORQUESTRADOR_CLIMA}?chave=eq.principal&limit=1`,
-    { headers: cabecalhosServiceRole(chaveServiceRole) },
+    {
+      headers: cabecalhosServiceRole(chaveServiceRole),
+      signal: AbortSignal.timeout(timeoutMs),
+    },
   );
   if (!resp.ok) {
     throw new Error(
@@ -136,6 +178,7 @@ export async function salvarEstadoOrquestradorSupabase(
   supabaseUrl: string,
   chaveServiceRole: string,
   estado: EstadoOrquestradorClima,
+  timeoutMs: number = TIMEOUT_ORQUESTRADOR_SUPABASE_MS,
 ): Promise<void> {
   const resp = await fetch(
     `${supabaseUrl}${ROTA_RPC_SALVAR_ESTADO_ORQUESTRADOR}`,
@@ -152,6 +195,7 @@ export async function salvarEstadoOrquestradorSupabase(
         p_cache_estado_tempo_real: estado.cache_estado_tempo_real,
         p_estado_picos: estado.estado_picos,
       }),
+      signal: AbortSignal.timeout(timeoutMs),
     },
   );
   if (!resp.ok) {
@@ -167,6 +211,7 @@ export async function acumularBufferHistoricoClimaSupabase(
   supabaseUrl: string,
   chaveServiceRole: string,
   lote: LinhaBufferHistoricoDiario,
+  timeoutMs: number = TIMEOUT_ORQUESTRADOR_SUPABASE_MS,
 ): Promise<void> {
   const resp = await fetch(
     `${supabaseUrl}${ROTA_RPC_ACUMULAR_BUFFER_HISTORICO}`,
@@ -181,6 +226,7 @@ export async function acumularBufferHistoricoClimaSupabase(
         p_quadros_pardig: lote.quadros_pardig,
         p_alertas_inmet: lote.alertas_inmet,
       }),
+      signal: AbortSignal.timeout(timeoutMs),
     },
   );
   if (!resp.ok) {
@@ -195,10 +241,14 @@ export async function acumularBufferHistoricoClimaSupabase(
 export async function listarDatasBufferHistoricoSupabase(
   supabaseUrl: string,
   chaveServiceRole: string,
+  timeoutMs: number = TIMEOUT_ORQUESTRADOR_SUPABASE_MS,
 ): Promise<string[]> {
   const resp = await fetch(
     `${supabaseUrl}${ROTA_BUFFER_HISTORICO_CLIMA}?select=data_utc&order=data_utc.asc`,
-    { headers: cabecalhosServiceRole(chaveServiceRole) },
+    {
+      headers: cabecalhosServiceRole(chaveServiceRole),
+      signal: AbortSignal.timeout(timeoutMs),
+    },
   );
   if (!resp.ok) {
     throw new Error(
@@ -216,10 +266,14 @@ export async function lerBufferHistoricoDiaSupabase(
   supabaseUrl: string,
   chaveServiceRole: string,
   dataUtc: string,
+  timeoutMs: number = TIMEOUT_ORQUESTRADOR_SUPABASE_MS,
 ): Promise<LinhaBufferHistoricoDiario | null> {
   const resp = await fetch(
     `${supabaseUrl}${ROTA_BUFFER_HISTORICO_CLIMA}?data_utc=eq.${dataUtc}&limit=1`,
-    { headers: cabecalhosServiceRole(chaveServiceRole) },
+    {
+      headers: cabecalhosServiceRole(chaveServiceRole),
+      signal: AbortSignal.timeout(timeoutMs),
+    },
   );
   if (!resp.ok) {
     throw new Error(
@@ -235,6 +289,7 @@ export async function removerDatasBufferHistoricoSupabase(
   supabaseUrl: string,
   chaveServiceRole: string,
   datasUtc: ReadonlyArray<string>,
+  timeoutMs: number = TIMEOUT_ORQUESTRADOR_SUPABASE_MS,
 ): Promise<void> {
   if (datasUtc.length === 0) return;
   const resp = await fetch(
@@ -243,6 +298,7 @@ export async function removerDatasBufferHistoricoSupabase(
       method: "POST",
       headers: cabecalhosServiceRole(chaveServiceRole),
       body: JSON.stringify({ p_datas_utc: [...datasUtc] }),
+      signal: AbortSignal.timeout(timeoutMs),
     },
   );
   if (!resp.ok) {
@@ -251,4 +307,103 @@ export async function removerDatasBufferHistoricoSupabase(
     );
   }
   await resp.body?.cancel();
+}
+
+/** Lê a linha única `'principal'` de `cache_cadastro_cemaden` (ou `null` quando vazia no boot inicial). */
+export async function lerCacheCadastroCemadenSupabase(
+  supabaseUrl: string,
+  chaveServiceRole: string,
+  timeoutMs: number = TIMEOUT_ORQUESTRADOR_SUPABASE_MS,
+): Promise<CacheCadastroCemaden | null> {
+  const resp = await fetch(
+    `${supabaseUrl}${ROTA_CACHE_CADASTRO_CEMADEN}?chave=eq.principal&limit=1`,
+    {
+      headers: cabecalhosServiceRole(chaveServiceRole),
+      signal: AbortSignal.timeout(timeoutMs),
+    },
+  );
+  if (!resp.ok) {
+    throw new Error(
+      `Leitura de ${ROTA_CACHE_CADASTRO_CEMADEN} falhou: HTTP ${resp.status} ${await resp.text()}`,
+    );
+  }
+  const linhas = (await resp.json()) as Array<Partial<CacheCadastroCemaden>>;
+  const linha = Array.isArray(linhas) ? linhas[0] : undefined;
+  if (
+    !linha ||
+    typeof linha.atualizado_em !== "string" ||
+    typeof linha.hash_picos !== "string" ||
+    !Array.isArray(linha.ufs_alvo) ||
+    !Array.isArray(linha.estacoes)
+  ) {
+    return null;
+  }
+  return {
+    atualizado_em: linha.atualizado_em,
+    hash_picos: linha.hash_picos,
+    ufs_alvo: linha.ufs_alvo,
+    estacoes: linha.estacoes,
+  };
+}
+
+/** Persiste o cache derivado de 24 h do cadastro CEMADEN via RPC (somente após renovação bem-sucedida). */
+export async function salvarCacheCadastroCemadenSupabase(
+  supabaseUrl: string,
+  chaveServiceRole: string,
+  cache: CacheCadastroCemaden,
+  timeoutMs: number = TIMEOUT_ORQUESTRADOR_SUPABASE_MS,
+): Promise<void> {
+  const resp = await fetch(
+    `${supabaseUrl}${ROTA_RPC_SALVAR_CACHE_CEMADEN}`,
+    {
+      method: "POST",
+      headers: cabecalhosServiceRole(chaveServiceRole),
+      body: JSON.stringify({
+        p_atualizado_em: cache.atualizado_em,
+        p_hash_picos: cache.hash_picos,
+        p_ufs_alvo: cache.ufs_alvo,
+        p_estacoes: cache.estacoes,
+      }),
+      signal: AbortSignal.timeout(timeoutMs),
+    },
+  );
+  if (!resp.ok) {
+    throw new Error(
+      `RPC ${ROTA_RPC_SALVAR_CACHE_CEMADEN} falhou (${resp.status}): ${await resp.text()}`,
+    );
+  }
+  await resp.body?.cancel();
+}
+
+/** Audita falhas `5xx/546/timeout` recentes em `net._http_response` e tamanho atual do banco PostgreSQL. */
+export async function auditarSaudeInfraClimaSupabase(
+  supabaseUrl: string,
+  chaveServiceRole: string,
+  ultimoIdAuditado: number,
+  timeoutMs: number = TIMEOUT_ORQUESTRADOR_SUPABASE_MS,
+): Promise<ResultadoAuditoriaInfraClima> {
+  const resp = await fetch(
+    `${supabaseUrl}${ROTA_RPC_AUDITAR_SAUDE_INFRA_CLIMA}`,
+    {
+      method: "POST",
+      headers: cabecalhosServiceRole(chaveServiceRole),
+      body: JSON.stringify({
+        p_ultimo_id_auditado: Math.max(0, Math.trunc(ultimoIdAuditado)),
+      }),
+      signal: AbortSignal.timeout(timeoutMs),
+    },
+  );
+  if (!resp.ok) {
+    throw new Error(
+      `RPC ${ROTA_RPC_AUDITAR_SAUDE_INFRA_CLIMA} falhou (${resp.status}): ${await resp.text()}`,
+    );
+  }
+  const dados = (await resp.json()) as Partial<ResultadoAuditoriaInfraClima>;
+  return {
+    tamanho_banco_bytes: Number(dados?.tamanho_banco_bytes ?? 0),
+    maior_id_http_response: Number(
+      dados?.maior_id_http_response ?? ultimoIdAuditado,
+    ),
+    falhas_http: Array.isArray(dados?.falhas_http) ? dados.falhas_http : [],
+  };
 }

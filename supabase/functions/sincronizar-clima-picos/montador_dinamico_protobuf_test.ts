@@ -14,6 +14,7 @@ import {
 } from "../../../aresta_api/proto/generated/ts/dinamico.ts";
 import {
   alertasInmetIguais,
+  calcularResumoDiasPrevisao,
   montarIndiceDinamicoBinario,
   montarPrevisaoPicoDetalhadaBinario,
   resolverFusoHorarioPico,
@@ -191,7 +192,7 @@ Deno.test("montador_dinamico_protobuf: monta IndiceDinamico com consenso D+0..D+
     },
     picosSobRadar: ["br_mg_cipo"],
     saudeFontes: {
-      radar_rainviewer: {
+      rainviewer: {
         status: "ok",
         verificado_em: agora.toISOString(),
         detalhe: "12 tiles",
@@ -203,7 +204,7 @@ Deno.test("montador_dinamico_protobuf: monta IndiceDinamico com consenso D+0..D+
       },
     },
     ultimaAtualizacaoPorFonte: {
-      radar_rainviewer: agora.toISOString(),
+      rainviewer: agora.toISOString(),
       open_meteo_ukmo: "2026-12-19T08:00:00.000Z", // tem coleta válida prévia -> DEGRADADA
     },
     estadoPicos: {
@@ -269,4 +270,60 @@ Deno.test("montador_dinamico_protobuf: monta IndiceDinamico com consenso D+0..D+
   assertEquals(d1.total_modelos, 0);
   assert(Number.isNaN(d1.chuva_mediana_mm));
   assert(Number.isNaN(d1.temp_min_c));
+});
+
+Deno.test("montador_dinamico_protobuf: reutiliza cache de datas civis entre fusos distintos preservando fronteiras de meia-noite", () => {
+  // 2026-12-20T03:30:00Z = 00:30 em Sao_Paulo (dia 20), 23:30 em Manaus (dia 19) e 22:30 em Rio_Branco (dia 19)
+  const agora = new Date("2026-12-20T03:30:00.000Z");
+  const serie: SeriePrevisaoHistoricoR2 = {
+    fonte_id: "open_meteo_gfs",
+    nome_fonte: "NOAA GFS Seamless",
+    coletado_em: agora.toISOString(),
+    rodada_modelo_utc: "",
+    inicio_utc: "2026-12-20T03:00:00Z",
+    passo_horas: 1,
+    horizonte_horas: 3, // 03Z, 04Z, 05Z
+    resolucao_nativa_horas: 1,
+    temp_c: [20, 21, 22],
+    chuva_mm: [2.0, 3.0, 4.0],
+  };
+
+  const cacheCompartilhado = new Map<string, string>();
+  const resumoSp = calcularResumoDiasPrevisao(
+    "br_sp_pedra_bela",
+    { open_meteo_gfs: serie },
+    agora,
+    cacheCompartilhado,
+  );
+  const resumoAm = calcularResumoDiasPrevisao(
+    "br_am_presidente",
+    { open_meteo_gfs: serie },
+    agora,
+    cacheCompartilhado,
+  );
+  const resumoAc = calcularResumoDiasPrevisao(
+    "br_ac_serra",
+    { open_meteo_gfs: serie },
+    agora,
+    cacheCompartilhado,
+  );
+
+  // Em SP (UTC-3): 03Z, 04Z e 05Z pertencem todos a 2026-12-20 -> soma 9.0 mm em D+0
+  assertEquals(resumoSp[0].data_local, "2026-12-20");
+  assertEquals(resumoSp[0].chuva_mediana_mm, 9.0);
+
+  // Em Manaus (UTC-4): 03Z pertence a 2026-12-19 (2.0 mm em D+0); 04Z+05Z pertencem a 2026-12-20 (7.0 mm em D+1)
+  assertEquals(resumoAm[0].data_local, "2026-12-19");
+  assertEquals(resumoAm[0].chuva_mediana_mm, 2.0);
+  assertEquals(resumoAm[1].data_local, "2026-12-20");
+  assertEquals(resumoAm[1].chuva_mediana_mm, 7.0);
+
+  // Em Rio Branco (UTC-5): 03Z+04Z pertencem a 2026-12-19 (5.0 mm em D+0); 05Z pertence a 2026-12-20 (4.0 mm em D+1)
+  assertEquals(resumoAc[0].data_local, "2026-12-19");
+  assertEquals(resumoAc[0].chuva_mediana_mm, 5.0);
+  assertEquals(resumoAc[1].data_local, "2026-12-20");
+  assertEquals(resumoAc[1].chuva_mediana_mm, 4.0);
+
+  // Cache compartilhado deve ter armazenado os pares (fuso:instanteMs)
+  assert(cacheCompartilhado.size >= 9);
 });

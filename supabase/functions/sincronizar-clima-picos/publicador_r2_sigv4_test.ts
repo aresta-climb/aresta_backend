@@ -213,3 +213,74 @@ Deno.test("publicador_r2_sigv4: assina PUT com AWS4-HMAC-SHA256, envia cabeçalh
     servidor.close();
   }
 });
+
+Deno.test("publicador_r2_sigv4: invalida cache de chave derivada SigV4 na virada de dia UTC e aplica AbortSignal.timeout", async () => {
+  const sinaisRecebidos: Array<AbortSignal | null | undefined> = [];
+  const autorizacoes: string[] = [];
+  let dataAtual = new Date("2026-12-19T23:59:59.000Z");
+
+  const publicador = new PublicadorR2SigV4({
+    accountId: "conta123",
+    accessKeyId: "AKIA_TESTE",
+    secretAccessKey: "SEGREDO_TESTE_R2",
+    urlBaseSobrescrita: "http://127.0.0.1:9999",
+    relogio: () => dataAtual,
+    timeoutMs: 2500,
+    fetchFn: (_input, init) => {
+      sinaisRecebidos.push(init?.signal);
+      const headers = new Headers(init?.headers);
+      autorizacoes.push(headers.get("authorization") ?? "");
+      return Promise.resolve(new Response("", { status: 200 }));
+    },
+  });
+
+  const corpo = new Uint8Array([1, 2, 3]);
+  const sha = await calcularSha256Hex(corpo);
+
+  // Dia 1 (duas publicações reutilizam chave derivada do dia 20261219)
+  await publicador.publicarObjeto({
+    bucket: "aresta-dinamico",
+    chave: "v1/a.binarypb",
+    corpo,
+    contentType: "application/x-protobuf",
+  });
+  await publicador.publicarObjeto({
+    bucket: "aresta-dinamico",
+    chave: "v1/b.binarypb",
+    corpo,
+    contentType: "application/x-protobuf",
+  });
+
+  // Virada de dia UTC (20261220) DEVE derivar nova chave e assinar corretamente
+  dataAtual = new Date("2026-12-20T00:00:05.000Z");
+  await publicador.publicarObjeto({
+    bucket: "aresta-dinamico",
+    chave: "v1/c.binarypb",
+    corpo,
+    contentType: "application/x-protobuf",
+  });
+
+  assertEquals(sinaisRecebidos.length, 3);
+  for (const sinal of sinaisRecebidos) {
+    assert(sinal instanceof AbortSignal, "PUT R2 deve enviar AbortSignal.timeout");
+  }
+
+  const sigDia2 = calcularAssinaturaSigV4Independente({
+    secretAccessKey: "SEGREDO_TESTE_R2",
+    metodo: "PUT",
+    caminhoCanonico: "/aresta-dinamico/v1/c.binarypb",
+    headersAssinados: [
+      ["content-type", "application/x-protobuf"],
+      ["host", "127.0.0.1:9999"],
+      ["x-amz-content-sha256", sha],
+      ["x-amz-date", "20261220T000005Z"],
+    ],
+    amzDate: "20261220T000005Z",
+    corpo,
+  });
+  assertStringIncludes(
+    autorizacoes[2],
+    "Credential=AKIA_TESTE/20261220/auto/s3/aws4_request",
+  );
+  assertStringIncludes(autorizacoes[2], `Signature=${sigDia2}`);
+});

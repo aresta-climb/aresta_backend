@@ -62,7 +62,8 @@ test(
         urlRainViewerMapas: `${base}/public/weather-maps.json`,
         saude: saudeCatalogo,
       });
-      assert.equal(saudeCatalogo.possuiFalha("radar_rainviewer"), true);
+      assert.equal(saudeCatalogo.possuiFalha("rainviewer"), true);
+      assert.equal(saudeCatalogo.paraJson()["radar_rainviewer"], undefined);
       assert.equal(saudeCatalogo.paraJson()["open_meteo_malha"], undefined);
 
       modo = "tiles_falhando";
@@ -72,11 +73,14 @@ test(
         saude: saudeTiles,
       });
       const json = saudeTiles.paraJson();
-      assert.equal(json["radar_rainviewer"].status, "parcial");
-      assert.match(json["radar_rainviewer"].detalhe, /tiles de radar falharam/);
-      assert.equal(json["cobertura_radar"].status, "falha");
-      // Catálogo com um único quadro: deslocamento indisponível registrado, nunca inferido
-      assert.equal(json["radar_quadro_anterior"].status, "falha");
+      assert.equal(json["rainviewer"].status, "parcial");
+      assert.match(json["rainviewer"].detalhe, /tiles de radar falharam/);
+      assert.match(json["rainviewer"].detalhe, /tiles de cobertura falharam/);
+      assert.match(json["rainviewer"].detalhe, /quadro anterior/);
+      // Sem chaves duplicadas/legadas de radar
+      assert.equal(json["radar_rainviewer"], undefined);
+      assert.equal(json["cobertura_radar"], undefined);
+      assert.equal(json["radar_quadro_anterior"], undefined);
     } finally {
       servidor.close();
     }
@@ -405,7 +409,8 @@ test(
       // Campos depreciados espelham o deslocamento medido
       assert.equal(bolha.vento_rumo_graus, bolha.deslocamento_rumo_graus);
       assert.equal(bolha.vento_kmh, bolha.deslocamento_kmh);
-      assert.equal(saude.paraJson()["radar_quadro_anterior"].status, "ok");
+      assert.equal(saude.paraJson()["rainviewer"].status, "ok");
+      assert.equal(saude.paraJson()["radar_quadro_anterior"], undefined);
     } finally {
       servidor.close();
     }

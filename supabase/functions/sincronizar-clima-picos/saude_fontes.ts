@@ -24,7 +24,7 @@ export const INTERVALO_BATIMENTO_PERSISTENCIA_SENTRY_MS = 6 * 60 * 60 * 1000;
 export const CICLOS_MINIMOS_ALERTA_SENTRY_POR_FONTE: Readonly<
   Record<string, number>
 > = {
-  cemaden_pluviometros: 2,
+  cemaden: 2,
 };
 
 const PESO_STATUS: Record<StatusFonte, number> = { ok: 0, parcial: 1, falha: 2 };
@@ -93,6 +93,7 @@ function anexarCarimboAlertaSentry(detalheLimpo: string, alertaIso: string): str
  */
 export class RegistroSaudeFontes {
   private readonly estados = new Map<string, EstadoFonteJson>();
+  private readonly propagadas = new Set<string>();
   private readonly relogio: () => Date;
 
   constructor(relogio: () => Date = () => new Date()) {
@@ -149,6 +150,7 @@ export class RegistroSaudeFontes {
       if (this.estados.has(fonte)) continue;
       const anterior = saudeAnterior[fonte];
       if (!anterior) continue;
+      this.propagadas.add(fonte);
       if (anterior.status === "ok") {
         this.registrarSucessoPreservado(
           fonte,
@@ -204,6 +206,11 @@ export class RegistroSaudeFontes {
     });
   }
 
+  /** Indica se o estado atual da fonte foi apenas propagado de `saudeAnterior` (não executada no tick). */
+  ehPropagada(fonte: string): boolean {
+    return this.propagadas.has(fonte);
+  }
+
   possuiFalha(fonte: string): boolean {
     return this.estados.get(fonte)?.status === "falha";
   }
@@ -220,6 +227,7 @@ export class RegistroSaudeFontes {
   }
 
   private registrar(fonte: string, status: StatusFonte, detalhe: string): void {
+    this.propagadas.delete(fonte);
     const anterior = this.estados.get(fonte);
     if (anterior && PESO_STATUS[anterior.status] >= PESO_STATUS[status]) return;
     this.estados.set(fonte, {
@@ -264,8 +272,25 @@ export async function reportarTransicoesSaudeSentry(
     const falhasAnteriores = estavaDegradada
       ? Math.max(1, extrairFalhasConsecutivas(anterior?.detalhe))
       : 0;
-    const falhasConsecutivas = falhasAnteriores + 1;
+    const ehPropagada = opcoes.saudeAtual.ehPropagada(fonte);
+    const falhasConsecutivas = ehPropagada
+      ? falhasAnteriores
+      : falhasAnteriores + 1;
     const ciclosMinimos = Math.max(1, ciclosMinimosMapa[fonte] ?? 1);
+
+    // Fonte propagada (pulada por backoff ou frescor) nunca dispara nova queda nem infla falhasConsecutivas
+    if (ehPropagada && !ultimoAlertaIso) {
+      if (falhasConsecutivas > 0) {
+        opcoes.saudeAtual.atualizarDetalhe(
+          fonte,
+          anexarMarcadorDetalhe(
+            detalheLimpo,
+            `[falhas_consecutivas=${falhasConsecutivas}]`,
+          ),
+        );
+      }
+      continue;
+    }
 
     if (!ultimoAlertaIso && falhasConsecutivas < ciclosMinimos) {
       opcoes.saudeAtual.atualizarDetalhe(

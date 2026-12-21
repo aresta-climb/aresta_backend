@@ -95,14 +95,19 @@ Deno.test("sentry_crons: envia envelope HTTP type=check_in com monitor_config e 
     });
     assertEquals(erroHttp, false);
 
+    let sinalRecebido: AbortSignal | null | undefined;
     const erroRede = await relator.enviarCheckIn({
       dsn: dsnLocal,
       monitorSlug: "sincronizar-clima-picos",
       checkInId: id,
       status: "error",
-      fetchFn: () => Promise.reject(new Error("sem rede")),
+      fetchFn: (_input, init) => {
+        sinalRecebido = init?.signal;
+        return Promise.reject(new Error("sem rede"));
+      },
     });
     assertEquals(erroRede, false);
+    assert(sinalRecebido instanceof AbortSignal);
 
     const fake = new RelatorSentryCronsFake();
     const viaHelper = await enviarCheckInSentryCrons(

@@ -1,14 +1,29 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
 // SPDX-License-Identifier: MPL-2.0
 
-import { arredondar } from "./geometria_contornos.ts";
+import {
+  type InterfaceRelatorSentry,
+  relatarErroSentry,
+} from "../compartilhado/relator_sentry.ts";
+import type {
+  CacheCadastroCemaden,
+  TuplaEstacaoCemaden,
+} from "./cliente_estado_orquestrador.ts";
+import {
+  agruparRegioesSinoticas,
+  arredondar,
+} from "./geometria_contornos.ts";
 import type { RegistroSaudeFontes } from "./saude_fontes.ts";
-import type { PicoCoordenada } from "./tipos_clima.ts";
+import type { PicoCoordenada, RegiaoSinotica } from "./tipos_clima.ts";
 
 export const URL_CEMADEN_CADASTRO_JSONP =
   "https://resources.cemaden.gov.br/dados/311_24.json";
 export const URL_CEMADEN_LEITURAS_UF_BASE =
   "https://resources.cemaden.gov.br/graficos/interativo/getJson2.php";
+export const TTL_CACHE_CADASTRO_CEMADEN_MS = 24 * 60 * 60 * 1000;
+const MARGEM_REGIAO_CADASTRO_GRAUS = 0.25;
+const RAIO_COBERTURA_REGIONAL_PICO_GRAUS = 2.65;
+const NOME_SERVICO_SENTRY = "supabase-sincronizar-clima-picos";
 
 /** Leitura física validada e recente (`<= 75 min`) de um pluviômetro telemétrico do CEMADEN. */
 export interface EstacaoPluviometricaCemaden {
@@ -41,12 +56,13 @@ export interface EstacaoCadastradaCemaden {
 }
 
 /**
- * Resultado da coleta: leituras válidas e cadastro de estações ativas. `cadastradas` é `null`
- * quando a coleta falhou integralmente (proximidade das estações desconhecida).
+ * Resultado da coleta: leituras válidas, cadastro regional de estações ativas (`null` em falha total)
+ * e, somente quando o cadastro `311_24.json` foi renovado com sucesso, o novo cache para persistência.
  */
 export interface ColetaPluviometrosCemaden {
   validas: EstacaoPluviometricaCemaden[];
   cadastradas: EstacaoCadastradaCemaden[] | null;
+  cacheCadastroAtualizado?: CacheCadastroCemaden;
 }
 
 export interface OpcoesColetaCemaden {
@@ -56,6 +72,34 @@ export interface OpcoesColetaCemaden {
   saude?: RegistroSaudeFontes;
   maxTentativas?: number;
   atrasoRetentativaMs?: number;
+  /** Cache anterior de 24 h lido de `public.cache_cadastro_cemaden`. */
+  cacheCadastroAnterior?: CacheCadastroCemaden | null;
+  /** TTL do cache do cadastro (padrão `24 h`). */
+  ttlCacheCadastroMs?: number;
+  relatorSentry?: InterfaceRelatorSentry;
+  dsnSentry?: string;
+  ambienteSentry?: string;
+}
+
+/**
+ * Calcula um hash determinístico do conjunto de picos (ID e coordenadas) para invalidar
+ * automaticamente o cache do cadastro CEMADEN quando um pico for adicionado ou movido.
+ */
+export function calcularHashPicosCemaden(
+  picos: ReadonlyArray<PicoCoordenada>,
+): string {
+  const assinatura = [...picos]
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map((p) => `${p.id}:${p.latitude.toFixed(4)}:${p.longitude.toFixed(4)}`)
+    .join("|");
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < assinatura.length; i++) {
+    const ch = assinatura.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ ch, 0x85ebca6b) >>> 0;
+  }
+  return `picos-v1-${h1.toString(16).padStart(8, "0")}${h2.toString(16).padStart(8, "0")}`;
 }
 
 /**
@@ -94,62 +138,196 @@ async function buscarCemadenComRetentativa(
   throw ultimoErro instanceof Error ? ultimoErro : new Error(String(ultimoErro));
 }
 
-/** Envelopes aproximados das UFs brasileiras para consultar apenas estados próximos aos picos. */
-const ENVELOPES_UF: ReadonlyArray<{
-  uf: string;
-  minLat: number;
-  maxLat: number;
-  minLon: number;
-  maxLon: number;
-}> = [
-  { uf: "MG", minLat: -22.95, maxLat: -14.20, minLon: -51.05, maxLon: -39.85 },
-  { uf: "RJ", minLat: -23.40, maxLat: -20.75, minLon: -44.90, maxLon: -40.95 },
-  { uf: "SP", minLat: -25.35, maxLat: -19.75, minLon: -53.15, maxLon: -44.15 },
-  { uf: "ES", minLat: -21.35, maxLat: -17.85, minLon: -41.90, maxLon: -39.65 },
-  { uf: "BA", minLat: -18.35, maxLat: -8.50, minLon: -46.65, maxLon: -37.30 },
-  { uf: "GO", minLat: -19.50, maxLat: -12.35, minLon: -53.25, maxLon: -45.90 },
-  { uf: "DF", minLat: -16.10, maxLat: -15.45, minLon: -48.30, maxLon: -47.30 },
-  { uf: "PR", minLat: -26.75, maxLat: -22.50, minLon: -54.65, maxLon: -48.00 },
-  { uf: "SC", minLat: -29.40, maxLat: -25.95, minLon: -53.85, maxLon: -48.30 },
-  { uf: "RS", minLat: -33.80, maxLat: -27.05, minLon: -57.65, maxLon: -49.65 },
-  { uf: "CE", minLat: -7.90, maxLat: -2.75, minLon: -41.45, maxLon: -37.20 },
-  { uf: "RN", minLat: -6.99, maxLat: -4.80, minLon: -38.60, maxLon: -34.95 },
-  { uf: "PE", minLat: -9.50, maxLat: -7.15, minLon: -41.35, maxLon: -34.80 },
-  { uf: "PB", minLat: -8.35, maxLat: -6.00, minLon: -38.80, maxLon: -34.75 },
-  { uf: "MT", minLat: -18.05, maxLat: -7.35, minLon: -61.65, maxLon: -50.20 },
-  { uf: "MS", minLat: -24.10, maxLat: -17.15, minLon: -58.20, maxLon: -50.90 },
-];
+function hidratarMapaDoCache(
+  cache: CacheCadastroCemaden,
+): Map<
+  number,
+  { latitude: number; longitude: number; uf: string; nomeEstacao: string }
+> {
+  const mapa = new Map<
+    number,
+    { latitude: number; longitude: number; uf: string; nomeEstacao: string }
+  >();
+  for (const [id, lat, lon, uf, nomeEstacao] of cache.estacoes) {
+    mapa.set(id, { latitude: lat, longitude: lon, uf, nomeEstacao });
+  }
+  return mapa;
+}
+
+function dentroDeAlgumaRegiao(
+  lat: number,
+  lon: number,
+  regioes: ReadonlyArray<RegiaoSinotica>,
+): boolean {
+  for (const r of regioes) {
+    if (
+      lat >= r.minLat - MARGEM_REGIAO_CADASTRO_GRAUS &&
+      lat <= r.maxLat + MARGEM_REGIAO_CADASTRO_GRAUS &&
+      lon >= r.minLon - MARGEM_REGIAO_CADASTRO_GRAUS &&
+      lon <= r.maxLon + MARGEM_REGIAO_CADASTRO_GRAUS
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /**
- * Coleta as leituras telemétricas de 10 min dos pluviômetros oficiais do CEMADEN nas UFs próximas
- * aos picos, descartando estações inativas, defasadas (`> 75 min`) ou com ruído elétrico de báscula.
+ * Coleta as leituras telemétricas de 10 min dos pluviômetros oficiais do CEMADEN nas UFs
+ * descobertas automaticamente (todas as 27 UFs brasileiras) a partir do cache derivado de 24 h
+ * de `311_24.json`, descartando estações inativas, defasadas (`> 75 min`) ou com ruído elétrico.
  */
 export async function coletarPluviometrosCemadenAoVivo(
   picos: PicoCoordenada[],
   opcoes: OpcoesColetaCemaden = {},
 ): Promise<ColetaPluviometrosCemaden> {
+  if (picos.length === 0) return { validas: [], cadastradas: [] };
+
   const urlCadastro = opcoes.urlCadastroJsonp ?? URL_CEMADEN_CADASTRO_JSONP;
   const urlUfBase = opcoes.urlLeiturasUfBase ?? URL_CEMADEN_LEITURAS_UF_BASE;
-  const agoraMs = (opcoes.agoraUtc ?? new Date()).getTime();
+  const agora = opcoes.agoraUtc ?? new Date();
+  const agoraMs = agora.getTime();
   const saude = opcoes.saude;
   const maxTentativas = Math.max(1, opcoes.maxTentativas ?? 2);
   const atrasoRetentativaMs = Math.max(0, opcoes.atrasoRetentativaMs ?? 300);
+  const ttlCacheMs = opcoes.ttlCacheCadastroMs ?? TTL_CACHE_CADASTRO_CEMADEN_MS;
+  const hashPicos = calcularHashPicosCemaden(picos);
 
-  const ufsAlvo = selecionarUfsProximas(picos);
-  if (ufsAlvo.length === 0) return { validas: [], cadastradas: [] };
+  const cacheAnterior = opcoes.cacheCadastroAnterior ?? null;
+  const cacheAnteriorUtilizavel = Boolean(
+    cacheAnterior &&
+      cacheAnterior.estacoes.length > 0 &&
+      cacheAnterior.ufs_alvo.length > 0,
+  );
+  const idadeCacheMs =
+    cacheAnterior && Number.isFinite(Date.parse(cacheAnterior.atualizado_em))
+      ? agoraMs - Date.parse(cacheAnterior.atualizado_em)
+      : Infinity;
+  const cacheFresco =
+    cacheAnteriorUtilizavel &&
+    cacheAnterior!.hash_picos === hashPicos &&
+    idadeCacheMs >= 0 &&
+    idadeCacheMs < ttlCacheMs;
 
   try {
-    const respCad = await buscarCemadenComRetentativa(
-      urlCadastro,
-      8000,
-      maxTentativas,
-      atrasoRetentativaMs,
-      "Cadastro CEMADEN",
-    );
-    const textoJsonp = (await respCad.text()).trim();
-    const coordsPorId = extrairCadastroJsonp(textoJsonp);
+    let coordsPorId: Map<
+      number,
+      { latitude: number; longitude: number; uf: string; nomeEstacao: string }
+    >;
+    let ufsAlvo: string[];
+    let cacheCadastroAtualizado: CacheCadastroCemaden | undefined;
+    let erroRenovacaoCadastro: string | null = null;
 
-    let falhasUf = 0;
+    if (cacheFresco) {
+      coordsPorId = hidratarMapaDoCache(cacheAnterior!);
+      ufsAlvo = [...cacheAnterior!.ufs_alvo];
+    } else {
+      try {
+        const respCad = await buscarCemadenComRetentativa(
+          urlCadastro,
+          8000,
+          maxTentativas,
+          atrasoRetentativaMs,
+          "Cadastro CEMADEN",
+        );
+        const textoJsonp = (await respCad.text()).trim();
+        const todasEstacoes = extrairCadastroJsonp(textoJsonp);
+        const regioes = agruparRegioesSinoticas(picos);
+
+        coordsPorId = new Map();
+        const ufsDescobertas = new Set<string>();
+        const tuplasFiltradas: TuplaEstacaoCemaden[] = [];
+
+        for (const [id, est] of todasEstacoes.entries()) {
+          if (!dentroDeAlgumaRegiao(est.latitude, est.longitude, regioes)) {
+            continue;
+          }
+          coordsPorId.set(id, est);
+          const ufLimpa = est.uf.trim().toUpperCase();
+          if (ufLimpa.length === 2) {
+            ufsDescobertas.add(ufLimpa);
+          }
+          tuplasFiltradas.push([
+            id,
+            est.latitude,
+            est.longitude,
+            ufLimpa,
+            est.nomeEstacao,
+          ]);
+        }
+
+        ufsAlvo = Array.from(ufsDescobertas).sort();
+        cacheCadastroAtualizado = {
+          atualizado_em: agora.toISOString(),
+          hash_picos: hashPicos,
+          ufs_alvo: ufsAlvo,
+          estacoes: tuplasFiltradas,
+        };
+
+        // Alerta proativo no Sentry caso algum pico fique sem cobertura cadastral regional no CEMADEN
+        const picosSemCobertura = picos
+          .filter((pico) => {
+            for (const est of coordsPorId.values()) {
+              if (
+                Math.abs(est.latitude - pico.latitude) <=
+                  RAIO_COBERTURA_REGIONAL_PICO_GRAUS &&
+                Math.abs(est.longitude - pico.longitude) <=
+                  RAIO_COBERTURA_REGIONAL_PICO_GRAUS
+              ) {
+                return false;
+              }
+            }
+            return true;
+          })
+          .map((p) => p.id);
+
+        if (picosSemCobertura.length > 0) {
+          await relatarErroSentry(
+            new Error(
+              `Picos sem cobertura regional no cadastro CEMADEN (${picosSemCobertura.length}): ${
+                picosSemCobertura.join(", ")
+              }`,
+            ),
+            {
+              dsn: opcoes.dsnSentry,
+              servico: NOME_SERVICO_SENTRY,
+              ambiente: opcoes.ambienteSentry,
+              nivel: "warning",
+              fingerprint: ["cemaden-picos-sem-cobertura-regional"],
+              tags: {
+                fonte: "cemaden",
+                motivo: "sem_cobertura_regional",
+              },
+              extras: {
+                picos_sem_cobertura: picosSemCobertura,
+                ufs_descobertas: ufsAlvo,
+              },
+            },
+            opcoes.relatorSentry,
+          );
+        }
+      } catch (erroCadastro) {
+        if (!cacheAnteriorUtilizavel) {
+          throw erroCadastro;
+        }
+        // Escape hatch autorizado: reutiliza cache anterior sem sobrescrevê-lo e sinaliza degradação parcial
+        coordsPorId = hidratarMapaDoCache(cacheAnterior!);
+        ufsAlvo = [...cacheAnterior!.ufs_alvo];
+        erroRenovacaoCadastro = erroCadastro instanceof Error
+          ? erroCadastro.message
+          : String(erroCadastro);
+      }
+    }
+
+    if (ufsAlvo.length === 0) {
+      return {
+        validas: [],
+        cadastradas: [],
+        ...(cacheCadastroAtualizado ? { cacheCadastroAtualizado } : {}),
+      };
+    }
+
+    const falhasUfDetalhes: string[] = [];
     const leiturasBrutas: Array<Record<string, unknown>> = [];
     await Promise.all(
       ufsAlvo.map(async (uf) => {
@@ -170,14 +348,21 @@ export async function coletarPluviometrosCemadenAoVivo(
               }
             }
           }
-        } catch (_) {
-          falhasUf++;
+        } catch (erroUf) {
+          const motivo = erroUf instanceof Error
+            ? erroUf.message
+            : String(erroUf);
+          falhasUfDetalhes.push(`${uf} (${motivo})`);
         }
       }),
     );
 
-    if (falhasUf === ufsAlvo.length) {
-      throw new Error(`Todas as ${ufsAlvo.length} UFs do CEMADEN falharam`);
+    if (falhasUfDetalhes.length === ufsAlvo.length) {
+      throw new Error(
+        `Todas as ${ufsAlvo.length} UFs do CEMADEN falharam: ${
+          falhasUfDetalhes.join(", ")
+        }`,
+      );
     }
 
     const validas: EstacaoPluviometricaCemaden[] = [];
@@ -228,13 +413,24 @@ export async function coletarPluviometrosCemadenAoVivo(
 
     const chovendoAgora = validas.filter((e) => e.mmHoraAoVivo > 0).length;
     const resumo = `${validas.length} PCDs ativas (${chovendoAgora} com chuva agora)`;
-    if (falhasUf > 0) {
-      saude?.registrarParcial(
-        "cemaden_pluviometros",
-        `${resumo}; ${falhasUf}/${ufsAlvo.length} UFs falharam`,
+    const avisosParciais: string[] = [];
+    if (erroRenovacaoCadastro) {
+      avisosParciais.push(
+        `renovação 311_24.json falhou (cache anterior reutilizado: ${erroRenovacaoCadastro})`,
       );
+    }
+    if (falhasUfDetalhes.length > 0) {
+      avisosParciais.push(
+        `${falhasUfDetalhes.length}/${ufsAlvo.length} UFs falharam: ${
+          falhasUfDetalhes.sort().join(", ")
+        }`,
+      );
+    }
+
+    if (avisosParciais.length > 0) {
+      saude?.registrarParcial("cemaden", `${resumo}; ${avisosParciais.join("; ")}`);
     } else {
-      saude?.registrarSucesso("cemaden_pluviometros", resumo);
+      saude?.registrarSucesso("cemaden", resumo);
     }
     return {
       validas,
@@ -242,9 +438,10 @@ export async function coletarPluviometrosCemadenAoVivo(
         idEstacao,
         ...cad,
       })),
+      ...(cacheCadastroAtualizado ? { cacheCadastroAtualizado } : {}),
     };
   } catch (erro) {
-    saude?.registrarFalha("cemaden_pluviometros", erro);
+    saude?.registrarFalha("cemaden", erro);
     console.warn(
       `[sincronizar-clima-picos] Pluviômetros CEMADEN indisponíveis (${erro}).`,
     );
@@ -295,24 +492,6 @@ export function interpolarChuvaPluviometrosCemaden(
     1 - Math.pow(menorDistMolhada / raioMaxGraus, 2),
   );
   return arredondar(idw * decaimentoBorda, 2);
-}
-
-function selecionarUfsProximas(picos: PicoCoordenada[]): string[] {
-  const margem = 1.2;
-  const ufs = new Set<string>();
-  for (const p of picos) {
-    for (const env of ENVELOPES_UF) {
-      if (
-        p.latitude >= env.minLat - margem &&
-        p.latitude <= env.maxLat + margem &&
-        p.longitude >= env.minLon - margem &&
-        p.longitude <= env.maxLon + margem
-      ) {
-        ufs.add(env.uf);
-      }
-    }
-  }
-  return Array.from(ufs);
 }
 
 function extrairCadastroJsonp(

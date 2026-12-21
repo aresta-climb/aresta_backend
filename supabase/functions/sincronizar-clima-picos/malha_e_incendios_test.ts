@@ -277,3 +277,28 @@ test(
     }
   },
 );
+
+test(
+  "Incêndios: interrompe requisição travada do INPE via AbortSignal.timeout e registra falha explícita",
+  async () => {
+    const servidorTravado = http.createServer((_req, _res) => {
+      // Intencionalmente não responde
+    });
+    await new Promise<void>((r) => servidorTravado.listen(0, "127.0.0.1", r));
+    const base = `http://127.0.0.1:${(servidorTravado.address() as { port: number }).port}`;
+    try {
+      const saude = new RegistroSaudeFontes();
+      await assert.rejects(
+        coletarIncendiosFlorestaisContornos(PICOS_MG, "", [], saude, {
+          urlBaseInpe: `${base}/inpe`,
+          timeoutMs: 60,
+        }),
+        /INPE BDQueimadas indisponível/,
+      );
+      assert.equal(saude.possuiFalha("inpe_bdqueimadas"), true);
+    } finally {
+      servidorTravado.close();
+      servidorTravado.closeAllConnections?.();
+    }
+  },
+);

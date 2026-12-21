@@ -26,6 +26,7 @@ Deno.test("registro_fontes_clima: declara exatamente as 12 fontes canônicas nas
   assertEquals(obterDefinicaoFonte("open_meteo_ecmwf_aifs")?.resolucaoNativaHoras, 6);
   assertEquals(obterDefinicaoFonte("open_meteo_gfs")?.resolucaoNativaHoras, 1);
   assertEquals(obterDefinicaoFonte("open_meteo_gem")?.cicloMinutos, 718);
+  assertEquals(obterDefinicaoFonte("open_meteo_gem")?.slotPreferencial, 5);
   assertEquals(obterDefinicaoFonte("inmet_avisos")?.cicloMinutos, 28);
   assertEquals(obterDefinicaoFonte("nasa_firms_inpe")?.cicloMinutos, 58);
   assertEquals(obterDefinicaoFonte("inexistente"), undefined);
@@ -36,7 +37,7 @@ Deno.test("registro_fontes_clima: escalona fontes de previsão por slot, limita 
   assertEquals(calcularSlotAtual(new Date("2026-12-19T12:23:00Z")), 2);
   assertEquals(calcularSlotAtual(new Date("2026-12-19T12:53:00Z")), 5);
 
-  // Cold-start (estado vazio): executa tempo real, pardig, inmet e no máximo 2 fontes de previsão
+  // Cold-start (estado vazio): executa tempo real, pardig, inmet e no máximo 2 previsões (sendo no máximo 1 Open-Meteo + met_norway)
   const agoraCold = new Date("2026-12-19T12:03:00Z");
   const planoCold = selecionarFontesParaTick({
     agora: agoraCold,
@@ -50,8 +51,20 @@ Deno.test("registro_fontes_clima: escalona fontes de previsão por slot, limita 
   const previsoesCold = planoCold.executar.filter(
     (id) => obterDefinicaoFonte(id)?.categoria === "PREVISAO",
   );
-  assertEquals(previsoesCold.length, 2);
-  assertEquals(previsoesCold[0], "open_meteo_ecmwf_ifs"); // slot preferencial 0 priorizado
+  assertEquals(previsoesCold, ["open_meteo_ecmwf_ifs", "met_norway"]);
+
+  // Mesmo quando apenas fontes Open-Meteo estão vencidas (met_norway fresco), executa no máximo 1 Open-Meteo por tick
+  const planoApenasOpenMeteo = selecionarFontesParaTick({
+    agora: new Date("2026-12-19T12:43:00Z"), // slot 4
+    ultimaAtualizacaoPorFonte: {
+      met_norway: "2026-12-19T12:00:00Z",
+    },
+    backoffPorFonte: {},
+  });
+  const openMeteoExecutadas = planoApenasOpenMeteo.executar.filter((id) =>
+    Boolean(obterDefinicaoFonte(id)?.modeloOpenMeteo)
+  );
+  assertEquals(openMeteoExecutadas, ["open_meteo_ukmo"]);
 
   // Regime estacionário no slot 2 (:23): apenas open_meteo_gfs vencido roda;
   // nasa_firms_inpe (vencido 60m mas preferencial slot 1) e open_meteo_icon (vencido 360m mas preferencial slot 3) aguardam seu slot
@@ -79,20 +92,44 @@ Deno.test("registro_fontes_clima: escalona fontes de previsão por slot, limita 
   assert(!planoSlot2.executar.includes("inmet_avisos")); // só 20 min desde 18:03 (< 28 min)
   assert(!planoSlot2.executar.includes("open_meteo_ecmwf_ifs"));
 
-  // Backoff exponencial: 10m -> 20m -> 40m -> 60m (teto)
+  // Backoff exponencial anti-drift: 9m -> 19m -> 39m -> 59m (alinha aos ticks de 10 min)
   let backoffs: Record<string, BackoffFonte> = {};
   backoffs = atualizarBackoffAposFalha(backoffs, "open_meteo_gfs", agoraSlot2, "HTTP 429");
   assertEquals(backoffs.open_meteo_gfs.falhas_consecutivas, 1);
-  assertEquals(backoffs.open_meteo_gfs.proximo_retry_em, "2026-12-19T18:33:00.000Z");
+  assertEquals(backoffs.open_meteo_gfs.proximo_retry_em, "2026-12-19T18:32:00.000Z");
 
   backoffs = atualizarBackoffAposFalha(backoffs, "open_meteo_gfs", agoraSlot2, "HTTP 429");
-  assertEquals(backoffs.open_meteo_gfs.proximo_retry_em, "2026-12-19T18:43:00.000Z");
+  assertEquals(backoffs.open_meteo_gfs.proximo_retry_em, "2026-12-19T18:42:00.000Z");
 
   backoffs = atualizarBackoffAposFalha(backoffs, "open_meteo_gfs", agoraSlot2, "HTTP 429");
-  assertEquals(backoffs.open_meteo_gfs.proximo_retry_em, "2026-12-19T19:03:00.000Z");
+  assertEquals(backoffs.open_meteo_gfs.proximo_retry_em, "2026-12-19T19:02:00.000Z");
 
   backoffs = atualizarBackoffAposFalha(backoffs, "open_meteo_gfs", agoraSlot2, "HTTP 429");
-  assertEquals(backoffs.open_meteo_gfs.proximo_retry_em, "2026-12-19T19:23:00.000Z"); // teto 60m
+  assertEquals(backoffs.open_meteo_gfs.proximo_retry_em, "2026-12-19T19:22:00.000Z"); // teto anti-drift 59m
+
+  // Retry-After maior que o backoff base é respeitado até o teto de 60 min
+  const backoffRetryAfter = atualizarBackoffAposFalha(
+    {},
+    "open_meteo_ukmo",
+    agoraSlot2,
+    "HTTP 429",
+    { retryAfterSegundos: 1500 },
+  );
+  assertEquals(
+    backoffRetryAfter.open_meteo_ukmo.proximo_retry_em,
+    "2026-12-19T18:48:00.000Z", // +25 min
+  );
+  const backoffRetryAfterTeto = atualizarBackoffAposFalha(
+    {},
+    "open_meteo_ukmo",
+    agoraSlot2,
+    "HTTP 429",
+    { retryAfterSegundos: 9999 },
+  );
+  assertEquals(
+    backoffRetryAfterTeto.open_meteo_ukmo.proximo_retry_em,
+    "2026-12-19T19:23:00.000Z", // teto 60 min
+  );
 
   const planoEmBackoff = selecionarFontesParaTick({
     agora: new Date("2026-12-19T18:53:00Z"),
@@ -106,17 +143,40 @@ Deno.test("registro_fontes_clima: escalona fontes de previsão por slot, limita 
   assertEquals(limpo.open_meteo_gfs, undefined);
 });
 
-Deno.test("registro_fontes_clima: GuardaOrcamentoExecucao sinaliza estouro preventivo antes do hard-kill", () => {
+Deno.test("registro_fontes_clima: GuardaOrcamentoExecucao sinaliza estouro preventivo por wall-clock ou CPU antes do hard-kill", () => {
   let relogioMs = 1000;
+  let cpuMs = 100;
   const guarda = new GuardaOrcamentoExecucao({
     limiteWallClockMs: 5000,
+    limiteCpuMs: 1400,
     agoraMs: () => relogioMs,
+    lerCpuMs: () => cpuMs,
   });
   assertEquals(guarda.possuiOrcamento(), true);
   assertEquals(guarda.decorridoMs(), 0);
+  assertEquals(guarda.cpuDecorridaMs(), 0);
+  assertEquals(guarda.motivoEstouro(), null);
+
   relogioMs = 5999;
+  cpuMs = 1499;
   assertEquals(guarda.possuiOrcamento(), true);
+
   relogioMs = 6000;
   assertEquals(guarda.possuiOrcamento(), false);
   assertEquals(guarda.estourou(), true);
+  assertEquals(guarda.motivoEstouro(), "wall_clock");
+
+  // Estouro por CPU antes de atingir wall-clock
+  let cpuMs2 = 50;
+  const guardaCpu = new GuardaOrcamentoExecucao({
+    limiteWallClockMs: 90_000,
+    limiteCpuMs: 1400,
+    agoraMs: () => 1000,
+    lerCpuMs: () => cpuMs2,
+  });
+  assertEquals(guardaCpu.possuiOrcamento(), true);
+  cpuMs2 = 1450;
+  assertEquals(guardaCpu.possuiOrcamento(), false);
+  assertEquals(guardaCpu.cpuDecorridaMs(), 1400);
+  assertEquals(guardaCpu.motivoEstouro(), "cpu");
 });

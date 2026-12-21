@@ -25,9 +25,12 @@ import { RelatorSentryCronsFake } from "../compartilhado/sentry_crons_fake.ts";
 import { RelatorSentryFake } from "../compartilhado/relator_sentry_fake.ts";
 import {
   ROTA_BUFFER_HISTORICO_CLIMA,
+  ROTA_CACHE_CADASTRO_CEMADEN,
   ROTA_ESTADO_ORQUESTRADOR_CLIMA,
   ROTA_RPC_ACUMULAR_BUFFER_HISTORICO,
+  ROTA_RPC_AUDITAR_SAUDE_INFRA_CLIMA,
   ROTA_RPC_REMOVER_BUFFER_HISTORICO,
+  ROTA_RPC_SALVAR_CACHE_CEMADEN,
   ROTA_RPC_SALVAR_ESTADO_ORQUESTRADOR,
 } from "./cliente_estado_orquestrador.ts";
 import { PARDIG_TOTAL_BYTES } from "./coletor_pardig_zarr.ts";
@@ -252,6 +255,13 @@ test(
     const chamadasRegistrar: ParametrosRegistrarHistoricoChuva[] = [];
     let ultimoEstado: ParametrosRotacionarEstadoClima | null = null;
     let estadoOrquestrador: Record<string, unknown> | null = null;
+    let cacheCemaden: Record<string, unknown> | null = null;
+    let downloadsCadastroCemaden = 0;
+    let auditoriaInfraResposta: Record<string, unknown> = {
+      tamanho_banco_bytes: 50 * 1024 * 1024,
+      maior_id_http_response: 10,
+      falhas_http: [],
+    };
     const bufferDiario = new Map<string, Record<string, unknown>>();
     let leituraCemaden = "16/12/26 02:55";
     let alertaInmetAtivo = true;
@@ -307,6 +317,26 @@ test(
       }
       if (u.pathname === ROTA_ESTADO_ORQUESTRADOR_CLIMA) {
         json(estadoOrquestrador ? [estadoOrquestrador] : []);
+        return;
+      }
+      if (u.pathname === ROTA_CACHE_CADASTRO_CEMADEN) {
+        json(cacheCemaden ? [cacheCemaden] : []);
+        return;
+      }
+      if (u.pathname === ROTA_RPC_SALVAR_CACHE_CEMADEN) {
+        const p = JSON.parse(await lerCorpo(req));
+        cacheCemaden = {
+          chave: "principal",
+          atualizado_em: p.p_atualizado_em,
+          hash_picos: p.p_hash_picos,
+          ufs_alvo: p.p_ufs_alvo,
+          estacoes: p.p_estacoes,
+        };
+        res.writeHead(204).end();
+        return;
+      }
+      if (u.pathname === ROTA_RPC_AUDITAR_SAUDE_INFRA_CLIMA) {
+        json(auditoriaInfraResposta);
         return;
       }
       if (u.pathname === ROTA_RPC_SALVAR_ESTADO_ORQUESTRADOR) {
@@ -384,6 +414,7 @@ test(
         return;
       }
       if (u.pathname === "/cemaden/cadastro.json") {
+        downloadsCadastroCemaden++;
         res.writeHead(200, { "content-type": "application/javascript" });
         res.end(cadastroCemaden);
         return;
@@ -480,6 +511,8 @@ test(
     try {
       let relogioAtual = new Date("2026-12-16T03:05:00.000Z"); // 00:05 BRT (slot 0)
       let limiteOrcamento = 90_000;
+      let limiteCpu = 1_400;
+      let cpuSimuladaMs = 0;
       const vars: Record<string, string> = {
         SUPABASE_URL: base,
         SUPABASE_SERVICE_ROLE_KEY: "segredo-sr",
@@ -495,6 +528,8 @@ test(
           publicadorR2: r2Fake,
           relogio: () => relogioAtual,
           limiteWallClockMs: limiteOrcamento,
+          limiteCpuMs: limiteCpu,
+          lerCpuMs: () => cpuSimuladaMs,
           urlRainViewerMapas: `${base}/public/weather-maps.json`,
           urlBaseInpe: `${base}/inpe`,
           urlCemadenCadastroJsonp: `${base}/cemaden/cadastro.json`,
@@ -602,6 +637,12 @@ test(
         p.chave.endsWith("previsao.binarypb") || p.chave.endsWith("previsao.yaml")
       ).length;
       assert.equal(pubPrevisaoDepois, pubPrevisaoAntes);
+      // Cache de 24 h do CEMADEN evitou segundo download de 311_24.json e saúde usa apenas chaves canônicas
+      assert.equal(downloadsCadastroCemaden, 1);
+      assert.equal(ultimoEstado!.p_saude_fontes.cemaden_pluviometros, undefined);
+      assert.equal(ultimoEstado!.p_saude_fontes.radar_rainviewer, undefined);
+      assert.equal(ultimoEstado!.p_saude_fontes.cemaden.status, "ok");
+      assert.equal(ultimoEstado!.p_saude_fontes.rainviewer.status, "parcial"); // catálogo de teste tem 1 quadro (sem quadro anterior)
 
       // Ciclo 3 (dia seguinte 12:05Z): dispara flush diário de 2026-12-16 para o bucket privado aresta-clima-historico
       alertaInmetAtivo = false;
@@ -661,16 +702,37 @@ test(
       ).estado_picos.br_mg_serra_do_cipo.checksum_sha256_previsao_publicado;
       assert.notEqual(checksumAposRetry, checksumAntesFalha);
 
-      // Ciclo 5: guarda de orçamento estourada (0 ms) alerta Sentry sem abortar a publicação
+      // Ciclo 5: guarda de orçamento estourada por CPU + auditoria de infra (HTTP 546 e banco > 400 MB) alertam Sentry
       const eventosAntesGuarda = sentryFake.eventos.length;
-      limiteOrcamento = 0;
+      limiteOrcamento = 90_000;
+      limiteCpu = 0;
+      auditoriaInfraResposta = {
+        tamanho_banco_bytes: 430 * 1024 * 1024,
+        maior_id_http_response: 55,
+        falhas_http: [
+          {
+            id: 55,
+            status_code: 546,
+            timed_out: false,
+            error_msg: "",
+            content: '{"code":"WORKER_LIMIT","message":"CPUTime"}',
+            created: "2026-12-17T19:33:00.000Z",
+          },
+        ],
+      };
       relogioAtual = new Date("2026-12-17T19:45:00.000Z");
       leituraCemaden = "17/12/26 19:40";
       const resp5 = await sincronizar();
       assert.equal(resp5.status, 200);
       assert.ok(sentryFake.eventos.length > eventosAntesGuarda);
       assert.ok(
-        sentryFake.eventos.some((e) => e.mensagem.includes("Guarda de orçamento")),
+        sentryFake.eventos.some((e) => e.mensagem.includes("Guarda de orçamento") && e.extras.motivo === "cpu"),
+      );
+      assert.ok(
+        sentryFake.eventos.some((e) => e.tags.origem === "pg_net_auditoria" && e.tags.status_code === "546"),
+      );
+      assert.ok(
+        sentryFake.eventos.some((e) => e.fingerprint?.[0] === "supabase-infra-banco-capacidade"),
       );
     } finally {
       servidor.close();
@@ -765,6 +827,22 @@ test(
           return;
         }
         json([estadoOrq]);
+        return;
+      }
+      if (u.pathname === ROTA_CACHE_CADASTRO_CEMADEN) {
+        json([]);
+        return;
+      }
+      if (u.pathname === ROTA_RPC_SALVAR_CACHE_CEMADEN) {
+        res.writeHead(204).end();
+        return;
+      }
+      if (u.pathname === ROTA_RPC_AUDITAR_SAUDE_INFRA_CLIMA) {
+        json({
+          tamanho_banco_bytes: 40 * 1024 * 1024,
+          maior_id_http_response: 0,
+          falhas_http: [],
+        });
         return;
       }
       if (u.pathname === ROTA_RPC_SALVAR_ESTADO_ORQUESTRADOR) {

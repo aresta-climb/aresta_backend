@@ -5,23 +5,23 @@ Orquestrador declarativo único do pipeline climático do ecossistema Aresta Cli
 ## Responsabilidades
 
 1. **Medições em tempo real (`MEDICAO_TEMPO_REAL`)**:
-   - `cemaden` (`9 min`): pluviômetros telemétricos em solo e fechamento diário de chuva observada em `historico_chuva_picos` (`PEA-0015`, estritamente livre de modelos de previsão).
-   - `rainviewer` (`9 min`): mosaico Doppler `z=7` + máscara de cobertura `z=5` e vetor de deslocamento medido entre quadros.
+   - `cemaden` (`9 min`): pluviômetros telemétricos em solo com cache privado de 24 h do cadastro `311_24.json` (`public.cache_cadastro_cemaden`, cobrindo automaticamente todas as 27 UFs por `hash_picos` e reutilizando o cache anterior em falha de renovação) e fechamento diário de chuva observada em `historico_chuva_picos` (`PEA-0015`, estritamente livre de modelos de previsão).
+   - `rainviewer` (`9 min`): mosaico Doppler `z=7` + máscara de cobertura `z=5` e vetor de deslocamento medido entre quadros (saúde unificada sob `"rainviewer"`).
    - `nasa_firms_inpe` (`58 min`): focos de incêndio orbitais com cache persistido entre slots.
 2. **Medição com atraso (`MEDICAO_COM_ATRASO`)**:
    - `pardig` (contínuo, `<= 2 quadros/tick` sequenciais): quadros de 15 min do dataset público PARDIG-NRT (`storage.googleapis.com/pardig_1/NRT/zarr/2026_to_present/`) em Zarr v3 + `zstd` (`float32`), convertidos de `m h**-1` para `mm` na janela de 15 min (`× 250`).
 3. **Previsões multimodelo (`PREVISAO`) e Alertas oficiais (`ALERTA_OFICIAL`)**:
-   - 6 modelos globais no Open-Meteo (`ecmwf_ifs025`, `ecmwf_aifs025_single`, `gfs_seamless` + `uv_index`, `icon_global`, `ukmo_global_deterministic_10km`, `gem_global`), 120 h, 1 consulta individual por pico, escalonados entre os slots `:03..:53`.
+   - 6 modelos globais no Open-Meteo (`ecmwf_ifs025`, `ecmwf_aifs025_single`, `gfs_seamless` + `uv_index`, `icon_global`, `ukmo_global_deterministic_10km`, `gem_global`), 120 h, em lotes multi-coordenadas sequenciais de até 50 picos (preservando `elevation` individual), máximo de `1` fonte Open-Meteo por tick entre os slots `:03..:53`, e suporte opcional a proxy dedicado (`OPEN_METEO_PROXY_URL` + `OPEN_METEO_PROXY_TOKEN`) com fallback direto explícito reportado ao Sentry.
    - `met_norway` (`locationforecast/2.0/complete`, CC BY 4.0) com `User-Agent` identificável e revalidação `Expires`/`If-Modified-Since` → `HTTP 304`.
    - `inmet_avisos` (`28 min`): cruzamento geométrico GeoJSON (`Polygon`/`MultiPolygon` com furos internos) por pico.
 4. **Entrega em borda no Cloudflare R2 (`aresta-dinamico` / `dinamico.arestaclimb.com`)**:
-   - Publicação via S3 `PutObject` assinado com AWS SigV4 nativo (Web Crypto API, codificação RFC 3986).
+   - Publicação via S3 `PutObject` assinado com AWS SigV4 nativo (Web Crypto API com cache diário da chave derivada e `AbortSignal.timeout`, codificação RFC 3986).
    - `v1/indice.binarypb` (`IndiceDinamico`) e espelho legível de depuração `v1/indice.yaml` (`text/yaml; charset=utf-8`) publicados em paralelo a cada tick com estado ao vivo e consenso diário de 5 dias (limiar `>= 1,0 mm/dia`, pesos iguais).
-   - `v1/picos/{pico_id}/previsao.binarypb` (`PrevisaoPicoDetalhada`, colunar UTC) e espelho `v1/picos/{pico_id}/previsao.yaml` publicados em paralelo imediatamente somente quando o `SHA-256` do binário mudar.
+   - `v1/picos/{pico_id}/previsao.binarypb` (`PrevisaoPicoDetalhada`, colunar UTC) e espelho `v1/picos/{pico_id}/previsao.yaml` publicados em paralelo (concorrência `6`) somente para picos alterados ou com publicação pendente cujo `SHA-256` mudou.
 5. **Data Lake histórico privado no Cloudflare R2 (`aresta-clima-historico`)**:
    - Acumulação diária em `buffer_historico_clima_diario` e fechamento imutável `.json.gz` (`v1/previsoes/...` e `v1/observacoes/...`, `versao_schema: 1`) a partir das `08:00 UTC` (quando PARDIG `23:45Z` existir) ou teto rígido das `12:00 UTC` (`pardig_completo: false`), com retenção de até 7 dias em caso de falha do R2.
 6. **Observabilidade**:
-   - Check-ins de Sentry Crons (`in_progress` → `ok`/`error`), alertas deduplicados por transição de saúde (`reportarTransicoesSaudeSentry`) e guarda interna de orçamento (*soft deadline*).
+   - Check-ins de Sentry Crons (`in_progress` → `ok`/`error`), alertas deduplicados por transição de saúde (`reportarTransicoesSaudeSentry`, ignorando ticks pulados por backoff), guarda preventiva de wall-clock e CPU (`Deno.cpuUsage()` em `1.400 ms`), listener `beforeunload` e auditoria leve de infraestrutura (`auditar_saude_infra_clima` para `net._http_response` 5xx/546/timeout e `pg_database_size >= 400 MB`).
 
 ## Variáveis de Ambiente
 
@@ -39,6 +39,8 @@ Orquestrador declarativo único do pipeline climático do ecossistema Aresta Cli
 | `SENTRY_ENVIRONMENT` | Não | `producao` | Ambiente reportado ao Sentry |
 | `SENTRY_CRONS_MONITOR_SLUG` | Não | `sincronizar-clima-picos` | Slug do monitor no Sentry Crons |
 | `NASA_FIRMS_MAP_KEY` | Não | — | Chave NASA FIRMS VIIRS (sem ela usa INPE diretamente) |
+| `OPEN_METEO_PROXY_URL` | Não | — | URL do proxy reverso dedicado na VM GCP (fallback direto ao `api.open-meteo.com` se falhar) |
+| `OPEN_METEO_PROXY_TOKEN` | Não | — | Token Bearer enviado ao proxy dedicado na VM GCP |
 | `ARESTA_SERVING_INDICE_URL` | Não | `https://serving.arestaclimb.com/v4/indice.binarypb` | Catálogo oficial de coordenadas dos picos |
 
 ## Convivência Temporária (`PEA-0017` §5)

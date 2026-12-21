@@ -16,6 +16,7 @@ export type {
 const ENCODER_UTF8 = new TextEncoder();
 const REGIAO_R2 = "auto";
 const SERVICO_S3 = "s3";
+export const TIMEOUT_R2_PADRAO_MS = 10_000;
 
 export interface OpcoesPublicadorR2SigV4 {
   accountId: string;
@@ -25,6 +26,8 @@ export interface OpcoesPublicadorR2SigV4 {
   urlBaseSobrescrita?: string;
   relogio?: () => Date;
   fetchFn?: typeof fetch;
+  /** Timeout HTTP por operação `PutObject` (padrão `10_000 ms`). */
+  timeoutMs?: number;
 }
 
 /**
@@ -102,6 +105,8 @@ export class PublicadorR2SigV4 implements InterfacePublicadorR2 {
   private readonly host: string;
   private readonly relogio: () => Date;
   private readonly fetchFn: typeof fetch;
+  private readonly timeoutMs: number;
+  private readonly cacheChaveAssinatura = new Map<string, CryptoKey>();
 
   constructor(opcoes: OpcoesPublicadorR2SigV4) {
     const accountId = opcoes.accountId.trim();
@@ -122,6 +127,32 @@ export class PublicadorR2SigV4 implements InterfacePublicadorR2 {
     this.host = new URL(this.urlBase).host;
     this.relogio = opcoes.relogio ?? (() => new Date());
     this.fetchFn = opcoes.fetchFn ?? fetch;
+    this.timeoutMs = opcoes.timeoutMs ?? TIMEOUT_R2_PADRAO_MS;
+  }
+
+  private async obterChaveAssinatura(dataCurta: string): Promise<CryptoKey> {
+    const emCache = this.cacheChaveAssinatura.get(dataCurta);
+    if (emCache) return emCache;
+
+    const kData = await hmacSha256(
+      ENCODER_UTF8.encode(`AWS4${this.secretAccessKey}`),
+      dataCurta,
+    );
+    const kRegiao = await hmacSha256(kData, REGIAO_R2);
+    const kServico = await hmacSha256(kRegiao, SERVICO_S3);
+    const kAssinatura = await hmacSha256(kServico, "aws4_request");
+    const chaveCrypto = await crypto.subtle.importKey(
+      "raw",
+      new Uint8Array(kAssinatura),
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["sign"],
+    );
+    if (this.cacheChaveAssinatura.size >= 2) {
+      this.cacheChaveAssinatura.clear();
+    }
+    this.cacheChaveAssinatura.set(dataCurta, chaveCrypto);
+    return chaveCrypto;
   }
 
   public async publicarObjeto(
@@ -170,16 +201,13 @@ export class PublicadorR2SigV4 implements InterfacePublicadorR2 {
       hashRequisicaoCanonica,
     ].join("\n");
 
-    const kData = await hmacSha256(
-      ENCODER_UTF8.encode(`AWS4${this.secretAccessKey}`),
-      dataCurta,
+    const chaveAssinatura = await this.obterChaveAssinatura(dataCurta);
+    const assinaturaBruta = await crypto.subtle.sign(
+      "HMAC",
+      chaveAssinatura,
+      ENCODER_UTF8.encode(textoAssinar),
     );
-    const kRegiao = await hmacSha256(kData, REGIAO_R2);
-    const kServico = await hmacSha256(kRegiao, SERVICO_S3);
-    const kAssinatura = await hmacSha256(kServico, "aws4_request");
-    const assinaturaHex = bytesParaHex(
-      await hmacSha256(kAssinatura, textoAssinar),
-    );
+    const assinaturaHex = bytesParaHex(new Uint8Array(assinaturaBruta));
 
     const headersEnvio: Record<string, string> = {
       "Content-Type": req.contentType,
@@ -197,6 +225,7 @@ export class PublicadorR2SigV4 implements InterfacePublicadorR2 {
       method: "PUT",
       headers: headersEnvio,
       body: new Uint8Array(req.corpo),
+      signal: AbortSignal.timeout(this.timeoutMs),
     });
     if (!resp.ok) {
       const corpoErro = await resp.text();

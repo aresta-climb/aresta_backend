@@ -14,6 +14,7 @@ export interface OpcoesCheckInSentry {
   duracaoSegundos?: number;
   expressaoCron?: string;
   fetchFn?: typeof fetch;
+  timeoutMs?: number;
 }
 
 /** Registro capturado em memória para validação determinística em testes. */

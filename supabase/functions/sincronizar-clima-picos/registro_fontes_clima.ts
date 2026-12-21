@@ -48,9 +48,11 @@ export interface BackoffFonte {
 }
 
 export const MAX_FONTES_PREVISAO_POR_TICK = 2;
+export const MAX_FONTES_OPEN_METEO_POR_TICK = 1;
 export const TOLERANCIA_ATRASO_SLOT_MINUTOS = 60;
 export const LIMITE_BACKOFF_MINUTOS = 60;
 export const LIMITE_WALL_CLOCK_PADRAO_MS = 90_000;
+export const LIMITE_CPU_PADRAO_MS = 1_400;
 
 /** Catálogo canônico das 12 fontes definidas no Anexo Técnico da PEA-0017 (§2). */
 export const FONTES_CLIMA_REGISTRADAS: ReadonlyArray<DefinicaoFonteClima> = [
@@ -154,7 +156,7 @@ export const FONTES_CLIMA_REGISTRADAS: ReadonlyArray<DefinicaoFonteClima> = [
     nomeFonte: "CMC GEM Global",
     cicloMinutos: 718,
     resolucaoNativaHoras: 3,
-    slotPreferencial: 4,
+    slotPreferencial: 5,
     modeloOpenMeteo: "gem_global",
   },
 ];
@@ -269,39 +271,59 @@ export function selecionarFontesParaTick(
     return b.atrasoMinutos - a.atrasoMinutos;
   });
 
-  const selecionadasPrevisao = candidatasPrevisao.slice(0, maxPrevisoes);
-  const adiadasPrevisao = candidatasPrevisao.slice(maxPrevisoes);
+  let previsoesSelecionadas = 0;
+  let openMeteoSelecionadas = 0;
 
-  for (const item of selecionadasPrevisao) {
+  for (const item of candidatasPrevisao) {
+    const ehOpenMeteo = Boolean(item.fonte.modeloOpenMeteo);
+    if (
+      previsoesSelecionadas >= maxPrevisoes ||
+      (ehOpenMeteo && openMeteoSelecionadas >= MAX_FONTES_OPEN_METEO_POR_TICK)
+    ) {
+      puladasPorFrescor.push(item.fonte.fonteId);
+      continue;
+    }
     executar.push(item.fonte.fonteId);
-  }
-  for (const item of adiadasPrevisao) {
-    puladasPorFrescor.push(item.fonte.fonteId);
+    previsoesSelecionadas++;
+    if (ehOpenMeteo) openMeteoSelecionadas++;
   }
 
   return { slotAtual, executar, puladasPorFrescor, puladasPorBackoff };
 }
 
-/** Calcula o próximo backoff exponencial limitado a 60 minutos (`10 -> 20 -> 40 -> 60 min`). */
+/**
+ * Calcula o próximo backoff exponencial anti-drift (`9 -> 19 -> 39 -> 59 min`), alinhado
+ * aos ticks de 10 min do `pg_cron`, respeitando `retryAfterSegundos` quando maior (teto `60 min`).
+ */
 export function atualizarBackoffAposFalha(
   atual: Readonly<Record<string, BackoffFonte>>,
   fonteId: string,
   agora: Date,
   erro: unknown,
+  opcoes: { retryAfterSegundos?: number } = {},
 ): Record<string, BackoffFonte> {
   const anterior = atual[fonteId];
   const falhas = (anterior?.falhas_consecutivas ?? 0) + 1;
-  const atrasoMin = Math.min(
-    LIMITE_BACKOFF_MINUTOS,
-    10 * Math.pow(2, falhas - 1),
+  const atrasoBaseMin = Math.max(
+    1,
+    Math.min(LIMITE_BACKOFF_MINUTOS, 10 * Math.pow(2, falhas - 1)) - 1,
   );
+  let atrasoMs = atrasoBaseMin * 60_000;
+  if (
+    typeof opcoes.retryAfterSegundos === "number" &&
+    Number.isFinite(opcoes.retryAfterSegundos) &&
+    opcoes.retryAfterSegundos > 0
+  ) {
+    atrasoMs = Math.min(
+      LIMITE_BACKOFF_MINUTOS * 60_000,
+      Math.max(atrasoMs, Math.round(opcoes.retryAfterSegundos * 1000)),
+    );
+  }
   return {
     ...atual,
     [fonteId]: {
       falhas_consecutivas: falhas,
-      proximo_retry_em: new Date(
-        agora.getTime() + atrasoMin * 60_000,
-      ).toISOString(),
+      proximo_retry_em: new Date(agora.getTime() + atrasoMs).toISOString(),
       ultimo_erro: erro instanceof Error ? erro.message : String(erro),
     },
   };
@@ -318,38 +340,75 @@ export function limparBackoffFonte(
   return copia;
 }
 
+function lerCpuProcessoMsPadrao(): number {
+  const denoGlobal = Deno as unknown as {
+    cpuUsage?: () => { user: number; system: number };
+  };
+  if (typeof denoGlobal.cpuUsage === "function") {
+    const uso = denoGlobal.cpuUsage();
+    return (uso.user + uso.system) / 1_000;
+  }
+  return 0;
+}
+
+export type MotivoEstouroOrcamento = "wall_clock" | "cpu";
+
 /**
- * Guarda interna de orçamento (*soft deadline*) que interrompe novas coletas antes de um
- * *hard-kill* (`504` / `WORKER_LIMIT`), permitindo publicar e persistir o que já foi coletado.
+ * Guarda interna de orçamento (*soft deadline*) que monitora wall-clock e CPU ativa (`Deno.cpuUsage()`)
+ * para interromper novas coletas antes de um *hard-kill* (`546 WORKER_RESOURCE_LIMIT` / `504`),
+ * permitindo publicar e persistir o que já foi coletado.
  */
 export class GuardaOrcamentoExecucao {
   private readonly limiteWallClockMs: number;
+  private readonly limiteCpuMs: number;
   private readonly agoraMs: () => number;
+  private readonly lerCpuMs: () => number;
   private readonly inicioMs: number;
-  private estourado = false;
+  private readonly inicioCpuMs: number;
+  private motivo: MotivoEstouroOrcamento | null = null;
 
   constructor(
-    opcoes: { limiteWallClockMs?: number; agoraMs?: () => number } = {},
+    opcoes: {
+      limiteWallClockMs?: number;
+      limiteCpuMs?: number;
+      agoraMs?: () => number;
+      lerCpuMs?: () => number;
+    } = {},
   ) {
     this.limiteWallClockMs =
       opcoes.limiteWallClockMs ?? LIMITE_WALL_CLOCK_PADRAO_MS;
+    this.limiteCpuMs = opcoes.limiteCpuMs ?? LIMITE_CPU_PADRAO_MS;
     this.agoraMs = opcoes.agoraMs ?? (() => Date.now());
+    this.lerCpuMs = opcoes.lerCpuMs ?? lerCpuProcessoMsPadrao;
     this.inicioMs = this.agoraMs();
+    this.inicioCpuMs = this.lerCpuMs();
   }
 
   public decorridoMs(): number {
     return Math.max(0, this.agoraMs() - this.inicioMs);
   }
 
+  public cpuDecorridaMs(): number {
+    return Math.max(0, Math.round(this.lerCpuMs() - this.inicioCpuMs));
+  }
+
   public possuiOrcamento(): boolean {
     if (this.decorridoMs() >= this.limiteWallClockMs) {
-      this.estourado = true;
+      this.motivo = this.motivo ?? "wall_clock";
+      return false;
+    }
+    if (this.cpuDecorridaMs() >= this.limiteCpuMs) {
+      this.motivo = this.motivo ?? "cpu";
       return false;
     }
     return true;
   }
 
   public estourou(): boolean {
-    return this.estourado;
+    return this.motivo !== null;
+  }
+
+  public motivoEstouro(): MotivoEstouroOrcamento | null {
+    return this.motivo;
   }
 }
