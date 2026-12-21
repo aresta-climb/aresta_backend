@@ -1,0 +1,455 @@
+// SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
+// SPDX-License-Identifier: MPL-2.0
+
+import { assertEquals, assertRejects, assertThrows } from "@std/assert";
+import { ClienteSentryVmFake } from "./cliente_sentry_vm_fake.ts";
+import {
+  analisarLoadAvgProc,
+  analisarMemoriaProcMeminfo,
+  analisarRespostaHttpBruta,
+  analisarSaidaDf,
+  avaliarContainersDocker,
+  avaliarSaudeVm,
+  carregarConfiguracaoMonitorEnv,
+  coletarMetricasHostVm,
+  consultarContainersViaConexao,
+  ControladorAlertasTransicao,
+  executarCicloMonitoramento,
+  executarTickSeguro,
+  INTERVALO_BATIMENTO_PERSISTENCIA_MS,
+  type MetricasVm,
+} from "./monitor_saude.ts";
+
+Deno.test("monitor_saude: analisa /proc/meminfo corretamente e rejeita formatos invalidos", () => {
+  const meminfo = [
+    "MemTotal:        1000000 kB",
+    "MemFree:          100000 kB",
+    "MemAvailable:     250000 kB",
+    "Buffers:           40000 kB",
+  ].join("\n");
+
+  const resultado = analisarMemoriaProcMeminfo(meminfo);
+  assertEquals(resultado.totalKb, 1_000_000);
+  assertEquals(resultado.disponivelKb, 250_000);
+  assertEquals(resultado.percentualUso, 75);
+
+  assertThrows(
+    () => analisarMemoriaProcMeminfo("MemFree: 1000 kB"),
+    Error,
+    "MemTotal",
+  );
+  assertThrows(
+    () => analisarMemoriaProcMeminfo("MemTotal: 0 kB\nMemAvailable: 0 kB"),
+    Error,
+    "MemTotal",
+  );
+});
+
+Deno.test("monitor_saude: analisa /proc/loadavg corretamente e rejeita formatos invalidos", () => {
+  const carga = analisarLoadAvgProc("0.42 0.31 0.25 1/142 12345\n");
+  assertEquals(carga, { media1m: 0.42, media5m: 0.31, media15m: 0.25 });
+
+  assertThrows(() => analisarLoadAvgProc("invalido"), Error, "loadavg");
+});
+
+Deno.test("monitor_saude: analisa saida POSIX df -Pk em linha unica ou quebrada e rejeita entrada invalida", () => {
+  const linhaUnica = [
+    "Filesystem           1024-blocks    Used Available Capacity Mounted on",
+    "/dev/sda1              20000000 10000000  10000000      50% /host/root",
+  ].join("\n");
+  assertEquals(analisarSaidaDf(linhaUnica), {
+    totalKb: 20_000_000,
+    usadoKb: 10_000_000,
+    disponivelKb: 10_000_000,
+    percentualUso: 50,
+  });
+
+  const linhaQuebrada = [
+    "Filesystem 1024-blocks Used Available Capacity Mounted on",
+    "/dev/mapper/long-volume-name",
+    "  10000000 8800000 1200000 88% /host/root",
+  ].join("\n");
+  assertEquals(analisarSaidaDf(linhaQuebrada), {
+    totalKb: 10_000_000,
+    usadoKb: 8_800_000,
+    disponivelKb: 1_200_000,
+    percentualUso: 88,
+  });
+
+  assertThrows(() => analisarSaidaDf("cabecalho apenas"), Error, "df");
+  assertThrows(
+    () => analisarSaidaDf("Filesystem 1024-blocks\n/dev/sda1 100 50"),
+    Error,
+    "colunas insuficientes",
+  );
+  assertThrows(
+    () => analisarSaidaDf("Filesystem 1024-blocks\n/dev/sda1 abc def ghi jkl /"),
+    Error,
+    "df",
+  );
+});
+
+Deno.test("monitor_saude: analisa resposta HTTP/1.1 bruta (Content-Length e chunked) e consulta containers via socket real", async () => {
+  const payload = JSON.stringify([
+    { Names: ["/ntfy"], State: "running", Status: "Up 2 hours" },
+  ]);
+  const chunkHex = payload.length.toString(16);
+  const respostaChunked =
+    `HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Type: application/json\r\n\r\n${chunkHex}\r\n${payload}\r\n0\r\n\r\n`;
+  assertEquals(analisarRespostaHttpBruta(respostaChunked), {
+    status: 200,
+    corpo: payload,
+  });
+  // Chunk truncado sem \r\n encerra leitura com segurança
+  assertEquals(
+    analisarRespostaHttpBruta("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nsem_crlf"),
+    { status: 200, corpo: "" },
+  );
+
+  assertThrows(
+    () => analisarRespostaHttpBruta("resposta sem separador"),
+    Error,
+    "HTTP",
+  );
+  assertThrows(
+    () => analisarRespostaHttpBruta("LINHA_INVALIDA\r\n\r\n{}"),
+    Error,
+    "HTTP",
+  );
+
+  // Teste real via socket loopback TCP simulando daemon Docker
+  const listener = Deno.listen({ hostname: "127.0.0.1", port: 0 });
+  const porta = (listener.addr as Deno.NetAddr).port;
+  try {
+    const servidorOk = (async () => {
+      const conn = await listener.accept();
+      const buf = new Uint8Array(1024);
+      await conn.read(buf);
+      await conn.write(new TextEncoder().encode(respostaChunked));
+      conn.close();
+    })();
+
+    const connCliente = await Deno.connect({ hostname: "127.0.0.1", port: porta });
+    const containers = await consultarContainersViaConexao(connCliente);
+    await servidorOk;
+
+    assertEquals(containers.length, 1);
+    assertEquals(containers[0].Names, ["/ntfy"]);
+
+    // Erro HTTP 500 do daemon Docker deve falhar explícito
+    const servidor500 = (async () => {
+      const conn = await listener.accept();
+      const buf = new Uint8Array(1024);
+      await conn.read(buf);
+      await conn.write(
+        new TextEncoder().encode(
+          "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 4\r\n\r\nerro",
+        ),
+      );
+      conn.close();
+    })();
+    const connErro = await Deno.connect({ hostname: "127.0.0.1", port: porta });
+    await assertRejects(
+      () => consultarContainersViaConexao(connErro),
+      Error,
+      "HTTP 500",
+    );
+    await servidor500;
+  } finally {
+    listener.close();
+  }
+});
+
+Deno.test("monitor_saude: avalia containers Docker e metricas de saude contra limites configurados", () => {
+  const resultadoContainers = avaliarContainersDocker(
+    [
+      { Names: ["/ntfy"], State: "running", Status: "Up 4 days" },
+      { Names: ["/waha"], State: "exited", Status: "Exited (137) 2 minutes ago" },
+      { Names: ["/cloudflared"], State: "running", Status: "Up 4 days" },
+    ],
+    ["ntfy", "waha", "cloudflared", "open-meteo-proxy"],
+  );
+
+  assertEquals(resultadoContainers.saudaveis, ["ntfy", "cloudflared"]);
+  assertEquals(resultadoContainers.degradados, [
+    { nome: "waha", estado: "exited", status: "Exited (137) 2 minutes ago" },
+    { nome: "open-meteo-proxy", estado: "ausente", status: "container nao encontrado" },
+  ]);
+
+  const metricasDegradadas: MetricasVm = {
+    memoria: { totalKb: 1_000_000, disponivelKb: 80_000, percentualUso: 92 },
+    disco: { totalKb: 20_000_000, usadoKb: 18_000_000, disponivelKb: 2_000_000, percentualUso: 90 },
+    carga: { media1m: 2.5, media5m: 1.9, media15m: 1.2 },
+    containers: resultadoContainers,
+  };
+
+  const alertas = avaliarSaudeVm(metricasDegradadas);
+  assertEquals(
+    alertas.map((a) => a.chave),
+    ["ram_alta", "disco_cheio", "load_alto", "container:waha", "container:open-meteo-proxy"],
+  );
+  assertEquals(alertas[0].nivel, "warning");
+  assertEquals(alertas[3].nivel, "error");
+});
+
+Deno.test("monitor_saude: ControladorAlertasTransicao deduplica quedas, emite batimento de 6h e reseta na recuperacao", () => {
+  const controlador = new ControladorAlertasTransicao();
+  const t0 = Date.parse("2026-12-21T12:00:00.000Z");
+  const alertaRam = {
+    chave: "ram_alta",
+    nivel: "warning" as const,
+    mensagem: "RAM acima do limite",
+    tags: { recurso: "ram" },
+    extras: { percentual_uso: 91 },
+  };
+
+  // Primeira queda: dispara imediatamente
+  const envio1 = controlador.avaliarAlertasParaEnvio([alertaRam], t0);
+  assertEquals(envio1.length, 1);
+  assertEquals(envio1[0].transicao, "queda");
+  controlador.confirmarEnvio("ram_alta", t0);
+
+  // 5 minutos depois: suprimido
+  const envio2 = controlador.avaliarAlertasParaEnvio([alertaRam], t0 + 5 * 60_000);
+  assertEquals(envio2.length, 0);
+
+  // 6 horas depois: batimento de persistência
+  const t6h = t0 + INTERVALO_BATIMENTO_PERSISTENCIA_MS;
+  const envio3 = controlador.avaliarAlertasParaEnvio([alertaRam], t6h);
+  assertEquals(envio3.length, 1);
+  assertEquals(envio3[0].transicao, "persistencia_6h");
+  controlador.confirmarEnvio("ram_alta", t6h);
+
+  // Normaliza: remove do estado ativo
+  const envioOk = controlador.avaliarAlertasParaEnvio([], t6h + 5 * 60_000);
+  assertEquals(envioOk.length, 0);
+  assertEquals(controlador.ativos(), []);
+
+  // Nova queda após recuperação: dispara imediatamente de novo
+  const envioNovaQueda = controlador.avaliarAlertasParaEnvio(
+    [alertaRam],
+    t6h + 10 * 60_000,
+  );
+  assertEquals(envioNovaQueda.length, 1);
+  assertEquals(envioNovaQueda[0].transicao, "queda");
+});
+
+Deno.test("monitor_saude: executarCicloMonitoramento emite Crons ok em ciclo saudavel, alertas deduplicados em degradacao e Crons error em excecao", async () => {
+  const sentryFake = new ClienteSentryVmFake();
+  const controlador = new ControladorAlertasTransicao();
+  const dsn = "https://chave@o123.ingest.sentry.io/456";
+
+  const metricasSaudaveis: MetricasVm = {
+    memoria: { totalKb: 1_000_000, disponivelKb: 600_000, percentualUso: 40 },
+    disco: { totalKb: 20_000_000, usadoKb: 5_000_000, disponivelKb: 15_000_000, percentualUso: 25 },
+    carga: { media1m: 0.2, media5m: 0.2, media15m: 0.1 },
+    containers: {
+      saudaveis: ["ntfy", "waha", "cloudflared", "open-meteo-proxy"],
+      degradados: [],
+    },
+  };
+
+  // 1. Ciclo saudável: check-in in_progress -> ok, zero eventos de erro
+  const resOk = await executarCicloMonitoramento({
+    dsnSentry: dsn,
+    clienteSentry: sentryFake,
+    controladorAlertas: controlador,
+    coletarMetricas: () => Promise.resolve(metricasSaudaveis),
+    agoraMs: () => Date.parse("2026-12-21T12:00:00.000Z"),
+  });
+  assertEquals(resOk.alertasAtivos.length, 0);
+  assertEquals(resOk.alertasEnviados, 0);
+  assertEquals(sentryFake.eventos.length, 0);
+  assertEquals(sentryFake.checkIns.length, 2);
+  assertEquals(sentryFake.checkIns[0].status, "in_progress");
+  assertEquals(sentryFake.checkIns[1].status, "ok");
+
+  // 2. Ciclo degradado: envia alerta na queda e deduplica no ciclo seguinte
+  const metricasComContainerCaido: MetricasVm = {
+    ...metricasSaudaveis,
+    containers: {
+      saudaveis: ["ntfy", "waha", "cloudflared"],
+      degradados: [
+        { nome: "open-meteo-proxy", estado: "exited", status: "Exited (1)" },
+      ],
+    },
+  };
+  const resQueda = await executarCicloMonitoramento({
+    dsnSentry: dsn,
+    clienteSentry: sentryFake,
+    controladorAlertas: controlador,
+    coletarMetricas: () => Promise.resolve(metricasComContainerCaido),
+    agoraMs: () => Date.parse("2026-12-21T12:05:00.000Z"),
+  });
+  assertEquals(resQueda.alertasEnviados, 1);
+  assertEquals(sentryFake.eventos.length, 1);
+  assertEquals(sentryFake.eventos[0].fingerprint, [
+    "vm-servicos-saude",
+    "container:open-meteo-proxy",
+  ]);
+  assertEquals(sentryFake.eventos[0].tags.transicao, "queda");
+
+  const resDedup = await executarCicloMonitoramento({
+    dsnSentry: dsn,
+    clienteSentry: sentryFake,
+    controladorAlertas: controlador,
+    coletarMetricas: () => Promise.resolve(metricasComContainerCaido),
+    agoraMs: () => Date.parse("2026-12-21T12:10:00.000Z"),
+  });
+  assertEquals(resDedup.alertasEnviados, 0);
+  assertEquals(sentryFake.eventos.length, 1);
+
+  // 3. Falha na coleta: reporta erro ao Sentry, emite check-in error e propaga excecao
+  sentryFake.limpar();
+  await assertRejects(
+    () =>
+      executarCicloMonitoramento({
+        dsnSentry: dsn,
+        clienteSentry: sentryFake,
+        controladorAlertas: controlador,
+        coletarMetricas: () => Promise.reject(new Error("socket docker recusado")),
+      }),
+    Error,
+    "socket docker recusado",
+  );
+  assertEquals(sentryFake.eventos.length, 1);
+  assertEquals(sentryFake.eventos[0].fingerprint, [
+    "vm-servicos-saude",
+    "falha-coleta",
+  ]);
+  assertEquals(sentryFake.checkIns.length, 2);
+  assertEquals(sentryFake.checkIns[0].status, "in_progress");
+  assertEquals(sentryFake.checkIns[1].status, "error");
+});
+
+Deno.test("monitor_saude: carregarConfiguracaoMonitorEnv aplica padroes e falha rapido sem SENTRY_DSN", () => {
+  assertThrows(
+    () => carregarConfiguracaoMonitorEnv(() => undefined),
+    Error,
+    "SENTRY_DSN",
+  );
+
+  const cfgPadrao = carregarConfiguracaoMonitorEnv((chave) =>
+    chave === "SENTRY_DSN" ? "https://chave@o123.ingest.sentry.io/456" : undefined
+  );
+  assertEquals(cfgPadrao.intervaloSegundos, 300);
+  assertEquals(cfgPadrao.ambiente, "producao");
+  assertEquals(cfgPadrao.monitorSlug, "vm-servicos-saude");
+  assertEquals(cfgPadrao.limites.ramPct, 85);
+  assertEquals(cfgPadrao.limites.discoPct, 85);
+  assertEquals(cfgPadrao.limites.load1m, 2.0);
+  assertEquals(cfgPadrao.containersEsperados, [
+    "ntfy",
+    "waha",
+    "cloudflared",
+    "open-meteo-proxy",
+  ]);
+
+  const envCustom: Record<string, string> = {
+    SENTRY_DSN: "https://chave@o123.ingest.sentry.io/456",
+    SENTRY_ENVIRONMENT: "homologacao",
+    MONITOR_INTERVALO_SEGUNDOS: "120",
+    MONITOR_LIMITE_RAM_PCT: "90",
+    MONITOR_LIMITE_DISCO_PCT: "80",
+    MONITOR_LIMITE_LOAD: "1.5",
+    MONITOR_CONTAINERS_ESPERADOS: "ntfy, open-meteo-proxy",
+    MONITOR_SLUG_CRONS: "vm-custom",
+  };
+  const cfgCustom = carregarConfiguracaoMonitorEnv((k) => envCustom[k]);
+  assertEquals(cfgCustom.intervaloSegundos, 120);
+  assertEquals(cfgCustom.ambiente, "homologacao");
+  assertEquals(cfgCustom.limites, { ramPct: 90, discoPct: 80, load1m: 1.5 });
+  assertEquals(cfgCustom.containersEsperados, ["ntfy", "open-meteo-proxy"]);
+  assertEquals(cfgCustom.monitorSlug, "vm-custom");
+});
+
+Deno.test("monitor_saude: coletarMetricasHostVm le /proc real e socket Docker e executarTickSeguro registra sucesso e erro", async () => {
+  const dirProc = await Deno.makeTempDir({ prefix: "proc_vm_" });
+  const listener = Deno.listen({ hostname: "127.0.0.1", port: 0 });
+  const porta = (listener.addr as Deno.NetAddr).port;
+  try {
+    await Deno.writeTextFile(
+      `${dirProc}/meminfo`,
+      "MemTotal: 1000000 kB\nMemAvailable: 500000 kB\n",
+    );
+    await Deno.writeTextFile(`${dirProc}/loadavg`, "0.15 0.10 0.05 1/90 123\n");
+
+    const corpoDocker = JSON.stringify([
+      { Names: ["/ntfy"], State: "running", Status: "Up 1 day" },
+      { Names: ["/waha"], State: "restarting" },
+    ]);
+    const servidor = (async () => {
+      const conn = await listener.accept();
+      await conn.read(new Uint8Array(512));
+      await conn.write(
+        new TextEncoder().encode(
+          `HTTP/1.1 200 OK\r\nContent-Length: ${corpoDocker.length}\r\n\r\n${corpoDocker}`,
+        ),
+      );
+      conn.close();
+    })();
+
+    const metricas = await coletarMetricasHostVm(
+      {
+        caminhoProc: dirProc,
+        caminhoRaizDisco: "/",
+        socketDocker: "/var/run/docker.sock",
+        containersEsperados: ["ntfy", "waha"],
+      },
+      {
+        executarDf: () =>
+          Promise.resolve(
+            "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 10000 3000 7000 30% /\n",
+          ),
+        conectarDocker: () => Deno.connect({ hostname: "127.0.0.1", port: porta }),
+      },
+    );
+    await servidor;
+
+    assertEquals(metricas.memoria.percentualUso, 50);
+    assertEquals(metricas.disco.percentualUso, 30);
+    assertEquals(metricas.carga.media1m, 0.15);
+    assertEquals(metricas.containers.saudaveis, ["ntfy"]);
+    assertEquals(metricas.containers.degradados, [
+      { nome: "waha", estado: "restarting", status: "restarting" },
+    ]);
+
+    const logsInfo: string[] = [];
+    const logsErro: string[] = [];
+    const sentryFake = new ClienteSentryVmFake();
+    const controlador = new ControladorAlertasTransicao();
+
+    const ok = await executarTickSeguro(
+      {
+        dsnSentry: "https://chave@o123.ingest.sentry.io/456",
+        clienteSentry: sentryFake,
+        controladorAlertas: controlador,
+        coletarMetricas: () => Promise.resolve(metricas),
+      },
+      {
+        info: (m) => logsInfo.push(m),
+        erro: (m) => logsErro.push(m),
+      },
+    );
+    assertEquals(ok, true);
+    assertEquals(logsInfo.length, 1);
+
+    const falhou = await executarTickSeguro(
+      {
+        dsnSentry: "https://chave@o123.ingest.sentry.io/456",
+        clienteSentry: sentryFake,
+        controladorAlertas: controlador,
+        coletarMetricas: () => Promise.reject(new Error("erro simulado")),
+      },
+      {
+        info: (m) => logsInfo.push(m),
+        erro: (m) => logsErro.push(m),
+      },
+    );
+    assertEquals(falhou, false);
+    assertEquals(logsErro.length, 1);
+  } finally {
+    listener.close();
+    await Deno.remove(dirProc, { recursive: true });
+  }
+});

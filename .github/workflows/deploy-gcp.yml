@@ -1,0 +1,128 @@
+# SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
+# SPDX-License-Identifier: MPL-2.0
+
+name: Deploy GCP VM Serviços
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "gcp/vm-servicos/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-gcp-vm-servicos
+  cancel-in-progress: false
+
+jobs:
+  validar:
+    name: Validar Testes, SPDX e Docker Compose (gcp/vm-servicos)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Setup Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Testar Conformidade SPDX e Monitor de Saúde da VM
+        run: |
+          deno test -A --config supabase/functions/deno.json \
+            --filter "/escopo gcp|deploy-gcp/" \
+            supabase/functions/compartilhado/validador_cabecalhos_spdx_test.ts
+          deno test -A --config supabase/functions/deno.json gcp/vm-servicos/
+
+      - name: Validar Sintaxe do Docker Compose
+        run: |
+          docker compose \
+            -f gcp/vm-servicos/docker-compose.yml \
+            --env-file gcp/vm-servicos/.env.example \
+            config -q
+
+  deploy:
+    name: Atualizar VM GCP via IAP Tunnel
+    needs: validar
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+      GCP_VM_NAME: ${{ secrets.GCP_VM_NAME }}
+      GCP_VM_ZONE: ${{ secrets.GCP_VM_ZONE }}
+      GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+      GCP_SERVICE_ACCOUNT: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+      GCP_VM_APP_DIR: ${{ vars.GCP_VM_APP_DIR || '/opt/aresta-vm-servicos' }}
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Verificar Segredos Obrigatórios de Deploy GCP
+        run: |
+          for VAR in GCP_PROJECT_ID GCP_VM_NAME GCP_VM_ZONE GCP_WORKLOAD_IDENTITY_PROVIDER GCP_SERVICE_ACCOUNT; do
+            if [ -z "${!VAR}" ]; then
+              echo "::error::Segredo obrigatório ${VAR} não configurado. Consulte gcp/vm-servicos/README.md para concluir o setup único."
+              exit 1
+            fi
+          done
+
+      - name: Autenticar no Google Cloud (Workload Identity Federation)
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+      - name: Configurar Google Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+        with:
+          project_id: ${{ secrets.GCP_PROJECT_ID }}
+
+      - name: Enviar Definições para Staging Remoto via IAP
+        run: |
+          gcloud compute ssh "$GCP_VM_NAME" \
+            --project="$GCP_PROJECT_ID" \
+            --zone="$GCP_VM_ZONE" \
+            --tunnel-through-iap \
+            --command="rm -rf /tmp/aresta-vm-servicos-staging && mkdir -p /tmp/aresta-vm-servicos-staging"
+
+          gcloud compute scp \
+            --tunnel-through-iap \
+            --project="$GCP_PROJECT_ID" \
+            --zone="$GCP_VM_ZONE" \
+            gcp/vm-servicos/docker-compose.yml \
+            gcp/vm-servicos/.env.example \
+            gcp/vm-servicos/Caddyfile \
+            gcp/vm-servicos/Dockerfile.monitor \
+            gcp/vm-servicos/cliente_sentry_vm.ts \
+            gcp/vm-servicos/cliente_sentry_vm_fake.ts \
+            gcp/vm-servicos/monitor_saude.ts \
+            "${GCP_VM_NAME}:/tmp/aresta-vm-servicos-staging/"
+
+      - name: Aplicar Atualização Preservando .env e Volumes Locais
+        run: |
+          gcloud compute ssh "$GCP_VM_NAME" \
+            --project="$GCP_PROJECT_ID" \
+            --zone="$GCP_VM_ZONE" \
+            --tunnel-through-iap \
+            --command="set -euo pipefail
+              sudo mkdir -p \"${GCP_VM_APP_DIR}\"
+              if [ ! -f \"${GCP_VM_APP_DIR}/.env\" ]; then
+                echo 'ERRO: ${GCP_VM_APP_DIR}/.env ausente na VM. Consulte gcp/vm-servicos/README.md.' >&2
+                exit 1
+              fi
+              for ARQ in docker-compose.yml .env.example Caddyfile Dockerfile.monitor cliente_sentry_vm.ts cliente_sentry_vm_fake.ts monitor_saude.ts; do
+                sudo install -m 644 \"/tmp/aresta-vm-servicos-staging/\${ARQ}\" \"${GCP_VM_APP_DIR}/\${ARQ}\"
+              done
+              rm -rf /tmp/aresta-vm-servicos-staging
+              cd \"${GCP_VM_APP_DIR}\"
+              sudo docker compose up -d --build --remove-orphans
+              sudo docker compose ps"

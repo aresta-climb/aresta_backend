@@ -13,6 +13,7 @@ supabase/.branches/
 .env
 .env.local
 .env.*
+!.env.example
 
 # ========================
 # Dependências (Opcional, mas recomendado)

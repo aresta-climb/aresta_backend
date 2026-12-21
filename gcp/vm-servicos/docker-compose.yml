@@ -6,6 +6,7 @@ services:
     image: binwiederhier/ntfy:latest
     container_name: ntfy
     restart: always
+    mem_limit: 128m
     command:
       - serve
     environment:
@@ -28,6 +29,7 @@ services:
     image: devlikeapro/waha:noweb
     container_name: waha
     restart: always
+    mem_limit: 384m
     environment:
       - WHATSAPP_DEFAULT_ENGINE=NOWEB
       - WAHA_API_KEY=${WAHA_API_KEY}
@@ -40,11 +42,51 @@ services:
     expose:
       - "3000"
 
+  open-meteo-proxy:
+    image: caddy:2-alpine
+    container_name: open-meteo-proxy
+    restart: unless-stopped
+    mem_limit: 64m
+    environment:
+      - OPEN_METEO_PROXY_TOKEN=${OPEN_METEO_PROXY_TOKEN:?defina OPEN_METEO_PROXY_TOKEN no .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+    expose:
+      - "8080"
+
   cloudflared:
     image: cloudflare/cloudflared:latest
     container_name: cloudflared
     restart: always
+    mem_limit: 64m
     command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN}
     depends_on:
       - ntfy
       - waha
+      - open-meteo-proxy
+
+  monitor-saude:
+    build:
+      context: .
+      dockerfile: Dockerfile.monitor
+    container_name: monitor-saude
+    restart: unless-stopped
+    mem_limit: 96m
+    environment:
+      - SENTRY_DSN=${SENTRY_DSN:?defina SENTRY_DSN no .env}
+      - SENTRY_ENVIRONMENT=${SENTRY_ENVIRONMENT:-producao}
+      - MONITOR_INTERVALO_SEGUNDOS=${MONITOR_INTERVALO_SEGUNDOS:-300}
+      - MONITOR_SLUG_CRONS=${MONITOR_SLUG_CRONS:-vm-servicos-saude}
+      - MONITOR_LIMITE_RAM_PCT=${MONITOR_LIMITE_RAM_PCT:-85}
+      - MONITOR_LIMITE_DISCO_PCT=${MONITOR_LIMITE_DISCO_PCT:-85}
+      - MONITOR_LIMITE_LOAD=${MONITOR_LIMITE_LOAD:-2.0}
+      - MONITOR_CONTAINERS_ESPERADOS=${MONITOR_CONTAINERS_ESPERADOS:-ntfy,waha,cloudflared,open-meteo-proxy}
+    volumes:
+      - /proc:/host/proc:ro
+      - /:/host/root:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    depends_on:
+      - ntfy
+      - waha
+      - open-meteo-proxy
+      - cloudflared
