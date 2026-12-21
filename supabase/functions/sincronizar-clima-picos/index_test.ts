@@ -31,7 +31,10 @@ import {
   ROTA_RPC_SALVAR_ESTADO_ORQUESTRADOR,
 } from "./cliente_estado_orquestrador.ts";
 import { PARDIG_TOTAL_BYTES } from "./coletor_pardig_zarr.ts";
-import { criarManipuladorSincronizarClimaPicos } from "./index.ts";
+import {
+  criarManipuladorSincronizarClimaPicos,
+  deveReportarMotivoBeforeUnload,
+} from "./index.ts";
 import { calcularHashCatalogoViario } from "./malha_viaria_osm.ts";
 import { PublicadorR2Fake } from "./publicador_r2_fake.ts";
 
@@ -1069,5 +1072,21 @@ test(
     } finally {
       servidor.close();
     }
+  },
+);
+
+test(
+  "beforeunload: ignora encerramento normal early_drop/EarlyDrop/idle e reporta cpu_time/wall_clock/memory",
+  () => {
+    assert.equal(deveReportarMotivoBeforeUnload(undefined), false);
+    assert.equal(deveReportarMotivoBeforeUnload(""), false);
+    assert.equal(deveReportarMotivoBeforeUnload("early_drop"), false);
+    assert.equal(deveReportarMotivoBeforeUnload("EarlyDrop"), false);
+    assert.equal(deveReportarMotivoBeforeUnload("idle"), false);
+    assert.equal(deveReportarMotivoBeforeUnload("Idle"), false);
+    assert.equal(deveReportarMotivoBeforeUnload("cpu_time"), true);
+    assert.equal(deveReportarMotivoBeforeUnload("CPUTime"), true);
+    assert.equal(deveReportarMotivoBeforeUnload("wall_clock"), true);
+    assert.equal(deveReportarMotivoBeforeUnload("memory_limit"), true);
   },
 );

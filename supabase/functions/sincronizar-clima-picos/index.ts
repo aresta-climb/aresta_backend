@@ -1359,11 +1359,28 @@ export function criarManipuladorSincronizarClimaPicos(
   };
 }
 
+const MOTIVOS_ENCERRAMENTO_NORMAIS = new Set([
+  "earlydrop",
+  "early_drop",
+  "idle",
+]);
+
+/**
+ * Determina se o motivo de encerramento recebido no evento `beforeunload` do Edge Runtime
+ * indica corte abrupto de recurso (como `cpu_time`, `wall_clock` ou `memory_limit`),
+ * ignorando reciclagens normais de ociosidade (`early_drop` / `EarlyDrop` / `idle`).
+ */
+export function deveReportarMotivoBeforeUnload(motivo?: string): boolean {
+  const normalizado = motivo?.trim().toLowerCase() ?? "";
+  if (!normalizado) return false;
+  return !MOTIVOS_ENCERRAMENTO_NORMAIS.has(normalizado);
+}
+
 if (import.meta.main) {
   globalThis.addEventListener("beforeunload", (evento: Event) => {
     const detalhe = (evento as CustomEvent<{ reason?: string }>).detail;
     const motivo = detalhe?.reason ?? "";
-    if (motivo && motivo !== "EarlyDrop" && motivo !== "Idle") {
+    if (deveReportarMotivoBeforeUnload(motivo)) {
       console.error(
         `[sincronizar-clima-picos] Encerramento abrupto do isolate Edge Runtime: ${motivo}`,
       );
