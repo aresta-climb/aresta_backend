@@ -92,9 +92,42 @@ Deno.test("cliente_sentry_vm_fake: registra eventos e check-ins deterministicame
     false,
   );
 
+  // Simulação de falha seletiva de check-in por status (sem afetar eventos nem outros status)
+  fake.limpar();
+  fake.statusCheckInComFalha.add("in_progress");
+  assertEquals(
+    await fake.enviarCheckIn({
+      dsn: "https://chave@o123.ingest.sentry.io/456",
+      monitorSlug: "vm-servicos-saude",
+      checkInId: "d".repeat(32),
+      status: "in_progress",
+    }),
+    false,
+  );
+  assertEquals(
+    await fake.enviarCheckIn({
+      dsn: "https://chave@o123.ingest.sentry.io/456",
+      monitorSlug: "vm-servicos-saude",
+      checkInId: "d".repeat(32),
+      status: "ok",
+    }),
+    true,
+  );
+  assertEquals(
+    await fake.enviarEvento(new Error("alerta ativo"), {
+      dsn: "https://chave@o123.ingest.sentry.io/456",
+      servico: "gcp-vm-servicos-monitor",
+    }),
+    true,
+  );
+  assertEquals(fake.checkIns.length, 1);
+  assertEquals(fake.checkIns[0].status, "ok");
+  assertEquals(fake.eventos.length, 1);
+
   // Limpeza reinicia todo o estado
   fake.limpar();
   assertEquals(fake.eventos.length, 0);
   assertEquals(fake.checkIns.length, 0);
   assertEquals(fake.simularFalhaRede, false);
+  assertEquals(fake.statusCheckInComFalha.size, 0);
 });

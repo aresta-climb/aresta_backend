@@ -4,6 +4,7 @@
 import { assertEquals, assertMatch } from "@std/assert";
 import {
   ClienteSentryVmHttp,
+  deveRetentarStatusHttpSentry,
   extrairConfiguracaoDsnVm,
   gerarIdCheckInSentryVm,
 } from "./cliente_sentry_vm.ts";
@@ -38,6 +39,17 @@ Deno.test("cliente_sentry_vm: gerarIdCheckInSentryVm retorna 32 caracteres hexad
   assertMatch(id, /^[0-9a-f]{32}$/);
 });
 
+Deno.test("cliente_sentry_vm: deveRetentarStatusHttpSentry retenta apenas 429 e 5xx", () => {
+  assertEquals(deveRetentarStatusHttpSentry(429), true);
+  assertEquals(deveRetentarStatusHttpSentry(500), true);
+  assertEquals(deveRetentarStatusHttpSentry(502), true);
+  assertEquals(deveRetentarStatusHttpSentry(503), true);
+  assertEquals(deveRetentarStatusHttpSentry(400), false);
+  assertEquals(deveRetentarStatusHttpSentry(401), false);
+  assertEquals(deveRetentarStatusHttpSentry(403), false);
+  assertEquals(deveRetentarStatusHttpSentry(404), false);
+});
+
 Deno.test("cliente_sentry_vm: envia envelopes HTTP de evento e check-in e trata falhas de rede/HTTP", async () => {
   const cliente = new ClienteSentryVmHttp();
   const chamadas: Array<{ url: string; corpo: string }> = [];
@@ -45,6 +57,8 @@ Deno.test("cliente_sentry_vm: envia envelopes HTTP de evento e check-in e trata 
     chamadas.push({ url: String(url), corpo: String(init?.body ?? "") });
     return Promise.resolve(new Response("{}", { status: 200 }));
   };
+  const esperarSemAtraso = () => Promise.resolve();
+  const diagnosticos: string[] = [];
 
   const dsn = "https://pub123@o456.ingest.sentry.io/789";
 
@@ -98,7 +112,7 @@ Deno.test("cliente_sentry_vm: envia envelopes HTTP de evento e check-in e trata 
   assertEquals(payloadCheckIn.duration, 0.25);
   assertEquals(payloadCheckIn.monitor_config.schedule.value, "*/5 * * * *");
 
-  // DSN inválido, HTTP 500 e erro de rede retornam false sem lançar
+  // DSN inválido, HTTP 503 e erro de rede retornam false sem lançar
   assertEquals(
     await cliente.enviarEvento(new Error("x"), {
       dsn: "invalido",
@@ -124,6 +138,8 @@ Deno.test("cliente_sentry_vm: envia envelopes HTTP de evento e check-in e trata 
       dsn,
       servico: "gcp-vm-servicos-monitor",
       fetchFn: fetchErroHttp,
+      esperarMs: esperarSemAtraso,
+      registrarDiagnostico: (m) => diagnosticos.push(m),
     }),
     false,
   );
@@ -133,6 +149,8 @@ Deno.test("cliente_sentry_vm: envia envelopes HTTP de evento e check-in e trata 
       dsn,
       servico: "gcp-vm-servicos-monitor",
       fetchFn: fetchExcecao,
+      esperarMs: esperarSemAtraso,
+      registrarDiagnostico: (m) => diagnosticos.push(m),
     }),
     false,
   );
@@ -143,7 +161,123 @@ Deno.test("cliente_sentry_vm: envia envelopes HTTP de evento e check-in e trata 
       checkInId: "a".repeat(32),
       status: "error",
       fetchFn: fetchExcecao,
+      esperarMs: esperarSemAtraso,
+      registrarDiagnostico: (m) => diagnosticos.push(m),
     }),
     false,
   );
+  assertEquals(diagnosticos.length, 9);
+});
+
+Deno.test("cliente_sentry_vm: retenta falhas transitorias com backoff exponencial e recupera check-in", async () => {
+  const cliente = new ClienteSentryVmHttp();
+  const dsn = "https://pub123@o456.ingest.sentry.io/789";
+  let tentativas = 0;
+  const atrasosMs: number[] = [];
+  const diagnosticos: string[] = [];
+
+  const fetchFlaky: typeof fetch = () => {
+    tentativas++;
+    if (tentativas === 1) {
+      return Promise.resolve(new Response("indisponivel", { status: 503 }));
+    }
+    if (tentativas === 2) {
+      return Promise.reject(new Error("timeout transitorio"));
+    }
+    return Promise.resolve(new Response("{}", { status: 200 }));
+  };
+
+  const ok = await cliente.enviarCheckIn({
+    dsn,
+    monitorSlug: "vm-servicos-saude",
+    checkInId: "b".repeat(32),
+    status: "ok",
+    fetchFn: fetchFlaky,
+    esperarMs: (ms) => {
+      atrasosMs.push(ms);
+      return Promise.resolve();
+    },
+    registrarDiagnostico: (m) => diagnosticos.push(m),
+  });
+
+  assertEquals(ok, true);
+  assertEquals(tentativas, 3);
+  assertEquals(atrasosMs, [1000, 2000]);
+  assertEquals(diagnosticos.length, 2);
+});
+
+Deno.test("cliente_sentry_vm: falha rapido sem retry em erro HTTP definitivo 400 e esgota retries em 429", async () => {
+  const cliente = new ClienteSentryVmHttp();
+  const dsn = "https://pub123@o456.ingest.sentry.io/789";
+
+  let tentativas400 = 0;
+  const atrasos400: number[] = [];
+  const diag400: string[] = [];
+  const ok400 = await cliente.enviarCheckIn({
+    dsn,
+    monitorSlug: "vm-servicos-saude",
+    checkInId: "c".repeat(32),
+    status: "ok",
+    fetchFn: () => {
+      tentativas400++;
+      return Promise.resolve(new Response("bad request", { status: 400 }));
+    },
+    esperarMs: (ms) => {
+      atrasos400.push(ms);
+      return Promise.resolve();
+    },
+    registrarDiagnostico: (m) => diag400.push(m),
+  });
+  assertEquals(ok400, false);
+  assertEquals(tentativas400, 1);
+  assertEquals(atrasos400, []);
+  assertEquals(diag400.length, 1);
+
+  let tentativas429 = 0;
+  const atrasos429: number[] = [];
+  const diag429: string[] = [];
+  const ok429 = await cliente.enviarCheckIn({
+    dsn,
+    monitorSlug: "vm-servicos-saude",
+    checkInId: "d".repeat(32),
+    status: "ok",
+    maxTentativas: 3,
+    fetchFn: () => {
+      tentativas429++;
+      return Promise.resolve(new Response("rate limit", { status: 429 }));
+    },
+    esperarMs: (ms) => {
+      atrasos429.push(ms);
+      return Promise.resolve();
+    },
+    registrarDiagnostico: (m) => diag429.push(m),
+  });
+  assertEquals(ok429, false);
+  assertEquals(tentativas429, 3);
+  assertEquals(atrasos429, [1000, 2000]);
+  assertEquals(diag429.length, 3);
+});
+
+Deno.test("cliente_sentry_vm: trata excecao nao-Error na tentativa de rede e usa timer padrao quando configurado", async () => {
+  const cliente = new ClienteSentryVmHttp();
+  const dsn = "https://pub123@o456.ingest.sentry.io/789";
+  const diagnosticos: string[] = [];
+  let chamadas = 0;
+
+  const ok = await cliente.enviarCheckIn({
+    dsn,
+    monitorSlug: "vm-servicos-saude",
+    checkInId: "e".repeat(32),
+    status: "ok",
+    maxTentativas: 1,
+    fetchFn: () => {
+      chamadas++;
+      return Promise.reject("queda abrupta");
+    },
+    registrarDiagnostico: (m) => diagnosticos.push(m),
+  });
+  assertEquals(ok, false);
+  assertEquals(chamadas, 1);
+  assertEquals(diagnosticos.length, 1);
+  assertEquals(diagnosticos[0].includes("queda abrupta"), true);
 });

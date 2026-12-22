@@ -18,6 +18,9 @@ export interface OpcoesEventoSentryVm {
   extras?: Record<string, unknown>;
   fetchFn?: typeof fetch;
   timeoutMs?: number;
+  maxTentativas?: number;
+  esperarMs?: (ms: number) => Promise<void>;
+  registrarDiagnostico?: (mensagem: string) => void;
 }
 
 /** Opções para envio de check-in periódico ao Sentry Crons. */
@@ -31,6 +34,9 @@ export interface OpcoesCheckInSentryVm {
   expressaoCron?: string;
   fetchFn?: typeof fetch;
   timeoutMs?: number;
+  maxTentativas?: number;
+  esperarMs?: (ms: number) => Promise<void>;
+  registrarDiagnostico?: (mensagem: string) => void;
 }
 
 /** Evento capturado em memória para asserções determinísticas em testes. */
@@ -67,6 +73,7 @@ export interface InterfaceClienteSentryVm {
 export class ClienteSentryVmFake implements InterfaceClienteSentryVm {
   public readonly eventos: EventoCapturadoSentryVm[] = [];
   public readonly checkIns: CheckInCapturadoSentryVm[] = [];
+  public readonly statusCheckInComFalha = new Set<StatusCheckInSentryVm>();
   public simularFalhaRede = false;
 
   public enviarEvento(
@@ -93,7 +100,11 @@ export class ClienteSentryVmFake implements InterfaceClienteSentryVm {
 
   public enviarCheckIn(opcoes: OpcoesCheckInSentryVm): Promise<boolean> {
     const dsn = opcoes.dsn?.trim() ?? "";
-    if (!dsn || this.simularFalhaRede) {
+    if (
+      !dsn ||
+      this.simularFalhaRede ||
+      this.statusCheckInComFalha.has(opcoes.status)
+    ) {
       return Promise.resolve(false);
     }
 
@@ -115,6 +126,7 @@ export class ClienteSentryVmFake implements InterfaceClienteSentryVm {
   public limpar(): void {
     this.eventos.length = 0;
     this.checkIns.length = 0;
+    this.statusCheckInComFalha.clear();
     this.simularFalhaRede = false;
   }
 }
