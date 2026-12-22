@@ -115,12 +115,15 @@ export interface OpcoesCicloMonitoramento {
   controladorAlertas: ControladorAlertasTransicao;
   coletarMetricas: () => Promise<MetricasVm>;
   agoraMs?: () => number;
+  registrarErro?: (mensagem: string) => void;
 }
 
 export interface ResultadoCicloMonitoramento {
   metricas: MetricasVm;
   alertasAtivos: AlertaSaudeVm[];
   alertasEnviados: number;
+  checkInInProgressEnviado: boolean;
+  checkInFinalEnviado: boolean;
 }
 
 /**
@@ -474,9 +477,11 @@ export async function executarCicloMonitoramento(
   const monitorSlug = opcoes.monitorSlug ?? MONITOR_SLUG_PADRAO;
   const expressaoCron = opcoes.expressaoCron ?? "*/5 * * * *";
   const servico = opcoes.servicoSentry ?? SERVICO_SENTRY_PADRAO;
+  const registrarErro = opcoes.registrarErro ?? console.error;
   const checkInId = gerarIdCheckInSentryVm();
 
-  await cliente.enviarCheckIn({
+  // Prossegue mesmo se o check-in inicial falhar: um check-in final ok isolado ainda evita missed.
+  const checkInInProgressEnviado = await cliente.enviarCheckIn({
     dsn: opcoes.dsnSentry,
     monitorSlug,
     checkInId,
@@ -484,6 +489,11 @@ export async function executarCicloMonitoramento(
     ambiente,
     expressaoCron,
   });
+  if (!checkInInProgressEnviado) {
+    registrarErro(
+      "[monitor-saude] Falha ao enviar check-in in_progress ao Sentry Crons.",
+    );
+  }
 
   try {
     const metricas = await opcoes.coletarMetricas();
@@ -512,7 +522,7 @@ export async function executarCicloMonitoramento(
     }
 
     const duracaoSegundos = Math.max(0, agoraFn() - inicioMs) / 1000;
-    await cliente.enviarCheckIn({
+    const checkInFinalEnviado = await cliente.enviarCheckIn({
       dsn: opcoes.dsnSentry,
       monitorSlug,
       checkInId,
@@ -520,10 +530,21 @@ export async function executarCicloMonitoramento(
       ambiente,
       duracaoSegundos,
     });
+    if (!checkInFinalEnviado) {
+      registrarErro(
+        "[monitor-saude] Falha ao enviar check-in ok ao Sentry Crons.",
+      );
+    }
 
-    return { metricas, alertasAtivos, alertasEnviados };
+    return {
+      metricas,
+      alertasAtivos,
+      alertasEnviados,
+      checkInInProgressEnviado,
+      checkInFinalEnviado,
+    };
   } catch (erro) {
-    await cliente.enviarEvento(erro, {
+    const eventoErroEnviado = await cliente.enviarEvento(erro, {
       dsn: opcoes.dsnSentry,
       servico,
       ambiente,
@@ -531,9 +552,14 @@ export async function executarCicloMonitoramento(
       fingerprint: [monitorSlug, "falha-coleta"],
       tags: { origem: "coleta_metricas_vm" },
     });
+    if (!eventoErroEnviado) {
+      registrarErro(
+        "[monitor-saude] Falha ao enviar evento de erro de coleta ao Sentry.",
+      );
+    }
 
     const duracaoSegundos = Math.max(0, agoraFn() - inicioMs) / 1000;
-    await cliente.enviarCheckIn({
+    const checkInErroEnviado = await cliente.enviarCheckIn({
       dsn: opcoes.dsnSentry,
       monitorSlug,
       checkInId,
@@ -541,6 +567,11 @@ export async function executarCicloMonitoramento(
       ambiente,
       duracaoSegundos,
     });
+    if (!checkInErroEnviado) {
+      registrarErro(
+        "[monitor-saude] Falha ao enviar check-in error ao Sentry Crons.",
+      );
+    }
 
     throw erro;
   }
@@ -654,6 +685,26 @@ export async function coletarMetricasHostVm(
 }
 
 /**
+ * Garante que um novo tick não inicie em paralelo enquanto o ciclo anterior ainda estiver em execução.
+ */
+export function criarExecutorSemSobreposicao(
+  executar: () => Promise<boolean>,
+): () => Promise<boolean> {
+  let emExecucao = false;
+  return async () => {
+    if (emExecucao) {
+      return false;
+    }
+    emExecucao = true;
+    try {
+      return await executar();
+    } finally {
+      emExecucao = false;
+    }
+  };
+}
+
+/**
  * Executa um tick isolado capturando exceções já reportadas ao Sentry para manter o daemon contínuo vivo.
  */
 export async function executarTickSeguro(
@@ -664,10 +715,22 @@ export async function executarTickSeguro(
   },
 ): Promise<boolean> {
   try {
-    const res = await executarCicloMonitoramento(opcoes);
-    registrarLog.info(
-      `[monitor-saude] OK | RAM=${res.metricas.memoria.percentualUso}% Disco=${res.metricas.disco.percentualUso}% Load1m=${res.metricas.carga.media1m} ContainersOK=${res.metricas.containers.saudaveis.length} AlertasAtivos=${res.alertasAtivos.length} Enviados=${res.alertasEnviados}`,
-    );
+    const res = await executarCicloMonitoramento({
+      ...opcoes,
+      registrarErro: opcoes.registrarErro ?? registrarLog.erro,
+    });
+    const resumoMetricas =
+      `RAM=${res.metricas.memoria.percentualUso}% Disco=${res.metricas.disco.percentualUso}% Load1m=${res.metricas.carga.media1m} ContainersOK=${res.metricas.containers.saudaveis.length} AlertasAtivos=${res.alertasAtivos.length} Enviados=${res.alertasEnviados}`;
+    if (!res.checkInFinalEnviado) {
+      registrarLog.erro(
+        `[monitor-saude] Degradado | CheckInFinal=falha ${resumoMetricas}`,
+      );
+      return false;
+    }
+    const sufixoCheckIn = res.checkInInProgressEnviado
+      ? ""
+      : " CheckInInProgress=falha";
+    registrarLog.info(`[monitor-saude] OK | ${resumoMetricas}${sufixoCheckIn}`);
     return true;
   } catch (erro) {
     const msg = erro instanceof Error ? erro.message : String(erro);
@@ -690,9 +753,12 @@ if (import.meta.main) {
     coletarMetricas: () => coletarMetricasHostVm(cfg),
   };
 
-  await executarTickSeguro(opcoesTick);
+  const executarTickIsolado = criarExecutorSemSobreposicao(() =>
+    executarTickSeguro(opcoesTick)
+  );
+  await executarTickIsolado();
   const idIntervalo = setInterval(() => {
-    void executarTickSeguro(opcoesTick);
+    void executarTickIsolado();
   }, cfg.intervaloSegundos * 1000);
 
   for (const sinal of ["SIGINT", "SIGTERM"] as const) {

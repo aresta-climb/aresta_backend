@@ -14,6 +14,21 @@ export type {
 };
 
 export const TIMEOUT_SENTRY_VM_PADRAO_MS = 5_000;
+export const MAX_TENTATIVAS_SENTRY_VM_PADRAO = 3;
+export const ATRASO_BASE_RETRY_SENTRY_VM_MS = 1_000;
+
+/** Indica se o status HTTP do Sentry representa falha transitória elegível para nova tentativa. */
+export function deveRetentarStatusHttpSentry(status: number): boolean {
+  return status === 429 || status >= 500;
+}
+
+interface OpcoesEnvioEnvelope {
+  fetchFn?: typeof fetch;
+  timeoutMs?: number;
+  maxTentativas?: number;
+  esperarMs?: (ms: number) => Promise<void>;
+  registrarDiagnostico?: (mensagem: string) => void;
+}
 
 /** Componentes extraídos de um DSN válido do Sentry. */
 export interface ConfiguracaoDsnSentryVm {
@@ -68,125 +83,150 @@ export function gerarIdCheckInSentryVm(): string {
  * diretamente a partir do contêiner `monitor-saude` na VM GCP (zero dependências externas).
  */
 export class ClienteSentryVmHttp implements InterfaceClienteSentryVm {
-  public async enviarEvento(
+  public enviarEvento(
     erro: unknown,
     opcoes: OpcoesEventoSentryVm,
   ): Promise<boolean> {
     const configDsn = extrairConfiguracaoDsnVm(opcoes.dsn);
     if (!configDsn) {
-      return false;
+      return Promise.resolve(false);
     }
 
-    try {
-      const ehErro = erro instanceof Error;
-      const tipoErro = ehErro ? erro.name || "Error" : "Error";
-      const mensagem = ehErro ? erro.message : String(erro);
-      const eventId = gerarIdCheckInSentryVm();
-      const enviadoEm = new Date().toISOString();
+    const ehErro = erro instanceof Error;
+    const tipoErro = ehErro ? erro.name || "Error" : "Error";
+    const mensagem = ehErro ? erro.message : String(erro);
+    const eventId = gerarIdCheckInSentryVm();
+    const enviadoEm = new Date().toISOString();
 
-      const cabecalhoEnvelope = JSON.stringify({
-        event_id: eventId,
-        sent_at: enviadoEm,
-        dsn: configDsn.dsn,
-      });
-      const cabecalhoItem = JSON.stringify({
-        type: "event",
-        content_type: "application/json",
-      });
-      const payload: Record<string, unknown> = {
-        event_id: eventId,
-        timestamp: enviadoEm,
-        platform: "javascript",
-        level: opcoes.nivel ?? "error",
-        environment: opcoes.ambiente ?? "producao",
-        server_name: opcoes.servico,
-        tags: {
-          servico: opcoes.servico,
-          ...(opcoes.tags ?? {}),
-        },
-        extra: {
-          ...(opcoes.extras ?? {}),
-        },
-        exception: {
-          values: [{ type: tipoErro, value: mensagem }],
-        },
-        ...(opcoes.fingerprint && opcoes.fingerprint.length > 0
-          ? { fingerprint: opcoes.fingerprint }
-          : {}),
-      };
+    const cabecalhoEnvelope = JSON.stringify({
+      event_id: eventId,
+      sent_at: enviadoEm,
+      dsn: configDsn.dsn,
+    });
+    const cabecalhoItem = JSON.stringify({
+      type: "event",
+      content_type: "application/json",
+    });
+    const payload: Record<string, unknown> = {
+      event_id: eventId,
+      timestamp: enviadoEm,
+      platform: "javascript",
+      level: opcoes.nivel ?? "error",
+      environment: opcoes.ambiente ?? "producao",
+      server_name: opcoes.servico,
+      tags: {
+        servico: opcoes.servico,
+        ...(opcoes.tags ?? {}),
+      },
+      extra: {
+        ...(opcoes.extras ?? {}),
+      },
+      exception: {
+        values: [{ type: tipoErro, value: mensagem }],
+      },
+      ...(opcoes.fingerprint && opcoes.fingerprint.length > 0
+        ? { fingerprint: opcoes.fingerprint }
+        : {}),
+    };
 
-      return await this.postarEnvelope(
-        configDsn.urlEnvelope,
-        `${cabecalhoEnvelope}\n${cabecalhoItem}\n${JSON.stringify(payload)}\n`,
-        opcoes.fetchFn,
-        opcoes.timeoutMs,
-      );
-    } catch {
-      return false;
-    }
+    return this.postarEnvelope(
+      configDsn.urlEnvelope,
+      `${cabecalhoEnvelope}\n${cabecalhoItem}\n${JSON.stringify(payload)}\n`,
+      opcoes,
+    );
   }
 
-  public async enviarCheckIn(opcoes: OpcoesCheckInSentryVm): Promise<boolean> {
+  public enviarCheckIn(opcoes: OpcoesCheckInSentryVm): Promise<boolean> {
     const configDsn = extrairConfiguracaoDsnVm(opcoes.dsn);
     if (!configDsn) {
-      return false;
+      return Promise.resolve(false);
     }
 
-    try {
-      const enviadoEm = new Date().toISOString();
-      const cabecalhoEnvelope = JSON.stringify({
-        sent_at: enviadoEm,
-        dsn: configDsn.dsn,
-      });
-      const cabecalhoItem = JSON.stringify({
-        type: "check_in",
-        content_type: "application/json",
-      });
-      const payload: Record<string, unknown> = {
-        check_in_id: opcoes.checkInId,
-        monitor_slug: opcoes.monitorSlug,
-        status: opcoes.status,
-        environment: opcoes.ambiente ?? "producao",
-        ...(opcoes.duracaoSegundos !== undefined
-          ? { duration: opcoes.duracaoSegundos }
-          : {}),
-        ...(opcoes.expressaoCron
-          ? {
-            monitor_config: {
-              schedule: { type: "crontab", value: opcoes.expressaoCron },
-              checkin_margin: 5,
-              max_runtime: 5,
-              timezone: "UTC",
-            },
-          }
-          : {}),
-      };
+    const enviadoEm = new Date().toISOString();
+    const cabecalhoEnvelope = JSON.stringify({
+      sent_at: enviadoEm,
+      dsn: configDsn.dsn,
+    });
+    const cabecalhoItem = JSON.stringify({
+      type: "check_in",
+      content_type: "application/json",
+    });
+    const payload: Record<string, unknown> = {
+      check_in_id: opcoes.checkInId,
+      monitor_slug: opcoes.monitorSlug,
+      status: opcoes.status,
+      environment: opcoes.ambiente ?? "producao",
+      ...(opcoes.duracaoSegundos !== undefined
+        ? { duration: opcoes.duracaoSegundos }
+        : {}),
+      ...(opcoes.expressaoCron
+        ? {
+          monitor_config: {
+            schedule: { type: "crontab", value: opcoes.expressaoCron },
+            checkin_margin: 5,
+            max_runtime: 5,
+            timezone: "UTC",
+          },
+        }
+        : {}),
+    };
 
-      return await this.postarEnvelope(
-        configDsn.urlEnvelope,
-        `${cabecalhoEnvelope}\n${cabecalhoItem}\n${JSON.stringify(payload)}\n`,
-        opcoes.fetchFn,
-        opcoes.timeoutMs,
-      );
-    } catch {
-      return false;
-    }
+    return this.postarEnvelope(
+      configDsn.urlEnvelope,
+      `${cabecalhoEnvelope}\n${cabecalhoItem}\n${JSON.stringify(payload)}\n`,
+      opcoes,
+    );
   }
 
   private async postarEnvelope(
     urlEnvelope: string,
     corpo: string,
-    fetchFn: typeof fetch = fetch,
-    timeoutMs: number = TIMEOUT_SENTRY_VM_PADRAO_MS,
+    opcoes: OpcoesEnvioEnvelope,
   ): Promise<boolean> {
-    const resposta = await fetchFn(urlEnvelope, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-sentry-envelope" },
-      body: corpo,
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    await resposta.body?.cancel();
-    return resposta.ok;
+    const fetchFn = opcoes.fetchFn ?? fetch;
+    const timeoutMs = opcoes.timeoutMs ?? TIMEOUT_SENTRY_VM_PADRAO_MS;
+    const totalTentativas = Math.max(
+      1,
+      opcoes.maxTentativas ?? MAX_TENTATIVAS_SENTRY_VM_PADRAO,
+    );
+    const esperar = opcoes.esperarMs ??
+      ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+    const registrar = opcoes.registrarDiagnostico ?? console.error;
+
+    for (let tentativa = 1; tentativa <= totalTentativas; tentativa++) {
+      try {
+        const resposta = await fetchFn(urlEnvelope, {
+          method: "POST",
+          headers: { "Content-Type": "application/x-sentry-envelope" },
+          body: corpo,
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        await resposta.body?.cancel();
+        if (resposta.ok) {
+          return true;
+        }
+        if (!deveRetentarStatusHttpSentry(resposta.status)) {
+          registrar(
+            `[cliente-sentry-vm] Falha HTTP definitiva ${resposta.status} ao enviar envelope para ${urlEnvelope}.`,
+          );
+          return false;
+        }
+        registrar(
+          `[cliente-sentry-vm] Falha HTTP transitória ${resposta.status} na tentativa ${tentativa}/${totalTentativas}.`,
+        );
+      } catch (erro) {
+        const detalhe = erro instanceof Error ? erro.message : String(erro);
+        registrar(
+          `[cliente-sentry-vm] Erro de rede na tentativa ${tentativa}/${totalTentativas}: ${detalhe}.`,
+        );
+      }
+
+      if (tentativa < totalTentativas) {
+        await esperar(ATRASO_BASE_RETRY_SENTRY_VM_MS * (2 ** (tentativa - 1)));
+      }
+    }
+
+    return false;
   }
 }
 

@@ -14,6 +14,7 @@ import {
   coletarMetricasHostVm,
   consultarContainersViaConexao,
   ControladorAlertasTransicao,
+  criarExecutorSemSobreposicao,
   criarOpcoesComandoDf,
   executarCicloMonitoramento,
   executarTickSeguro,
@@ -459,4 +460,112 @@ Deno.test("monitor_saude: coletarMetricasHostVm le /proc real e socket Docker e 
     listener.close();
     await Deno.remove(dirProc, { recursive: true });
   }
+});
+
+Deno.test("monitor_saude: registra falhas de check-in sem silenciar e conclui ciclo quando apenas in_progress falha", async () => {
+  const sentryFake = new ClienteSentryVmFake();
+  const controlador = new ControladorAlertasTransicao();
+  const dsn = "https://chave@o123.ingest.sentry.io/456";
+  const metricasSaudaveis: MetricasVm = {
+    memoria: { totalKb: 1_000_000, disponivelKb: 600_000, percentualUso: 40 },
+    disco: { totalKb: 20_000_000, usadoKb: 5_000_000, disponivelKb: 15_000_000, percentualUso: 25 },
+    carga: { media1m: 0.2, media5m: 0.2, media15m: 0.1 },
+    containers: {
+      saudaveis: ["ntfy", "waha", "cloudflared", "open-meteo-proxy"],
+      degradados: [],
+    },
+  };
+
+  // 1. Apenas in_progress falha: ciclo prossegue e entrega o check-in ok
+  sentryFake.statusCheckInComFalha.add("in_progress");
+  const logsInfo1: string[] = [];
+  const logsErro1: string[] = [];
+  const okParcial = await executarTickSeguro(
+    {
+      dsnSentry: dsn,
+      clienteSentry: sentryFake,
+      controladorAlertas: controlador,
+      coletarMetricas: () => Promise.resolve(metricasSaudaveis),
+    },
+    {
+      info: (m) => logsInfo1.push(m),
+      erro: (m) => logsErro1.push(m),
+    },
+  );
+  assertEquals(okParcial, true);
+  assertEquals(sentryFake.checkIns.length, 1);
+  assertEquals(sentryFake.checkIns[0].status, "ok");
+  assertEquals(logsErro1.length, 1);
+  assertEquals(logsErro1[0].includes("in_progress"), true);
+  assertEquals(logsInfo1.length, 1);
+  assertEquals(logsInfo1[0].includes("CheckInInProgress=falha"), true);
+
+  // 2. Check-in ok falha: executarTickSeguro nao mascara e retorna false
+  sentryFake.limpar();
+  sentryFake.statusCheckInComFalha.add("ok");
+  const logsInfo2: string[] = [];
+  const logsErro2: string[] = [];
+  const okFalhaFinal = await executarTickSeguro(
+    {
+      dsnSentry: dsn,
+      clienteSentry: sentryFake,
+      controladorAlertas: controlador,
+      coletarMetricas: () => Promise.resolve(metricasSaudaveis),
+    },
+    {
+      info: (m) => logsInfo2.push(m),
+      erro: (m) => logsErro2.push(m),
+    },
+  );
+  assertEquals(okFalhaFinal, false);
+  assertEquals(logsInfo2.length, 0);
+  assertEquals(logsErro2.length, 2);
+  assertEquals(logsErro2[0].includes("check-in ok"), true);
+  assertEquals(logsErro2[1].includes("CheckInFinal=falha"), true);
+
+  // 3. Falha na coleta com Sentry indisponivel: registra ambas as falhas e propaga erro original
+  sentryFake.limpar();
+  sentryFake.simularFalhaRede = true;
+  const errosCiclo: string[] = [];
+  await assertRejects(
+    () =>
+      executarCicloMonitoramento({
+        dsnSentry: dsn,
+        clienteSentry: sentryFake,
+        controladorAlertas: controlador,
+        coletarMetricas: () => Promise.reject(new Error("coleta indisponivel")),
+        registrarErro: (m) => errosCiclo.push(m),
+      }),
+    Error,
+    "coleta indisponivel",
+  );
+  assertEquals(errosCiclo.length, 3);
+  assertEquals(errosCiclo[0].includes("in_progress"), true);
+  assertEquals(errosCiclo[1].includes("evento de erro"), true);
+  assertEquals(errosCiclo[2].includes("check-in error"), true);
+});
+
+Deno.test("monitor_saude: criarExecutorSemSobreposicao bloqueia execucao concorrente e libera apos conclusao", async () => {
+  let liberarPrimeira!: () => void;
+  let chamadas = 0;
+
+  const executar = criarExecutorSemSobreposicao(async () => {
+    chamadas++;
+    if (chamadas === 1) {
+      await new Promise<void>((resolve) => {
+        liberarPrimeira = resolve;
+      });
+    }
+    return true;
+  });
+
+  const p1 = executar();
+  const p2 = executar();
+  assertEquals(await p2, false);
+  assertEquals(chamadas, 1);
+
+  liberarPrimeira();
+  assertEquals(await p1, true);
+  assertEquals(await executar(), true);
+  assertEquals(chamadas, 2);
 });
