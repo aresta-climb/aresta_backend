@@ -18,13 +18,15 @@ export const INTERVALO_BATIMENTO_PERSISTENCIA_SENTRY_MS = 6 * 60 * 60 * 1000;
 
 /**
  * Quantidade mínima de ciclos consecutivos degradados antes de disparar alerta ao Sentry por subfonte.
- * Fontes com oscilações pontuais (CEMADEN a cada 10 min e leituras internas de snapshots estáticos no PostgREST)
- * exigem 2 ciclos seguidos antes de abrir issue, evitando ruído de *flapping* sem mascarar indisponibilidades reais.
+ * Fontes com oscilações pontuais (CEMADEN a cada 10 min, PARDIG com atraso contínuo e leituras
+ * internas de snapshots estáticos no PostgREST) exigem 2 ciclos seguidos antes de abrir issue,
+ * evitando ruído de *flapping* sem mascarar indisponibilidades reais.
  */
 export const CICLOS_MINIMOS_ALERTA_SENTRY_POR_FONTE: Readonly<
   Record<string, number>
 > = {
   cemaden: 2,
+  pardig: 2,
   leitura_altimetria_supabase: 2,
   leitura_malha_viaria_supabase: 2,
 };

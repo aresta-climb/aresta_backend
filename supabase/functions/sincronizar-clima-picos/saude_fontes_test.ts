@@ -469,3 +469,57 @@ test(
     assert.equal(sentryFake.eventos[0].tags["transicao"], "queda");
   },
 );
+
+test(
+  "reportarTransicoesSaudeSentry exige 2 falhas consecutivas para pardig antes de alertar",
+  async () => {
+    const sentryFake = new RelatorSentryFake();
+    const dsn = "https://chave@o1.ingest.sentry.io/999";
+    const t0 = new Date("2026-12-23T06:23:00.000Z");
+    const t1 = new Date("2026-12-23T06:33:00.000Z");
+
+    const saude1 = new RegistroSaudeFontes(() => t0);
+    saude1.registrarFalha(
+      "pardig",
+      new Error("PARDIG chunk precipitation (20261222T231500) HTTP 429"),
+    );
+
+    const enviados1 = await reportarTransicoesSaudeSentry({
+      saudeAtual: saude1,
+      saudeAnterior: {
+        pardig: {
+          status: "ok",
+          verificado_em: "2026-12-23T06:13:00.000Z",
+          detalhe: "1 quadros coletados",
+        },
+      },
+      relator: sentryFake,
+      dsn,
+      agora: t0,
+    });
+    assert.equal(enviados1, 0);
+    assert.equal(sentryFake.eventos.length, 0);
+    assert.match(
+      saude1.paraJson().pardig.detalhe ?? "",
+      /\[falhas_consecutivas=1\]/,
+    );
+
+    const saude2 = new RegistroSaudeFontes(() => t1);
+    saude2.registrarFalha(
+      "pardig",
+      new Error("PARDIG chunk precipitation (20261222T231500) HTTP 429"),
+    );
+
+    const enviados2 = await reportarTransicoesSaudeSentry({
+      saudeAtual: saude2,
+      saudeAnterior: saude1.paraJson(),
+      relator: sentryFake,
+      dsn,
+      agora: t1,
+    });
+    assert.equal(enviados2, 1);
+    assert.equal(sentryFake.eventos.length, 1);
+    assert.equal(sentryFake.eventos[0].tags["fonte"], "pardig");
+    assert.equal(sentryFake.eventos[0].tags["transicao"], "queda");
+  },
+);
