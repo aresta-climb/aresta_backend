@@ -323,15 +323,18 @@ Deno.test("coletor_previsao_met_norway: coleta horizonte completo alem de 120 h 
   };
 
   // 1. Coleta inicial 200 -> horizonte completo 217 h + nuvens/pressão + ultimo_horizonte_horas salvo
+  const saudeCompleta = new RegistroSaudeFontes(() => new Date("2026-12-22T06:10:00Z"));
   const res1 = await coletarPrevisaoMetNorway({
     picos: PICOS,
     cacheAnterior: {},
     seriesAnterioresPorPico: {},
     agora: new Date("2026-12-22T06:10:00Z"),
+    saude: saudeCompleta,
     fetchFn: fetchFake,
   });
   const serieFull = res1.seriesPorPico.br_mg_cipo;
   assertEquals(serieFull.horizonte_horas, 217);
+  assert(saudeCompleta.paraJson().met_norway.detalhe?.includes("até 217 h"));
   assertEquals(serieFull.temp_c?.[0], 21.0);
   assertEquals(serieFull.temp_c?.[1], null); // null estrutural sem interpolação
   assertEquals(serieFull.temp_c?.[216], 27.5);

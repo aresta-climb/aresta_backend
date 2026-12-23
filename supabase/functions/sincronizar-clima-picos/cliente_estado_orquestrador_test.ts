@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
 // SPDX-License-Identifier: MPL-2.0
 
-import { assertEquals, assertRejects } from "@std/assert";
+import { assert, assertEquals, assertRejects } from "@std/assert";
 import http from "node:http";
 import {
   acumularBufferHistoricoClimaSupabase,
@@ -14,6 +14,8 @@ import {
   removerDatasBufferHistoricoSupabase,
   salvarCacheCadastroCemadenSupabase,
   salvarEstadoOrquestradorSupabase,
+  TIMEOUT_BUFFER_HISTORICO_SUPABASE_MS,
+  TIMEOUT_ORQUESTRADOR_SUPABASE_MS,
 } from "./cliente_estado_orquestrador.ts";
 
 Deno.test("cliente_estado_orquestrador: lê/salva estado privado, lista datas leves, lê 1 dia por vez e aciona RPCs do buffer", async () => {
@@ -285,5 +287,45 @@ Deno.test("cliente_estado_orquestrador: lê/salva cache_cadastro_cemaden e execu
     );
   } finally {
     servidor.close();
+  }
+});
+
+Deno.test("cliente_estado_orquestrador: aplica timeout dedicado de 30 s nas rotas pesadas do buffer diário e respeita timeout explícito", async () => {
+  assertEquals(TIMEOUT_ORQUESTRADOR_SUPABASE_MS, 10_000);
+  assertEquals(TIMEOUT_BUFFER_HISTORICO_SUPABASE_MS, 30_000);
+  assert(TIMEOUT_BUFFER_HISTORICO_SUPABASE_MS > TIMEOUT_ORQUESTRADOR_SUPABASE_MS);
+
+  const servidorLento = http.createServer((_req, res) => {
+    setTimeout(() => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end("[]");
+    }, 120);
+  });
+  await new Promise<void>((r) => servidorLento.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${(servidorLento.address() as { port: number }).port}`;
+
+  try {
+    await assertRejects(() =>
+      acumularBufferHistoricoClimaSupabase(
+        base,
+        "sr",
+        {
+          data_utc: "2026-12-23",
+          picos_coordenadas: [],
+          rodadas: [],
+          ticks_tempo_real: [],
+          quadros_pardig: [],
+          alertas_inmet: [],
+        },
+        30,
+      )
+    );
+    await assertRejects(() =>
+      lerBufferHistoricoDiaSupabase(base, "sr", "2026-12-23", 30)
+    );
+    // Com timeout padrão de 30 s (muito acima dos 120 ms), conclui normalmente
+    assertEquals(await lerBufferHistoricoDiaSupabase(base, "sr", "2026-12-23"), null);
+  } finally {
+    await new Promise<void>((r) => servidorLento.close(() => r()));
   }
 });

@@ -16,7 +16,8 @@ export type {
 const ENCODER_UTF8 = new TextEncoder();
 const REGIAO_R2 = "auto";
 const SERVICO_S3 = "s3";
-export const TIMEOUT_R2_PADRAO_MS = 10_000;
+/** Timeout HTTP padrão para `PutObject` no R2 (folga para arquivos diários `.json.gz` do Data Lake). */
+export const TIMEOUT_R2_PADRAO_MS = 20_000;
 
 export interface OpcoesPublicadorR2SigV4 {
   accountId: string;
@@ -26,7 +27,7 @@ export interface OpcoesPublicadorR2SigV4 {
   urlBaseSobrescrita?: string;
   relogio?: () => Date;
   fetchFn?: typeof fetch;
-  /** Timeout HTTP por operação `PutObject` (padrão `10_000 ms`). */
+  /** Timeout HTTP por operação `PutObject` (padrão `20_000 ms`). */
   timeoutMs?: number;
 }
 
