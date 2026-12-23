@@ -329,3 +329,41 @@ Deno.test("cliente_estado_orquestrador: aplica timeout dedicado de 30 s nas rota
     await new Promise<void>((r) => servidorLento.close(() => r()));
   }
 });
+
+Deno.test("cliente_estado_orquestrador: migração mais recente do buffer diário amplia statement_timeout do Postgres e evita re-varredura JSONB em novas rodadas", async () => {
+  const dirMigracoes = new URL("../../migrations", import.meta.url).pathname
+    .replace(/^\/([A-Za-z]:)/, "$1");
+  const arquivosSql: string[] = [];
+  for await (const entrada of Deno.readDir(dirMigracoes)) {
+    if (entrada.isFile && entrada.name.endsWith(".sql")) {
+      arquivosSql.push(entrada.name);
+    }
+  }
+  arquivosSql.sort();
+
+  let ultimaDefinicaoRpc = "";
+  for (const nome of arquivosSql) {
+    const conteudo = await Deno.readTextFile(`${dirMigracoes}/${nome}`);
+    if (conteudo.includes("CREATE OR REPLACE FUNCTION public.acumular_buffer_historico_clima_diario")) {
+      ultimaDefinicaoRpc = conteudo;
+    }
+  }
+
+  assert(
+    ultimaDefinicaoRpc.length > 0,
+    "Deve existir migração SQL definindo acumular_buffer_historico_clima_diario.",
+  );
+  assert(
+    /SET\s+statement_timeout\s*=\s*'28s'/i.test(ultimaDefinicaoRpc),
+    "A RPC acumular_buffer_historico_clima_diario deve ampliar statement_timeout para evitar SQLSTATE 57014.",
+  );
+  assert(
+    ultimaDefinicaoRpc.includes("chaves_rodadas"),
+    "A tabela/RPC deve manter índice leve chaves_rodadas para append direto sem re-varredura JSONB.",
+  );
+  assert(
+    ultimaDefinicaoRpc.includes("GRANT EXECUTE ON FUNCTION public.acumular_buffer_historico_clima_diario") &&
+      ultimaDefinicaoRpc.includes("TO service_role"),
+    "A permissão exclusiva de service_role deve permanecer explícita na migração.",
+  );
+});
