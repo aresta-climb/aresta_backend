@@ -396,3 +396,76 @@ test(
     assert.equal(json.inexistente, undefined);
   },
 );
+
+test(
+  "reportarTransicoesSaudeSentry exige 2 falhas consecutivas para leitura_malha_viaria_supabase e leitura_altimetria_supabase antes de alertar",
+  async () => {
+    const sentryFake = new RelatorSentryFake();
+    const dsn = "https://chave@o1.ingest.sentry.io/999";
+    const t0 = new Date("2026-12-23T00:23:00.000Z");
+    const t1 = new Date("2026-12-23T00:33:00.000Z");
+
+    const saude1 = new RegistroSaudeFontes(() => t0);
+    saude1.registrarFalha(
+      "leitura_malha_viaria_supabase",
+      new Error("Signal timed out."),
+    );
+    saude1.registrarFalha(
+      "leitura_altimetria_supabase",
+      new Error("Signal timed out."),
+    );
+
+    // 1ª falha isolada: registra [falhas_consecutivas=1] sem abrir issue no Sentry
+    const enviados1 = await reportarTransicoesSaudeSentry({
+      saudeAtual: saude1,
+      saudeAnterior: {
+        leitura_malha_viaria_supabase: {
+          status: "ok",
+          verificado_em: "2026-12-22T00:23:00.000Z",
+          detalhe: "osm-br-v6-32-b44debe0",
+        },
+        leitura_altimetria_supabase: {
+          status: "ok",
+          verificado_em: "2026-12-22T00:23:00.000Z",
+          detalhe: "32 picos já gravados",
+        },
+      },
+      relator: sentryFake,
+      dsn,
+      agora: t0,
+    });
+    assert.equal(enviados1, 0);
+    assert.equal(sentryFake.eventos.length, 0);
+    assert.match(
+      saude1.paraJson().leitura_malha_viaria_supabase.detalhe ?? "",
+      /\[falhas_consecutivas=1\]/,
+    );
+    assert.match(
+      saude1.paraJson().leitura_altimetria_supabase.detalhe ?? "",
+      /\[falhas_consecutivas=1\]/,
+    );
+
+    // 2ª falha seguida em leitura_malha_viaria_supabase dispara alerta; recuperação em altimetria não dispara
+    const saude2 = new RegistroSaudeFontes(() => t1);
+    saude2.registrarFalha(
+      "leitura_malha_viaria_supabase",
+      new Error("Signal timed out."),
+    );
+    saude2.registrarSucesso("leitura_altimetria_supabase", "32 picos já gravados");
+
+    const enviados2 = await reportarTransicoesSaudeSentry({
+      saudeAtual: saude2,
+      saudeAnterior: saude1.paraJson(),
+      relator: sentryFake,
+      dsn,
+      agora: t1,
+    });
+    assert.equal(enviados2, 1);
+    assert.equal(sentryFake.eventos.length, 1);
+    assert.equal(
+      sentryFake.eventos[0].tags["fonte"],
+      "leitura_malha_viaria_supabase",
+    );
+    assert.equal(sentryFake.eventos[0].tags["transicao"], "queda");
+  },
+);

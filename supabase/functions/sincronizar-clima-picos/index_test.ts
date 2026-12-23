@@ -79,26 +79,34 @@ function codificarZigZag32(n: number): bigint {
   return BigInt(((n << 1) ^ (n >> 31)) >>> 0);
 }
 
+function construirIndiceBinaryPb(
+  picos: ReadonlyArray<{ id: string; latE7: number; lonE7: number }>,
+): Uint8Array {
+  const blocos: number[] = [];
+  for (const p of picos) {
+    const idBytes = new TextEncoder().encode(p.id);
+    const coord = [
+      (1 << 3) | 0,
+      ...codificarVarint(codificarZigZag32(p.latE7)),
+      (2 << 3) | 0,
+      ...codificarVarint(codificarZigZag32(p.lonE7)),
+    ];
+    const resumo = [
+      (1 << 3) | 2,
+      ...codificarVarint(BigInt(idBytes.length)),
+      ...idBytes,
+      (10 << 3) | 2,
+      ...codificarVarint(BigInt(coord.length)),
+      ...coord,
+    ];
+    blocos.push((2 << 3) | 2, ...codificarVarint(BigInt(resumo.length)), ...resumo);
+  }
+  return new Uint8Array(blocos);
+}
+
 function construirIndiceBinaryPbPicoUnico(): Uint8Array {
-  const idBytes = new TextEncoder().encode("br_mg_serra_do_cipo");
-  const coord = [
-    (1 << 3) | 0,
-    ...codificarVarint(codificarZigZag32(-193400000)),
-    (2 << 3) | 0,
-    ...codificarVarint(codificarZigZag32(-436200000)),
-  ];
-  const resumo = [
-    (1 << 3) | 2,
-    ...codificarVarint(BigInt(idBytes.length)),
-    ...idBytes,
-    (10 << 3) | 2,
-    ...codificarVarint(BigInt(coord.length)),
-    ...coord,
-  ];
-  return new Uint8Array([
-    (2 << 3) | 2,
-    ...codificarVarint(BigInt(resumo.length)),
-    ...resumo,
+  return construirIndiceBinaryPb([
+    { id: "br_mg_serra_do_cipo", latE7: -193400000, lonE7: -436200000 },
   ]);
 }
 
@@ -254,6 +262,8 @@ test(
     const historico: LinhaHistoricoChuvaPico[] = [];
     const chamadasRegistrar: ParametrosRegistrarHistoricoChuva[] = [];
     let chamadasTabelaLegada = 0;
+    let leiturasAltimetria = 0;
+    let leiturasMalhaViaria = 0;
     let estadoOrquestrador: Record<string, unknown> | null = null;
     let cacheCemaden: Record<string, unknown> | null = null;
     let downloadsCadastroCemaden = 0;
@@ -304,10 +314,12 @@ test(
         return;
       }
       if (u.pathname === ROTA_CONSULTAR_SNAPSHOTS_ALTIMETRIA_PICOS) {
+        leiturasAltimetria++;
         json([{ altimetria_por_pico: { br_mg_serra_do_cipo: { altitude_pico_m: 1120, grade_dem_m: [1100, 1120] } } }]);
         return;
       }
       if (u.pathname === ROTA_CONSULTAR_SNAPSHOTS_MALHA_VIARIA_PICOS) {
+        leiturasMalhaViaria++;
         json([{ versao_hash: hashViario }]);
         return;
       }
@@ -637,17 +649,25 @@ test(
       // Cache de 24 h do CEMADEN evitou segundo download de 311_24.json, tabela legada nunca é chamada e saúde usa apenas chaves canônicas
       assert.equal(downloadsCadastroCemaden, 1);
       assert.equal(chamadasTabelaLegada, 0);
+      // Cadência de 24 h evitou reconsultar snapshots estáticos de altimetria e malha viária no tick de 10 min seguinte
+      assert.equal(leiturasAltimetria, 1);
+      assert.equal(leiturasMalhaViaria, 1);
+      assert.equal(json2.saude_fontes.leitura_altimetria_supabase.status, "ok");
+      assert.equal(json2.saude_fontes.leitura_malha_viaria_supabase.status, "ok");
+      assert.equal(json2.saude_fontes.overpass_osm.status, "ok");
       assert.equal(json2.saude_fontes.cemaden_pluviometros, undefined);
       assert.equal(json2.saude_fontes.radar_rainviewer, undefined);
       assert.equal(json2.saude_fontes.cemaden.status, "ok");
       assert.equal(json2.saude_fontes.rainviewer.status, "parcial"); // catálogo de teste tem 1 quadro (sem quadro anterior)
 
-      // Ciclo 3 (dia seguinte 12:05Z): dispara flush diário de 2026-12-16 para o bucket privado aresta-clima-historico
+      // Ciclo 3 (dia seguinte 12:05Z, > 24 h depois): dispara flush diário de 2026-12-16 E reconsulta periódica de 24 h de altimetria/malha
       alertaInmetAtivo = false;
       relogioAtual = new Date("2026-12-17T12:05:00.000Z");
       leituraCemaden = "17/12/26 11:55";
       const resp3 = await sincronizar();
       assert.equal(resp3.status, 200);
+      assert.equal(leiturasAltimetria, 2);
+      assert.equal(leiturasMalhaViaria, 2);
       assert.ok(
         r2Fake.obterObjeto(
           "aresta-clima-historico",
@@ -1088,5 +1108,255 @@ test(
     assert.equal(deveReportarMotivoBeforeUnload("CPUTime"), true);
     assert.equal(deveReportarMotivoBeforeUnload("wall_clock"), true);
     assert.equal(deveReportarMotivoBeforeUnload("memory_limit"), true);
+  },
+);
+
+test(
+  "Orquestrador reconsulta altimetria e malha imediatamente ao mudar o catálogo de picos e alerta falha de malha somente na 2ª falha seguida",
+  async () => {
+    const sentryFake = new RelatorSentryFake();
+    const cronsFake = new RelatorSentryCronsFake();
+    const r2Fake = new PublicadorR2Fake();
+    const pngVazio = await gerarPngTransparente256();
+
+    let picosAtuais = [
+      { id: "br_mg_serra_do_cipo", latE7: -193400000, lonE7: -436200000, latitude: -19.34, longitude: -43.62 },
+    ];
+    let leiturasAlt = 0;
+    let leiturasMalha = 0;
+    let falharAlt = false;
+    let falharMalha = false;
+    let estadoOrq: Record<string, unknown> | null = null;
+
+    const lerCorpo = (req: http.IncomingMessage) =>
+      new Promise<string>((resolve) => {
+        const pedacos: Uint8Array[] = [];
+        req.on("data", (c) => pedacos.push(c));
+        req.on("end", () => resolve(Buffer.concat(pedacos).toString("utf-8")));
+      });
+
+    const servidor = http.createServer(async (req, res) => {
+      const u = new URL(req.url ?? "/", "http://127.0.0.1");
+      const json = (corpo: unknown, status = 200) => {
+        res.writeHead(status, { "content-type": "application/json" });
+        res.end(JSON.stringify(corpo));
+      };
+      if (u.pathname === "/v4/indice.binarypb") {
+        res.writeHead(200, { "content-type": "application/octet-stream" });
+        res.end(construirIndiceBinaryPb(picosAtuais));
+        return;
+      }
+      if (u.pathname === ROTA_CONSULTAR_SNAPSHOTS_ALTIMETRIA_PICOS) {
+        leiturasAlt++;
+        if (falharAlt) {
+          res.writeHead(403, { "content-type": "text/plain" });
+          res.end("erro altimetria simulado");
+          return;
+        }
+        const mapa = Object.fromEntries(
+          picosAtuais.map((p) => [
+            p.id,
+            { altitude_pico_m: 1120, grade_dem_m: [1100, 1120] },
+          ]),
+        );
+        json([{ altimetria_por_pico: mapa }]);
+        return;
+      }
+      if (u.pathname === ROTA_CONSULTAR_SNAPSHOTS_MALHA_VIARIA_PICOS) {
+        leiturasMalha++;
+        if (falharMalha) {
+          res.writeHead(403, { "content-type": "text/plain" });
+          res.end("erro simulado");
+          return;
+        }
+        json([{ versao_hash: calcularHashCatalogoViario(picosAtuais) }]);
+        return;
+      }
+      if (u.pathname === ROTA_ESTADO_ORQUESTRADOR_CLIMA) {
+        json(estadoOrq ? [estadoOrq] : []);
+        return;
+      }
+      if (u.pathname === ROTA_RPC_SALVAR_ESTADO_ORQUESTRADOR) {
+        const p = JSON.parse(await lerCorpo(req));
+        estadoOrq = {
+          chave: "principal",
+          ultima_atualizacao_por_fonte: p.p_ultima_atualizacao_por_fonte,
+          ultimo_quadro_pardig_utc: p.p_ultimo_quadro_pardig_utc,
+          ultima_data_arquivada_utc: p.p_ultima_data_arquivada_utc,
+          backoff_por_fonte: p.p_backoff_por_fonte,
+          saude_fontes: p.p_saude_fontes,
+          cache_met_norway_por_pico: p.p_cache_met_norway_por_pico,
+          cache_estado_tempo_real: p.p_cache_estado_tempo_real,
+          estado_picos: p.p_estado_picos,
+        };
+        res.writeHead(204).end();
+        return;
+      }
+      if (
+        u.pathname === ROTA_CACHE_CADASTRO_CEMADEN ||
+        u.pathname === ROTA_CONSULTAR_HISTORICO_CHUVA_PICOS ||
+        u.pathname === ROTA_BUFFER_HISTORICO_CLIMA
+      ) {
+        json([]);
+        return;
+      }
+      if (u.pathname === ROTA_RPC_AUDITAR_SAUDE_INFRA_CLIMA) {
+        json({ tamanho_banco_bytes: 1024, maior_id_http_response: 1, falhas_http: [] });
+        return;
+      }
+      if (u.pathname.startsWith("/rest/v1/rpc/")) {
+        await lerCorpo(req);
+        res.writeHead(204).end();
+        return;
+      }
+      if (u.pathname === "/public/weather-maps.json") {
+        json({ host: base, radar: { past: [{ time: 1765854000, path: "/v2/radar/1" }] } });
+        return;
+      }
+      if (u.pathname.startsWith("/v2/radar/")) {
+        res.writeHead(200, { "content-type": "image/png" });
+        res.end(pngVazio);
+        return;
+      }
+      if (u.pathname === "/cemaden/cadastro.json") {
+        res.writeHead(200, { "content-type": "application/javascript" });
+        res.end('estacoes([{"estacao":[]}]);');
+        return;
+      }
+      if (u.pathname === "/cemaden/leituras.php") {
+        json({ cemaden: [] });
+        return;
+      }
+      if (u.pathname === "/inmet/avisos") {
+        json({ hoje: [] });
+        return;
+      }
+      if (u.pathname.startsWith("/pardig")) {
+        json([]);
+        return;
+      }
+      if (u.pathname.startsWith("/open-meteo/")) {
+        json({
+          hourly: {
+            time: ["2026-12-22T00:00"],
+            temperature_2m: [20],
+            precipitation: [0],
+            weather_code: [0],
+          },
+        });
+        return;
+      }
+      if (u.pathname === "/met-norway/complete") {
+        json({ properties: { meta: { updated_at: "2026-12-22T00:00:00Z" }, timeseries: [] } });
+        return;
+      }
+      if (u.pathname.startsWith("/inpe")) {
+        res.writeHead(200, { "content-type": "text/csv" });
+        res.end("lat,lon,frp,satelite,data_hora_gmt\n");
+        return;
+      }
+      res.writeHead(404).end();
+    });
+
+    await new Promise<void>((r) => servidor.listen(0, "127.0.0.1", r));
+    const base = `http://127.0.0.1:${(servidor.address() as { port: number }).port}`;
+
+    try {
+      let relogioAtual = new Date("2026-12-22T00:03:00.000Z");
+      const vars: Record<string, string> = {
+        SUPABASE_URL: base,
+        SUPABASE_SERVICE_ROLE_KEY: "sr",
+        ARESTA_SERVING_INDICE_URL: `${base}/v4/indice.binarypb`,
+        NASA_FIRMS_MAP_KEY: "",
+        SENTRY_DSN: "https://pub@o1.ingest.sentry.io/777",
+      };
+      const executar = () =>
+        criarManipuladorSincronizarClimaPicos({
+          obterVariavelAmbiente: (k) => vars[k],
+          relatorSentry: sentryFake,
+          relatorSentryCrons: cronsFake,
+          publicadorR2: r2Fake,
+          relogio: () => relogioAtual,
+          urlRainViewerMapas: `${base}/public/weather-maps.json`,
+          urlBaseInpe: `${base}/inpe`,
+          urlCemadenCadastroJsonp: `${base}/cemaden/cadastro.json`,
+          urlCemadenLeiturasUfBase: `${base}/cemaden/leituras.php`,
+          urlBaseOpenMeteo: `${base}/open-meteo/v1/forecast`,
+          urlBaseMetNorway: `${base}/met-norway/complete`,
+          urlAlertasInmet: `${base}/inmet/avisos`,
+          urlBasePardig: `${base}/pardig`,
+        })(
+          new Request(`${base}/sync`, {
+            method: "POST",
+            headers: { Authorization: "Bearer sr" },
+          }),
+        );
+
+      // Tick 1: boot lê altimetria e malha viária (1x cada)
+      assert.equal((await executar()).status, 200);
+      assert.equal(leiturasAlt, 1);
+      assert.equal(leiturasMalha, 1);
+
+      // Tick 2 (10 min depois, catálogo igual): pula ambas
+      relogioAtual = new Date("2026-12-22T00:13:00.000Z");
+      assert.equal((await executar()).status, 200);
+      assert.equal(leiturasAlt, 1);
+      assert.equal(leiturasMalha, 1);
+
+      // Tick 3 (10 min depois, novo pico no catálogo + falha em altimetria e malha): reconsulta ambas imediatamente;
+      // 1ª falha isolada NÃO dispara alerta ao Sentry para nenhuma das duas!
+      picosAtuais = [
+        ...picosAtuais,
+        {
+          id: "br_mg_lapinha",
+          latE7: -191200000,
+          lonE7: -436800000,
+          latitude: -19.12,
+          longitude: -43.68,
+        },
+      ];
+      falharAlt = true;
+      falharMalha = true;
+      relogioAtual = new Date("2026-12-22T00:23:00.000Z");
+      assert.equal((await executar()).status, 200);
+      assert.equal(leiturasAlt, 2);
+      assert.equal(leiturasMalha, 2);
+      assert.equal(
+        sentryFake.eventos.filter(
+          (e) =>
+            e.tags?.fonte === "leitura_malha_viaria_supabase" ||
+            e.tags?.fonte === "leitura_altimetria_supabase",
+        ).length,
+        0,
+      );
+
+      // Tick 4 (10 min depois): altimetria se recupera sem gerar alerta no Sentry;
+      // malha falha pela 2ª vez seguida e dispara alerta de queda no Sentry!
+      falharAlt = false;
+      relogioAtual = new Date("2026-12-22T00:33:00.000Z");
+      assert.equal((await executar()).status, 200);
+      assert.equal(leiturasAlt, 3);
+      assert.equal(leiturasMalha, 3);
+      assert.equal(
+        sentryFake.eventos.filter(
+          (e) => e.tags?.fonte === "leitura_altimetria_supabase",
+        ).length,
+        0,
+      );
+      assert.equal(
+        sentryFake.eventos.filter(
+          (e) => e.tags?.fonte === "leitura_malha_viaria_supabase",
+        ).length,
+        1,
+      );
+
+      // Tick 5 (10 min depois): altimetria já voltou a ok e fica em cache (não relê)
+      relogioAtual = new Date("2026-12-22T00:43:00.000Z");
+      assert.equal((await executar()).status, 200);
+      assert.equal(leiturasAlt, 3);
+      assert.equal(leiturasMalha, 4);
+    } finally {
+      servidor.close();
+    }
   },
 );

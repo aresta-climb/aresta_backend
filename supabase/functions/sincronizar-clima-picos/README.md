@@ -20,7 +20,8 @@ Orquestrador declarativo único do pipeline climático do ecossistema Aresta Cli
    - `v1/picos/{pico_id}/previsao.binarypb` (`PrevisaoPicoDetalhada`, colunar UTC) e espelho `v1/picos/{pico_id}/previsao.yaml` publicados em paralelo (concorrência `6`) somente para picos alterados ou com publicação pendente cujo `SHA-256` mudou.
 5. **Data Lake histórico privado no Cloudflare R2 (`aresta-clima-historico`)**:
    - Acumulação diária em `buffer_historico_clima_diario` e fechamento imutável `.json.gz` (`v1/previsoes/...` e `v1/observacoes/...`, `versao_schema: 1`) a partir das `08:00 UTC` (quando PARDIG `23:45Z` existir) ou teto rígido das `12:00 UTC` (`pardig_completo: false`), com retenção de até 7 dias em caso de falha do R2.
-6. **Observabilidade**:
+6. **Observabilidade e Snapshots Estáticos**:
+   - Snapshots quase estáticos do Supabase (`snapshots_altimetria_picos` e `snapshots_malha_viaria_picos`) são verificados uma vez a cada `24 h`, imediatamente ao detectar mudança no catálogo de picos (`hashCatalogoPicos`) ou no tick seguinte após falha, com `1` retry curto em falhas transitórias PostgREST (timeout/rede/429/5xx) e alerta ao Sentry exigindo `2` falhas consecutivas (como `cemaden`).
    - Check-ins de Sentry Crons (`in_progress` → `ok`/`error`), alertas deduplicados por transição de saúde (`reportarTransicoesSaudeSentry`, ignorando ticks pulados por backoff), guarda preventiva de wall-clock e CPU (`Deno.cpuUsage()` em `1.400 ms`), listener `beforeunload` e auditoria leve de infraestrutura (`auditar_saude_infra_clima` para `net._http_response` 5xx/546/timeout e `pg_database_size >= 400 MB`).
 
 ## Variáveis de Ambiente

@@ -64,6 +64,7 @@ import {
 } from "./cliente_estado_orquestrador.ts";
 import {
   chamarRotaRpcSupabase,
+  deveVerificarSnapshotEstatico,
   lerAltimetriaExistenteSupabase,
   lerHistoricoChuvaRecenteSupabase,
   lerVersaoMalhaViariaSupabase,
@@ -359,108 +360,187 @@ export function criarManipuladorSincronizarClimaPicos(
       const estadoOrq: EstadoOrquestradorClima =
         await lerEstadoOrquestradorSupabase(supabaseUrl, chaveServiceRole);
 
-      // 1. Altimetria incremental (só baixa tiles SRTM 30m quando surgir pico novo)
-      let altimetriaExistente: Record<string, CotaAltimetricaDem> = {};
-      let leituraAltimetriaOk = true;
-      try {
-        altimetriaExistente = await lerAltimetriaExistenteSupabase(
-          supabaseUrl,
-          chaveServiceRole,
-        );
-        saude.registrarSucesso(
-          "leitura_altimetria_supabase",
-          `${Object.keys(altimetriaExistente).length} picos já gravados`,
-        );
-      } catch (erroLeitura) {
-        leituraAltimetriaOk = false;
-        saude.registrarFalha("leitura_altimetria_supabase", erroLeitura);
-      }
-      const picosSemAltimetria = leituraAltimetriaOk
-        ? picos.filter((p) => {
-          const atual = altimetriaExistente[p.id];
-          return (
-            !atual ||
-            !Array.isArray(atual.grade_dem_m) ||
-            atual.grade_dem_m.length === 0
-          );
-        })
-        : [];
-
-      let altimetriaRotacionada = false;
-      if (picosSemAltimetria.length > 0) {
-        const novasCotas = await extrairCotasSrtm30m(picosSemAltimetria);
-        const consolidadoAltimetria: Record<string, CotaAltimetricaDem> = {
-          ...altimetriaExistente,
-          ...novasCotas,
-        };
-        const payloadAltimetria: ParametrosRotacionarAltimetria = {
-          p_gerado_em: geradoEm,
-          p_altimetria_por_pico: consolidadoAltimetria,
-        };
-        await chamarRotaRpcSupabase(
-          supabaseUrl,
-          chaveServiceRole,
-          ROTA_ROTACIONAR_SNAPSHOT_ALTIMETRIA_PICOS,
-          payloadAltimetria,
-        );
-        altimetriaExistente = consolidadoAltimetria;
-        altimetriaRotacionada = true;
-      }
-
-      // 1b. Malha viária hierárquica OSM incremental
-      let malhaViariaRotacionada = false;
-      const hashViarioAlvo = calcularHashCatalogoViario(picos);
-      let hashViarioAtual: string | null = null;
-      let leituraMalhaOk = true;
-      try {
-        hashViarioAtual = await lerVersaoMalhaViariaSupabase(
-          supabaseUrl,
-          chaveServiceRole,
-        );
-        saude.registrarSucesso(
-          "leitura_malha_viaria_supabase",
-          hashViarioAtual ?? "slot vazio",
-        );
-      } catch (erroLeitura) {
-        leituraMalhaOk = false;
-        saude.registrarFalha("leitura_malha_viaria_supabase", erroLeitura);
-      }
-      if (leituraMalhaOk && hashViarioAtual !== hashViarioAlvo) {
-        try {
-          const rodoviasOsm = await coletarMalhaViariaHierarquicaOsm(picos, {
-            endpointsOverpass: opcoes.endpointsOverpass
-              ? [...opcoes.endpointsOverpass]
-              : undefined,
-            saude,
-          });
-          if (rodoviasOsm.length > 0) {
-            const payloadMalha: ParametrosRotacionarMalhaViaria = {
-              p_gerado_em: geradoEm,
-              p_versao_hash: hashViarioAlvo,
-              p_rodovias: rodoviasOsm,
-            };
-            await chamarRotaRpcSupabase(
-              supabaseUrl,
-              chaveServiceRole,
-              ROTA_ROTACIONAR_SNAPSHOT_MALHA_VIARIA_PICOS,
-              payloadMalha,
-            );
-            malhaViariaRotacionada = true;
-          }
-        } catch (erroOsm) {
-          saude.registrarFalha("overpass_osm", erroOsm);
-        }
-      } else if (leituraMalhaOk) {
-        saude.registrarSucesso(
-          "overpass_osm",
-          `malha já atualizada (${hashViarioAtual})`,
-        );
-      }
-
-      // 2. Saúde anterior consolidada exclusivamente a partir do estado do orquestrador
+      // Saúde anterior consolidada exclusivamente a partir do estado do orquestrador
       const saudeFontesAnterior: Record<string, EstadoFonteJson> = {
         ...estadoOrq.saude_fontes,
       };
+      const hashCatalogoPicos = calcularHashCatalogoViario(picos);
+
+      // 1. Altimetria incremental (reconsultada a cada 24 h, em mudança de catálogo ou após falha)
+      const cacheAltitudesAnterior =
+        estadoOrq.cache_estado_tempo_real.altitudes_por_pico;
+      const cacheAltitudesValido = Boolean(
+        cacheAltitudesAnterior &&
+          picos.every((p) =>
+            Object.prototype.hasOwnProperty.call(cacheAltitudesAnterior, p.id)
+          ),
+      );
+      const verificarAltimetria = deveVerificarSnapshotEstatico({
+        agora,
+        verificadoEmIso:
+          estadoOrq.cache_estado_tempo_real.altimetria_verificada_em,
+        hashCatalogoAnterior:
+          estadoOrq.cache_estado_tempo_real.altimetria_hash_picos,
+        hashCatalogoAtual: hashCatalogoPicos,
+        saudeAnteriorStatus:
+          saudeFontesAnterior.leitura_altimetria_supabase?.status,
+        dadosEmCacheValidos: cacheAltitudesValido,
+      });
+
+      let altimetriaExistente: Record<string, CotaAltimetricaDem> = {};
+      let picosSemAltimetria: PicoCoordenada[] = [];
+      let altimetriaRotacionada = false;
+      let altitudesPorPico: Record<string, number | null> =
+        cacheAltitudesAnterior
+          ? Object.fromEntries(
+            picos.map((p) => [p.id, cacheAltitudesAnterior[p.id] ?? null]),
+          )
+          : Object.fromEntries(picos.map((p) => [p.id, null]));
+
+      if (verificarAltimetria) {
+        let leituraAltimetriaOk = true;
+        try {
+          altimetriaExistente = await lerAltimetriaExistenteSupabase(
+            supabaseUrl,
+            chaveServiceRole,
+          );
+          saude.registrarSucesso(
+            "leitura_altimetria_supabase",
+            `${Object.keys(altimetriaExistente).length} picos já gravados`,
+          );
+        } catch (erroLeitura) {
+          leituraAltimetriaOk = false;
+          saude.registrarFalha("leitura_altimetria_supabase", erroLeitura);
+        }
+        picosSemAltimetria = leituraAltimetriaOk
+          ? picos.filter((p) => {
+            const atual = altimetriaExistente[p.id];
+            return (
+              !atual ||
+              !Array.isArray(atual.grade_dem_m) ||
+              atual.grade_dem_m.length === 0
+            );
+          })
+          : [];
+
+        if (picosSemAltimetria.length > 0) {
+          const novasCotas = await extrairCotasSrtm30m(picosSemAltimetria);
+          const consolidadoAltimetria: Record<string, CotaAltimetricaDem> = {
+            ...altimetriaExistente,
+            ...novasCotas,
+          };
+          const payloadAltimetria: ParametrosRotacionarAltimetria = {
+            p_gerado_em: geradoEm,
+            p_altimetria_por_pico: consolidadoAltimetria,
+          };
+          await chamarRotaRpcSupabase(
+            supabaseUrl,
+            chaveServiceRole,
+            ROTA_ROTACIONAR_SNAPSHOT_ALTIMETRIA_PICOS,
+            payloadAltimetria,
+          );
+          altimetriaExistente = consolidadoAltimetria;
+          altimetriaRotacionada = true;
+        }
+
+        if (leituraAltimetriaOk) {
+          altitudesPorPico = extrairAltitudesPorPico(picos, altimetriaExistente);
+          estadoOrq.cache_estado_tempo_real.altimetria_verificada_em = geradoEm;
+          estadoOrq.cache_estado_tempo_real.altimetria_hash_picos =
+            hashCatalogoPicos;
+          estadoOrq.cache_estado_tempo_real.altitudes_por_pico =
+            altitudesPorPico;
+          estadoOrq.ultima_atualizacao_por_fonte.leitura_altimetria_supabase =
+            geradoEm;
+        }
+      } else {
+        saude.propagarNaoExecutadas(saudeFontesAnterior, [
+          "leitura_altimetria_supabase",
+        ]);
+      }
+
+      // 1b. Malha viária hierárquica OSM incremental (reconsultada a cada 24 h, em mudança de catálogo ou após falha)
+      let malhaViariaRotacionada = false;
+      const hashViarioAlvo = hashCatalogoPicos;
+      const saudeMalhaAnteriorOk =
+        saudeFontesAnterior.leitura_malha_viaria_supabase?.status === "ok" &&
+        saudeFontesAnterior.overpass_osm?.status === "ok";
+      const verificarMalhaViaria = deveVerificarSnapshotEstatico({
+        agora,
+        verificadoEmIso:
+          estadoOrq.cache_estado_tempo_real.malha_viaria_verificada_em,
+        hashCatalogoAnterior:
+          estadoOrq.cache_estado_tempo_real.malha_viaria_hash_picos,
+        hashCatalogoAtual: hashViarioAlvo,
+        saudeAnteriorStatus: saudeMalhaAnteriorOk ? "ok" : "pendente",
+      });
+
+      if (verificarMalhaViaria) {
+        let hashViarioAtual: string | null = null;
+        let leituraMalhaOk = true;
+        try {
+          hashViarioAtual = await lerVersaoMalhaViariaSupabase(
+            supabaseUrl,
+            chaveServiceRole,
+          );
+          saude.registrarSucesso(
+            "leitura_malha_viaria_supabase",
+            hashViarioAtual ?? "slot vazio",
+          );
+        } catch (erroLeitura) {
+          leituraMalhaOk = false;
+          saude.registrarFalha("leitura_malha_viaria_supabase", erroLeitura);
+        }
+        if (leituraMalhaOk && hashViarioAtual !== hashViarioAlvo) {
+          try {
+            const rodoviasOsm = await coletarMalhaViariaHierarquicaOsm(picos, {
+              endpointsOverpass: opcoes.endpointsOverpass
+                ? [...opcoes.endpointsOverpass]
+                : undefined,
+              saude,
+            });
+            if (rodoviasOsm.length > 0) {
+              const payloadMalha: ParametrosRotacionarMalhaViaria = {
+                p_gerado_em: geradoEm,
+                p_versao_hash: hashViarioAlvo,
+                p_rodovias: rodoviasOsm,
+              };
+              await chamarRotaRpcSupabase(
+                supabaseUrl,
+                chaveServiceRole,
+                ROTA_ROTACIONAR_SNAPSHOT_MALHA_VIARIA_PICOS,
+                payloadMalha,
+              );
+              malhaViariaRotacionada = true;
+            }
+          } catch (erroOsm) {
+            saude.registrarFalha("overpass_osm", erroOsm);
+          }
+        } else if (leituraMalhaOk) {
+          saude.registrarSucesso(
+            "overpass_osm",
+            `malha já atualizada (${hashViarioAtual})`,
+          );
+        }
+
+        const malhaSincronizada =
+          leituraMalhaOk &&
+          (hashViarioAtual === hashViarioAlvo ||
+            (malhaViariaRotacionada && !saude.possuiFalha("overpass_osm")));
+        if (malhaSincronizada) {
+          estadoOrq.cache_estado_tempo_real.malha_viaria_verificada_em =
+            geradoEm;
+          estadoOrq.cache_estado_tempo_real.malha_viaria_hash_picos =
+            hashViarioAlvo;
+          estadoOrq.ultima_atualizacao_por_fonte.leitura_malha_viaria_supabase =
+            geradoEm;
+        }
+      } else {
+        saude.propagarNaoExecutadas(saudeFontesAnterior, [
+          "leitura_malha_viaria_supabase",
+          "overpass_osm",
+        ]);
+      }
 
       // 3. Planejamento declarativo do tick (12 fontes, slots, backoff)
       const planoTick = selecionarFontesParaTick({
@@ -745,7 +825,6 @@ export function criarManipuladorSincronizarClimaPicos(
       };
       for (const pico of picos) garantirEstadoPico(pico.id);
 
-      const altitudesPorPico = extrairAltitudesPorPico(picos, altimetriaExistente);
       const picosComAlteracaoPrevisao = new Set<string>();
       const rodadasColetadasHoje: RodadaPrevisaoPicoR2[] = [];
       let alertasHistoricoHoje: AlertaInmetHistoricoR2[] = [];

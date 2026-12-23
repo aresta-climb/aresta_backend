@@ -71,7 +71,7 @@ export interface ResultadoAuditoriaInfraClima {
   falhas_http: FalhaHttpPgNetAuditoria[];
 }
 
-/** Cache persistido do estado de tempo real entre ticks (preserva incêndios de 58 min, backoff e cursores de auditoria). */
+/** Cache persistido do estado de tempo real entre ticks (preserva incêndios de 58 min, backoff, cursores de auditoria e cadência de 24 h de snapshots estáticos). */
 export interface CacheEstadoTempoReal {
   bolhas_chuva?: BolhaChuvaJson[];
   bolhas_incendio?: BolhaIncendioJson[];
@@ -79,6 +79,11 @@ export interface CacheEstadoTempoReal {
   picos_sob_radar?: string[];
   ultimo_http_response_auditado_id?: number;
   ultimo_alerta_tamanho_banco_em?: string;
+  altimetria_verificada_em?: string;
+  altimetria_hash_picos?: string;
+  altitudes_por_pico?: Record<string, number | null>;
+  malha_viaria_verificada_em?: string;
+  malha_viaria_hash_picos?: string;
 }
 
 /** Estado persistido por pico das séries de previsão, alertas INMET e checksum confirmado no R2. */
