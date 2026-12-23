@@ -341,9 +341,15 @@ export async function coletarPrevisaoMetNorway(
       erroResumo: detalhe,
     };
   }
+  let maiorHorizonte = 0;
+  for (const [picoId, serie] of Object.entries(seriesPorPico)) {
+    const h = cacheAtualizado[picoId]?.ultimo_horizonte_horas ??
+      serie.horizonte_horas;
+    if (h > maiorHorizonte) maiorHorizonte = h;
+  }
   opcoes.saude?.registrarSucesso(
     "met_norway",
-    `${totalDisponivel} picos (${atualizadosNaRodada} atualizados)`,
+    `${totalDisponivel} picos (${atualizadosNaRodada} atualizados, até ${maiorHorizonte} h)`,
   );
   return {
     status: "ok",

@@ -13,6 +13,7 @@ import {
   calcularSha256Hex,
   codificarCaminhoRfc3986,
   PublicadorR2SigV4,
+  TIMEOUT_R2_PADRAO_MS,
 } from "./publicador_r2_sigv4.ts";
 
 /** Recalcula independentemente a assinatura AWS SigV4 via `node:crypto` no lado receptor do teste. */
@@ -283,4 +284,8 @@ Deno.test("publicador_r2_sigv4: invalida cache de chave derivada SigV4 na virada
     "Credential=AKIA_TESTE/20261220/auto/s3/aws4_request",
   );
   assertStringIncludes(autorizacoes[2], `Signature=${sigDia2}`);
+});
+
+Deno.test("publicador_r2_sigv4: aplica timeout padrão de 20 s compatível com uploads .json.gz diários", () => {
+  assertEquals(TIMEOUT_R2_PADRAO_MS, 20_000);
 });

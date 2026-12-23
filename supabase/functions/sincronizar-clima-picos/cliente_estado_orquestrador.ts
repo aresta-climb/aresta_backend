@@ -25,6 +25,8 @@ import type {
 } from "./tipos_clima.ts";
 
 export const TIMEOUT_ORQUESTRADOR_SUPABASE_MS = 10_000;
+/** Timeout estendido para leitura e acumulação JSONB pesada de 1 dia no buffer histórico (rodadas 360 h / fechamento 08:00 UTC). */
+export const TIMEOUT_BUFFER_HISTORICO_SUPABASE_MS = 30_000;
 
 export const ROTA_ESTADO_ORQUESTRADOR_CLIMA =
   "/rest/v1/estado_orquestrador_clima";
@@ -226,7 +228,7 @@ export async function acumularBufferHistoricoClimaSupabase(
   supabaseUrl: string,
   chaveServiceRole: string,
   lote: LinhaBufferHistoricoDiario,
-  timeoutMs: number = TIMEOUT_ORQUESTRADOR_SUPABASE_MS,
+  timeoutMs: number = TIMEOUT_BUFFER_HISTORICO_SUPABASE_MS,
 ): Promise<void> {
   const resp = await fetch(
     `${supabaseUrl}${ROTA_RPC_ACUMULAR_BUFFER_HISTORICO}`,
@@ -281,7 +283,7 @@ export async function lerBufferHistoricoDiaSupabase(
   supabaseUrl: string,
   chaveServiceRole: string,
   dataUtc: string,
-  timeoutMs: number = TIMEOUT_ORQUESTRADOR_SUPABASE_MS,
+  timeoutMs: number = TIMEOUT_BUFFER_HISTORICO_SUPABASE_MS,
 ): Promise<LinhaBufferHistoricoDiario | null> {
   const resp = await fetch(
     `${supabaseUrl}${ROTA_BUFFER_HISTORICO_CLIMA}?data_utc=eq.${dataUtc}&limit=1`,
