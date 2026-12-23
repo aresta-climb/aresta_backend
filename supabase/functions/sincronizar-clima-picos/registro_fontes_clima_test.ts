@@ -5,6 +5,7 @@ import { assert, assertEquals } from "@std/assert";
 import {
   atualizarBackoffAposFalha,
   calcularSlotAtual,
+  ehFontePublicaDinamica,
   FONTES_CLIMA_REGISTRADAS,
   GuardaOrcamentoExecucao,
   limparBackoffFonte,
@@ -13,8 +14,8 @@ import {
   type BackoffFonte,
 } from "./registro_fontes_clima.ts";
 
-Deno.test("registro_fontes_clima: declara exatamente as 12 fontes canônicas nas 4 categorias com metadados corretos", () => {
-  assertEquals(FONTES_CLIMA_REGISTRADAS.length, 12);
+Deno.test("registro_fontes_clima: declara exatamente as 13 fontes canônicas com exposição e horizontes máximos corretos", () => {
+  assertEquals(FONTES_CLIMA_REGISTRADAS.length, 13);
   const categorias = new Set(FONTES_CLIMA_REGISTRADAS.map((f) => f.categoria));
   assertEquals(categorias, new Set([
     "MEDICAO_TEMPO_REAL",
@@ -23,12 +24,29 @@ Deno.test("registro_fontes_clima: declara exatamente as 12 fontes canônicas nas
     "ALERTA_OFICIAL",
   ]));
   assertEquals(obterDefinicaoFonte("open_meteo_ecmwf_ifs")?.resolucaoNativaHoras, 3);
+  assertEquals(obterDefinicaoFonte("open_meteo_ecmwf_ifs")?.horizonteHoras, 360);
   assertEquals(obterDefinicaoFonte("open_meteo_ecmwf_aifs")?.resolucaoNativaHoras, 6);
+  assertEquals(obterDefinicaoFonte("open_meteo_ecmwf_aifs")?.horizonteHoras, 360);
   assertEquals(obterDefinicaoFonte("open_meteo_gfs")?.resolucaoNativaHoras, 1);
+  assertEquals(obterDefinicaoFonte("open_meteo_gfs")?.horizonteHoras, 384);
+  assertEquals(obterDefinicaoFonte("open_meteo_icon")?.horizonteHoras, 180);
+  assertEquals(obterDefinicaoFonte("open_meteo_ukmo")?.horizonteHoras, 168);
   assertEquals(obterDefinicaoFonte("open_meteo_gem")?.cicloMinutos, 718);
   assertEquals(obterDefinicaoFonte("open_meteo_gem")?.slotPreferencial, 5);
+  assertEquals(obterDefinicaoFonte("open_meteo_gem")?.horizonteHoras, 240);
   assertEquals(obterDefinicaoFonte("inmet_avisos")?.cicloMinutos, 28);
   assertEquals(obterDefinicaoFonte("nasa_firms_inpe")?.cicloMinutos, 58);
+
+  const wn = obterDefinicaoFonte("weathernext_3");
+  assertEquals(wn?.categoria, "PREVISAO");
+  assertEquals(wn?.exposicao, "PRIVADO_DATALAKE");
+  assertEquals(wn?.cicloMinutos, 0);
+  assertEquals(wn?.resolucaoNativaHoras, 1);
+  assertEquals(wn?.slotPreferencial, null);
+  assertEquals(ehFontePublicaDinamica("weathernext_3"), false);
+  assertEquals(ehFontePublicaDinamica("open_meteo_gfs"), true);
+  assertEquals(ehFontePublicaDinamica("met_norway"), true);
+  assertEquals(ehFontePublicaDinamica("inexistente"), false);
   assertEquals(obterDefinicaoFonte("inexistente"), undefined);
 });
 
@@ -48,10 +66,22 @@ Deno.test("registro_fontes_clima: escalona fontes de previsão por slot, limita 
   assert(planoCold.executar.includes("rainviewer"));
   assert(planoCold.executar.includes("pardig"));
   assert(planoCold.executar.includes("inmet_avisos"));
-  const previsoesCold = planoCold.executar.filter(
-    (id) => obterDefinicaoFonte(id)?.categoria === "PREVISAO",
+  assert(planoCold.executar.includes("weathernext_3"));
+  const previsoesPublicasCold = planoCold.executar.filter(
+    (id) =>
+      obterDefinicaoFonte(id)?.categoria === "PREVISAO" &&
+      ehFontePublicaDinamica(id),
   );
-  assertEquals(previsoesCold, ["open_meteo_ecmwf_ifs", "met_norway"]);
+  assertEquals(previsoesPublicasCold, ["open_meteo_ecmwf_ifs", "met_norway"]);
+
+  // Backoff ativo em weathernext_3 impede sua inclusão sem afetar as demais fontes
+  const planoComBackoffWn = selecionarFontesParaTick({
+    agora: agoraCold,
+    ultimaAtualizacaoPorFonte: {},
+    backoffPorFonte: atualizarBackoffAposFalha({}, "weathernext_3", agoraCold, "HTTP 503"),
+  });
+  assert(planoComBackoffWn.puladasPorBackoff.includes("weathernext_3"));
+  assert(!planoComBackoffWn.executar.includes("weathernext_3"));
 
   // Mesmo quando apenas fontes Open-Meteo estão vencidas (met_norway fresco), executa no máximo 1 Open-Meteo por tick
   const planoApenasOpenMeteo = selecionarFontesParaTick({

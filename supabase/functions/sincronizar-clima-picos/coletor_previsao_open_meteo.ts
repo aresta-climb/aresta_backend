@@ -22,7 +22,6 @@ import type { PicoCoordenada } from "./tipos_clima.ts";
 
 export const URL_BASE_OPEN_METEO = "https://api.open-meteo.com/v1/forecast";
 export const TAMANHO_LOTE_OPEN_METEO_PADRAO = 50;
-const HORIZONTE_HORAS_PADRAO = 120;
 const NOME_SERVICO_SENTRY = "supabase-sincronizar-clima-picos";
 const VARIAVEIS_HORARIAS_BASE = [
   "temperature_2m",
@@ -35,6 +34,10 @@ const VARIAVEIS_HORARIAS_BASE = [
   "wind_direction_10m",
   "shortwave_radiation",
   "weather_code",
+  "cloud_cover",
+  "cloud_cover_low",
+  "direct_radiation",
+  "pressure_msl",
 ];
 
 export interface OpcoesColetaOpenMeteo {
@@ -170,8 +173,8 @@ export async function coletarPrevisaoOpenMeteo(
   opcoes: OpcoesColetaOpenMeteo,
 ): Promise<ResultadoColetaOpenMeteo> {
   const def = obterDefinicaoFonte(opcoes.fonteId);
-  if (!def || !def.modeloOpenMeteo) {
-    throw new Error(`Fonte Open-Meteo desconhecida: ${opcoes.fonteId}`);
+  if (!def || !def.modeloOpenMeteo || !def.horizonteHoras) {
+    throw new Error(`Fonte Open-Meteo desconhecida ou sem horizonteHoras: ${opcoes.fonteId}`);
   }
   const urlBase = (opcoes.urlBase ?? URL_BASE_OPEN_METEO).replace(/\?+$/, "");
   const urlProxy = opcoes.urlProxy?.trim()
@@ -184,6 +187,7 @@ export async function coletarPrevisaoOpenMeteo(
     1,
     opcoes.tamanhoLote ?? TAMANHO_LOTE_OPEN_METEO_PADRAO,
   );
+  const horizonteAlvo = def.horizonteHoras;
   const variaveis = def.incluiUvIndex
     ? [...VARIAVEIS_HORARIAS_BASE, "uv_index"]
     : VARIAVEIS_HORARIAS_BASE;
@@ -281,7 +285,7 @@ export async function coletarPrevisaoOpenMeteo(
       longitude: lote.map((i) => String(i.pico.longitude)).join(","),
       hourly: variaveis.join(","),
       models: def.modeloOpenMeteo,
-      forecast_hours: String(HORIZONTE_HORAS_PADRAO),
+      forecast_hours: String(horizonteAlvo),
       timezone: "GMT",
     });
     if (lote[0].altitudeArredondada !== null) {
@@ -331,7 +335,7 @@ export async function coletarPrevisaoOpenMeteo(
           );
         }
 
-        const horizonte = Math.min(HORIZONTE_HORAS_PADRAO, tempos.length);
+        const horizonte = Math.min(horizonteAlvo, tempos.length);
         const serie: SeriePrevisaoHistoricoR2 = {
           fonte_id: def.fonteId,
           nome_fonte: def.nomeFonte,
@@ -395,6 +399,26 @@ export async function coletarPrevisaoOpenMeteo(
           horizonte,
           true,
         );
+        const nuvens = extrairVetorNumericoOpcional(
+          hourly,
+          "cloud_cover",
+          horizonte,
+        );
+        const nuvensBaixas = extrairVetorNumericoOpcional(
+          hourly,
+          "cloud_cover_low",
+          horizonte,
+        );
+        const radDireta = extrairVetorNumericoOpcional(
+          hourly,
+          "direct_radiation",
+          horizonte,
+        );
+        const pressao = extrairVetorNumericoOpcional(
+          hourly,
+          "pressure_msl",
+          horizonte,
+        );
         const uv = def.incluiUvIndex
           ? extrairVetorNumericoOpcional(hourly, "uv_index", horizonte)
           : undefined;
@@ -409,6 +433,10 @@ export async function coletarPrevisaoOpenMeteo(
         if (ventoDir) serie.vento_dir_graus = ventoDir;
         if (radiacao) serie.radiacao_solar_wm2 = radiacao;
         if (wmo) serie.codigo_wmo = wmo;
+        if (nuvens) serie.cobertura_nuvens_pct = nuvens;
+        if (nuvensBaixas) serie.nuvens_baixas_pct = nuvensBaixas;
+        if (radDireta) serie.radiacao_solar_direta_wm2 = radDireta;
+        if (pressao) serie.pressao_nivel_mar_hpa = pressao;
         if (uv) serie.indice_uv = uv;
 
         seriesPorPico[pico.id] = serie;
@@ -445,7 +473,7 @@ export async function coletarPrevisaoOpenMeteo(
   }
   opcoes.saude?.registrarSucesso(
     def.fonteId,
-    `${coletados} picos (120 h, ${lotes.length} lote${lotes.length > 1 ? "s" : ""})${
+    `${coletados} picos (${horizonteAlvo} h, ${lotes.length} lote${lotes.length > 1 ? "s" : ""})${
       usouFallbackDireto ? " [fallback direto]" : ""
     }`,
   );

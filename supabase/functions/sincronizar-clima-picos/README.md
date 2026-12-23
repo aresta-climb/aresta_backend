@@ -1,4 +1,4 @@
-# Edge Function `sincronizar-clima-picos` (`PEA-0015` + `PEA-0017`)
+# Edge Function `sincronizar-clima-picos` (`PEA-0015` + `PEA-0017` + `PEA-0035`)
 
 Orquestrador declarativo único do pipeline climático do ecossistema Aresta Climb, agendado a cada 10 minutos via `pg_cron` (`3-59/10 * * * *`).
 
@@ -11,15 +11,16 @@ Orquestrador declarativo único do pipeline climático do ecossistema Aresta Cli
 2. **Medição com atraso (`MEDICAO_COM_ATRASO`)**:
    - `pardig` (contínuo, `<= 2 quadros/tick` sequenciais): quadros de 15 min do dataset público PARDIG-NRT (`storage.googleapis.com/pardig_1/NRT/zarr/2026_to_present/`) em Zarr v3 + `zstd` (`float32`), convertidos de `m h**-1` para `mm` na janela de 15 min (`× 250`), com `1` retry curto em falhas transitórias (`HTTP 429`/`>= 500`/timeout, respeitando `Retry-After <= 3 s`) e alerta ao Sentry exigindo `2` falhas consecutivas.
 3. **Previsões multimodelo (`PREVISAO`) e Alertas oficiais (`ALERTA_OFICIAL`)**:
-   - 6 modelos globais no Open-Meteo (`ecmwf_ifs025`, `ecmwf_aifs025_single`, `gfs_seamless` + `uv_index`, `icon_global`, `ukmo_global_deterministic_10km`, `gem_global`), 120 h, em lotes multi-coordenadas sequenciais de até 50 picos (preservando `elevation` individual), máximo de `1` fonte Open-Meteo por tick entre os slots `:03..:53`, e suporte opcional a proxy dedicado (`OPEN_METEO_PROXY_URL` + `OPEN_METEO_PROXY_TOKEN`) com fallback direto explícito reportado ao Sentry.
-   - `met_norway` (`locationforecast/2.0/complete`, CC BY 4.0) com `User-Agent` identificável e revalidação `Expires`/`If-Modified-Since` → `HTTP 304`.
+   - 6 modelos globais no Open-Meteo (`ecmwf_ifs025` `360 h`, `ecmwf_aifs025_single` `360 h`, `gfs_seamless` `384 h` + `uv_index`, `icon_global` `180 h`, `ukmo_global_deterministic_10km` `168 h`, `gem_global` `240 h`), incluindo `cloud_cover`, `cloud_cover_low`, `direct_radiation` e `pressure_msl`, em lotes multi-coordenadas sequenciais de até 50 picos (preservando `elevation` individual), máximo de `1` fonte Open-Meteo por tick entre os slots `:03..:53`, e suporte opcional a proxy dedicado (`OPEN_METEO_PROXY_URL` + `OPEN_METEO_PROXY_TOKEN`) com fallback direto explícito reportado ao Sentry.
+   - `met_norway` (`locationforecast/2.0/complete`, CC BY 4.0) no horizonte completo retornado (~`216–240 h`, incluindo nuvens totais/baixas e pressão ao nível do mar) com `User-Agent` identificável e revalidação `Expires`/`If-Modified-Since` → `HTTP 304`.
+   - `weathernext_3` (`PRIVADO_DATALAKE`, `PEA-0035`): Google DeepMind WeatherNext 3 (`0.1°`) via BigQuery REST API v2 com autenticação OAuth2 JWT `RS256` nativa, filtro local de *Restricted Countries*, coleta em 2 passos (ping 1 ponto `10 MB` → consulta `MULTIPOINT` de 21 métricas sem `JOIN`, `360 h` principais / `48 h` intermediárias), isolamento estrutural por lista de permissão (`0` dados meteorológicos no R2 público) e alerta mensal deduplicado em `>= 80%` de `1 TiB` no Sentry.
    - `inmet_avisos` (`28 min`): cruzamento geométrico GeoJSON (`Polygon`/`MultiPolygon` com furos internos) por pico.
 4. **Entrega em borda no Cloudflare R2 (`aresta-dinamico` / `dinamico.arestaclimb.com`)**:
    - Publicação via S3 `PutObject` assinado com AWS SigV4 nativo (Web Crypto API com cache diário da chave derivada e `AbortSignal.timeout`, codificação RFC 3986).
    - `v1/indice.binarypb` (`IndiceDinamico`) e espelho legível de depuração `v1/indice.yaml` (`text/yaml; charset=utf-8`) publicados em paralelo a cada tick com estado ao vivo e consenso diário de 5 dias (limiar `>= 1,0 mm/dia`, pesos iguais).
-   - `v1/picos/{pico_id}/previsao.binarypb` (`PrevisaoPicoDetalhada`, colunar UTC) e espelho `v1/picos/{pico_id}/previsao.yaml` publicados em paralelo (concorrência `6`) somente para picos alterados ou com publicação pendente cujo `SHA-256` mudou.
+   - `v1/picos/{pico_id}/previsao.binarypb` (`PrevisaoPicoDetalhada`, colunar UTC recortado estritamente em `120 h` / 5 dias e validado por lista de permissão `PUBLICO_DINAMICO`) e espelho `v1/picos/{pico_id}/previsao.yaml` publicados em paralelo (concorrência `6`) somente para picos alterados ou com publicação pendente cujo `SHA-256` mudou.
 5. **Data Lake histórico privado no Cloudflare R2 (`aresta-clima-historico`)**:
-   - Acumulação diária em `buffer_historico_clima_diario` e fechamento imutável `.json.gz` (`v1/previsoes/...` e `v1/observacoes/...`, `versao_schema: 1`) a partir das `08:00 UTC` (quando PARDIG `23:45Z` existir) ou teto rígido das `12:00 UTC` (`pardig_completo: false`), com retenção de até 7 dias em caso de falha do R2.
+   - Acumulação diária em `buffer_historico_clima_diario` (horizontes máximos dos 8 modelos, confirmação transacional de ponteiros pós-acumulação e curto-circuito anti-TOAST na RPC SQL) e fechamento imutável em streaming `.json.gz` (`v1/previsoes/...` com `weathernext_completo` e `v1/observacoes/...` com `pardig_completo`, `versao_schema: 1`) a partir das `08:00 UTC` (quando PARDIG `23:45Z` e as 24 rodadas do WeatherNext 3 estiverem presentes, com pré-checagem pelos ponteiros) ou teto rígido das `12:00 UTC`, com retenção de até 7 dias em caso de falha do R2.
 6. **Observabilidade e Snapshots Estáticos**:
    - Snapshots quase estáticos do Supabase (`snapshots_altimetria_picos` e `snapshots_malha_viaria_picos`) são verificados uma vez a cada `24 h`, imediatamente ao detectar mudança no catálogo de picos (`hashCatalogoPicos`) ou no tick seguinte após falha, com `1` retry curto em falhas transitórias PostgREST (timeout/rede/429/5xx) e alerta ao Sentry exigindo `2` falhas consecutivas (como `cemaden`).
    - Check-ins de Sentry Crons (`in_progress` → `ok`/`error`), alertas deduplicados por transição de saúde (`reportarTransicoesSaudeSentry`, ignorando ticks pulados por backoff), guarda preventiva de wall-clock e CPU (`Deno.cpuUsage()` em `1.400 ms`), listener `beforeunload` e auditoria leve de infraestrutura (`auditar_saude_infra_clima` para `net._http_response` 5xx/546/timeout e `pg_database_size >= 400 MB`).
@@ -42,4 +43,7 @@ Orquestrador declarativo único do pipeline climático do ecossistema Aresta Cli
 | `NASA_FIRMS_MAP_KEY` | Não | — | Chave NASA FIRMS VIIRS (sem ela usa INPE diretamente) |
 | `OPEN_METEO_PROXY_URL` | Não | — | URL do proxy reverso dedicado na VM GCP (fallback direto ao `api.open-meteo.com` se falhar) |
 | `OPEN_METEO_PROXY_TOKEN` | Não | — | Token Bearer enviado ao proxy dedicado na VM GCP |
+| `GCP_WEATHERNEXT_SA_JSON` | Não (isolado) | — | JSON da chave da Service Account GCP (`aresta-clima`) para consultas BigQuery do WeatherNext 3 (`PEA-0035`) |
+| `GCP_WEATHERNEXT_PROJECT_ID` | Não | `app-escalada-croquis` | Projeto GCP que executa os jobs BigQuery do WeatherNext 3 |
+| `GCP_WEATHERNEXT_DATASET` | Não | `weathernext_3` | Linked dataset Analytics Hub do WeatherNext 3 no BigQuery |
 | `ARESTA_SERVING_INDICE_URL` | Não | `https://serving.arestaclimb.com/v4/indice.binarypb` | Catálogo oficial de coordenadas dos picos |

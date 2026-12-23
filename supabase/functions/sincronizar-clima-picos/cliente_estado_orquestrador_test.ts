@@ -107,11 +107,26 @@ Deno.test("cliente_estado_orquestrador: lê/salva estado privado, lista datas le
       ...criarEstadoOrquestradorVazio(),
       ultima_data_arquivada_utc: "2026-12-17",
       ultimo_quadro_pardig_utc: "2026-12-18T12:00:00.000Z",
+      cache_estado_tempo_real: {
+        ultimo_init_weathernext_utc: "2026-12-18T11:00:00Z",
+        mes_cota_bigquery_utc: "2026-12",
+        bytes_cobrados_bigquery_mes: 850_000_000,
+        ultimo_alerta_cota_bigquery_em: "2026-12-18T10:00:00.000Z",
+        datas_buffer_incompletas_ate_teto: ["2026-12-18"],
+      },
     };
     await salvarEstadoOrquestradorSupabase(base, "sr", novoEstado);
     const relido = await lerEstadoOrquestradorSupabase(base, "sr");
     assertEquals(relido.ultima_data_arquivada_utc, "2026-12-17");
     assertEquals(relido.ultimo_quadro_pardig_utc, "2026-12-18T12:00:00.000Z");
+    assertEquals(relido.cache_estado_tempo_real.ultimo_init_weathernext_utc, "2026-12-18T11:00:00Z");
+    assertEquals(relido.cache_estado_tempo_real.mes_cota_bigquery_utc, "2026-12");
+    assertEquals(relido.cache_estado_tempo_real.bytes_cobrados_bigquery_mes, 850_000_000);
+    assertEquals(
+      relido.cache_estado_tempo_real.ultimo_alerta_cota_bigquery_em,
+      "2026-12-18T10:00:00.000Z",
+    );
+    assertEquals(relido.cache_estado_tempo_real.datas_buffer_incompletas_ate_teto, ["2026-12-18"]);
 
     await acumularBufferHistoricoClimaSupabase(base, "sr", {
       data_utc: "2026-12-18",

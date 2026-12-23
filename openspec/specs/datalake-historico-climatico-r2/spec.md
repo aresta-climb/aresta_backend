@@ -14,26 +14,34 @@ O sistema SHALL criar na migração SQL as tabelas `public.estado_orquestrador_c
 - **THEN** ambas as tabelas e suas RPCs transacionais SHALL ser acessíveis exclusivamente por `service_role`, impedindo leitura ou escrita por `anon` e `authenticated`
 
 ### Requirement: Acumulação diária deduplicada em UTC com bloqueio pós-fechamento
-O sistema SHALL acumular em `buffer_historico_clima_diario` (por `data_utc`) rodadas de previsão, ticks de 10 min (CEMADEN e RainViewer com `taxa_mm_h = null` fora de cobertura e `deslocamento_* = null` sem vetor medido), quadros PARDIG de 15 min na data UTC real de `quadro_utc`, alertas INMET deduplicados por `id_aviso` e o snapshot vigente de `picos_coordenadas`, bloqueando qualquer inserção em `data_utc <= ultima_data_arquivada_utc`.
+O sistema SHALL acumular em `buffer_historico_clima_diario` rodadas no horizonte máximo (roteando `weathernext_3` para `rodada_modelo_utc.slice(0, 10)` com `coletado_em` real e curto-circuitando arrays vazios na RPC SQL para evitar churn de TOAST), ticks, quadros PARDIG, alertas INMET e `picos_coordenadas`, bloqueando datas `<= ultima_data_arquivada_utc` e confirmando os ponteiros de `weathernext_3` e `pardig` somente após persistência bem-sucedida.
+
+#### Scenario: Rodada WeatherNext 3 atrasada pertencente ao dia UTC anterior ainda aberto com confirmação transacional de ponteiro
+- **WHEN** o orquestrador coleta às `02:23 UTC` do dia `D+1` a rodada `weathernext_3` de `rodada_modelo_utc = D T18:00:00Z` e `D > ultima_data_arquivada_utc`
+- **THEN** o sistema SHALL armazenar essa rodada no buffer da `data_utc = D` preservando `coletado_em = D+1 T02:23:00Z` e horizonte completo (`360 h`/`48 h`), e SHALL avançar `ultimo_init_weathernext_utc` (e `ultimo_quadro_pardig_utc` para quadros PARDIG) somente após a RPC `acumular_buffer_historico_clima_diario` responder sucesso, preservando o ponteiro anterior em caso de erro de persistência
 
 #### Scenario: Quadro PARDIG atrasado pertencente ao dia UTC anterior ainda aberto
 - **WHEN** o orquestrador coleta às `04:00 UTC` do dia `D+1` o quadro PARDIG de `23:45Z` do dia `D` e `D > ultima_data_arquivada_utc`
-- **THEN** o sistema SHALL armazenar esse quadro no registro `buffer_historico_clima_diario` da `data_utc` do dia `D`, separado dos ticks de 10 minutos de `D+1`
+- **THEN** o sistema SHALL armazenar esse quadro no registro `buffer_historico_clima_diario` da `data_utc` do dia `D`, separado dos ticks de 10 minutos de `D+1`, sem re-agregar `rodadas` quando `p_rodadas` estiver vazio
 
 #### Scenario: Bloqueio de recriação de dia já arquivado após fechamento forçado
-- **WHEN** um dado atrasado refere-se a uma `data_utc <= ultima_data_arquivada_utc`
+- **WHEN** um dado atrasado (PARDIG ou rodada WeatherNext 3) refere-se a uma `data_utc <= ultima_data_arquivada_utc`
 - **THEN** o sistema SHALL descartar a acumulação para aquela data sem recriar linha no buffer e sem sobrescrever os arquivos imutáveis já gravados no R2
 
 ### Requirement: Fechamento diário imutável em .json.gz com streaming de um dia por vez e política PARDIG
-O sistema SHALL listar apenas `data_utc` pendentes e arquivar um dia por vez no bucket privado `aresta-clima-historico` (`v1/{previsoes,observacoes}/ano=AAAA/mes=MM/dia=DD/*.json.gz`, `versao_schema: 1`, `gzip`), disparando às `08:00 UTC` com PARDIG `23:45Z` (`pardig_completo: true`) ou no teto das `12:00 UTC` (`pardig_completo: false`), atualizando `ultima_data_arquivada_utc`.
+O sistema SHALL listar apenas `data_utc` pendentes, pré-checar ponteiros antes de carregar payloads entre `08:00` e `11:59 UTC` e arquivar um dia por vez no R2 privado em streaming gzip (`versao_schema: 1`), disparando às `08:00 UTC` somente com PARDIG `23:45Z` e 24 rodadas distintas (`00Z..23Z`) de `weathernext_3`, ou no teto das `12:00 UTC`, gravando `weathernext_completo` em `ArquivoDiarioPrevisoesR2`.
 
 #### Scenario: Fechamento imediato às 08:00 UTC com PARDIG completo
-- **WHEN** o relógio UTC atinge ou ultrapassa `08:00 UTC` do dia `D+1` e o buffer do dia `D` contém o quadro PARDIG `D T23:45:00Z`
-- **THEN** o sistema SHALL comprimir e enviar ambos os arquivos `.json.gz` com `pardig_completo: true`, atualizar `ultima_data_arquivada_utc` e purgar `D` do buffer somente após `HTTP 200` nos dois uploads
+- **WHEN** o relógio UTC atinge ou ultrapassa `08:00 UTC` do dia `D+1`, os ponteiros indicam cobertura até `23:45Z` (PARDIG) e `23:00Z` (WeatherNext 3) e o buffer do dia `D` contém o quadro PARDIG `D T23:45:00Z` e as 24 rodadas distintas (`00Z..23Z`) de `weathernext_3`
+- **THEN** o sistema SHALL comprimir em streaming e enviar ambos os arquivos `.json.gz` com `pardig_completo: true` e `weathernext_completo: true`, atualizar `ultima_data_arquivada_utc` e purgar `D` do buffer somente após `HTTP 200` nos dois uploads
+
+#### Scenario: Espera sem recarga de payload até 12:00 UTC quando ponteiro ou buffer de PARDIG/WeatherNext 3 está incompleto
+- **WHEN** o relógio UTC está entre `08:00` e `11:59 UTC` do dia `D+1` e algum ponteiro é `null` ou inferior ao fim de `D` (`< D T23:45:00Z` no PARDIG ou `< D T23:00:00Z` no WeatherNext 3), ou `D` já foi verificado e memoizado como incompleto após os ponteiros ultrapassarem `D`
+- **THEN** o sistema SHALL pular `carregarDia` evitando egress repetido do Postgres e aguardar sem fechar o dia `D` até completude real ou teto das `12:00 UTC`
 
 #### Scenario: Fechamento forçado às 12:00 UTC sem reescrita posterior
-- **WHEN** o relógio UTC atinge `12:00 UTC` sem o quadro `23:45Z` do dia `D`
-- **THEN** o sistema SHALL fechar os arquivos imutáveis com `pardig_completo: false`, registrar `pardig` como `parcial` em `saude_fontes`, avançar `ultima_data_arquivada_utc` e `ultimo_quadro_pardig_utc` para pelo menos `D T23:45:00Z` e purgar `D` do buffer após `HTTP 200`
+- **WHEN** o relógio UTC atinge `12:00 UTC` do dia `D+1` sem o quadro PARDIG `23:45Z` e/ou sem todas as 24 rodadas de `weathernext_3` do dia `D`
+- **THEN** o sistema SHALL fechar os arquivos imutáveis gravando `pardig_completo` e `weathernext_completo` reais (`false` para os incompletos), registrar status `parcial` nas fontes incompletas sem sobrescrever `falha` já existente, avançar `ultima_data_arquivada_utc`, `ultimo_quadro_pardig_utc` (`>= D T23:45:00Z`) e `ultimo_init_weathernext_utc` (`>= D T23:00:00Z`) e purgar `D` do buffer após `HTTP 200`
 
 ### Requirement: Proteção de retenção de 7 dias sem estouro de memória em caso de falha do R2 privado
 O sistema SHALL manter dias pendentes no `buffer_historico_clima_diario` se o upload ao bucket `aresta-clima-historico` falhar, reportando alerta ao Sentry, e caso o total de datas pendentes exceda `7` dias SHALL purgar primeiro os excedentes mais antigos utilizando apenas a listagem leve de `data_utc` (sem carregar payloads JSONB em RAM) emitindo erro crítico ao Sentry.
