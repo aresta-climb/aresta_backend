@@ -27,6 +27,9 @@ export const PARDIG_TOTAL_LONS = 3600;
 export const PARDIG_TOTAL_BYTES = PARDIG_TOTAL_LATS * PARDIG_TOTAL_LONS * 4;
 export const MAX_QUADROS_PARDIG_POR_TICK = 2;
 export const JANELA_LACUNA_PERMANENTE_PARDIG_MS = 12 * 60 * 60 * 1000;
+export const MAX_TENTATIVAS_HTTP_PARDIG = 2;
+export const ATRASO_RETRY_PARDIG_MS = 500;
+export const TETO_RETRY_AFTER_PARDIG_MS = 3_000;
 const PASSO_QUADRO_PARDIG_MS = 15 * 60 * 1000;
 const ATRASO_INICIAL_BOOT_PARDIG_MS = 6 * 60 * 60 * 1000;
 /** `1 m h**-1` durante `15 min` (`0,25 h`) = `1000 * 0,25 = 250 mm`. */
@@ -40,10 +43,83 @@ export interface OpcoesColetaPardig {
   saude?: RegistroSaudeFontes;
   maxQuadrosPorTick?: number;
   timeoutMs?: number;
+  maxTentativasHttp?: number;
+  atrasoRetryMs?: number;
+  tetoRetryAfterMs?: number;
   fetchFn?: typeof fetch;
   relatorSentry?: InterfaceRelatorSentry;
   dsnSentry?: string;
   ambienteSentry?: string;
+}
+
+/**
+ * Interpreta o cabeçalho HTTP `Retry-After` (segundos inteiros ou data HTTP RFC 9110)
+ * retornando o tempo de espera em milissegundos, ou `null` quando ausente ou inválido.
+ */
+export function calcularAtrasoRetryAfterMs(
+  cabecalho: string | null,
+  agoraMs: number,
+): number | null {
+  if (!cabecalho) return null;
+  const limpo = cabecalho.trim();
+  if (!limpo) return null;
+  if (/^\d+$/.test(limpo)) {
+    return Number(limpo) * 1000;
+  }
+  const alvoMs = Date.parse(limpo);
+  if (!Number.isFinite(alvoMs)) return null;
+  return Math.max(0, alvoMs - agoraMs);
+}
+
+function statusHttpTransitorioPardig(status: number): boolean {
+  return status === 429 || status >= 500;
+}
+
+/**
+ * Executa requisição HTTP GET/HEAD idempotente no bucket PARDIG-NRT com retry curto
+ * para falhas transitórias (`HTTP 429`, `>= 500` ou erro de rede/timeout), respeitando
+ * `Retry-After` até `tetoRetryAfterMs` e falhando rápido em `4xx` definitivos ou `Retry-After` longo.
+ */
+async function buscarPardigComRetryCurto(
+  fetchFn: typeof fetch,
+  url: string,
+  opcoes: {
+    method?: string;
+    timeoutMs: number;
+    maxTentativas: number;
+    atrasoRetryMs: number;
+    tetoRetryAfterMs: number;
+  },
+): Promise<Response> {
+  for (let tentativa = 1;; tentativa++) {
+    try {
+      const resp = await fetchFn(url, {
+        method: opcoes.method,
+        signal: AbortSignal.timeout(opcoes.timeoutMs),
+      });
+      if (
+        !resp.ok &&
+        statusHttpTransitorioPardig(resp.status) &&
+        tentativa < opcoes.maxTentativas
+      ) {
+        const retryAfterMs = calcularAtrasoRetryAfterMs(
+          resp.headers.get("retry-after"),
+          Date.now(),
+        );
+        if (retryAfterMs !== null && retryAfterMs > opcoes.tetoRetryAfterMs) {
+          return resp;
+        }
+        await resp.body?.cancel();
+        const esperaMs = Math.max(opcoes.atrasoRetryMs, retryAfterMs ?? 0);
+        await new Promise((resolve) => setTimeout(resolve, esperaMs));
+        continue;
+      }
+      return resp;
+    } catch (erro) {
+      if (tentativa >= opcoes.maxTentativas) throw erro;
+      await new Promise((resolve) => setTimeout(resolve, opcoes.atrasoRetryMs));
+    }
+  }
 }
 
 export interface ResultadoColetaPardig {
@@ -123,6 +199,18 @@ export async function coletarQuadrosPardig(
   const urlBase = (opcoes.urlBase ?? URL_BASE_PARDIG_NRT).replace(/\/+$/, "");
   const fetchFn = opcoes.fetchFn ?? fetch;
   const timeoutMs = opcoes.timeoutMs ?? 12_000;
+  const maxTentativas = Math.max(
+    1,
+    opcoes.maxTentativasHttp ?? MAX_TENTATIVAS_HTTP_PARDIG,
+  );
+  const atrasoRetryMs = Math.max(
+    0,
+    opcoes.atrasoRetryMs ?? ATRASO_RETRY_PARDIG_MS,
+  );
+  const tetoRetryAfterMs = Math.max(
+    0,
+    opcoes.tetoRetryAfterMs ?? TETO_RETRY_AFTER_PARDIG_MS,
+  );
   const maxQuadros = Math.max(
     1,
     opcoes.maxQuadrosPorTick ?? MAX_QUADROS_PARDIG_POR_TICK,
@@ -141,10 +229,17 @@ export async function coletarQuadrosPardig(
       const quadroIso = instanteQuadro.toISOString();
       const carimbo = formatarCarimboPardig(instanteQuadro);
 
-      const respSuccess = await fetchFn(`${urlBase}/${carimbo}/success`, {
-        method: "HEAD",
-        signal: AbortSignal.timeout(timeoutMs),
-      });
+      const respSuccess = await buscarPardigComRetryCurto(
+        fetchFn,
+        `${urlBase}/${carimbo}/success`,
+        {
+          method: "HEAD",
+          timeoutMs,
+          maxTentativas,
+          atrasoRetryMs,
+          tetoRetryAfterMs,
+        },
+      );
       await respSuccess.body?.cancel();
 
       if (respSuccess.status === 404) {
@@ -164,9 +259,15 @@ export async function coletarQuadrosPardig(
         );
       }
 
-      const respChunk = await fetchFn(
+      const respChunk = await buscarPardigComRetryCurto(
+        fetchFn,
         `${urlBase}/${carimbo}/predictions.zarr/precipitation/c/0/0`,
-        { signal: AbortSignal.timeout(timeoutMs) },
+        {
+          timeoutMs,
+          maxTentativas,
+          atrasoRetryMs,
+          tetoRetryAfterMs,
+        },
       );
       if (!respChunk.ok) {
         await respChunk.body?.cancel();
