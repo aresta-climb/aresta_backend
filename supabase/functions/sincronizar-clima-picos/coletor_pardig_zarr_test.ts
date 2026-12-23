@@ -5,6 +5,7 @@ import { assert, assertEquals } from "@std/assert";
 import http from "node:http";
 import { RelatorSentryFake } from "../compartilhado/relator_sentry_fake.ts";
 import {
+  calcularAtrasoRetryAfterMs,
   coletarQuadrosPardig,
   extrairPrecipitacaoDeBufferPardig,
   formatarCarimboPardig,
@@ -21,7 +22,7 @@ import type { PicoCoordenada } from "./tipos_clima.ts";
  */
 function criarChunkZstdPardig(
   celulas: Array<{ idxLat: number; idxLon: number; valorMh: number }>,
-): Uint8Array {
+): Uint8Array<ArrayBuffer> {
   const MAX_BLOCO = 128 * 1024; // 131072 bytes
   const blocosAlterados = new Map<number, Uint8Array>();
 
@@ -227,4 +228,135 @@ Deno.test("coletor_pardig_zarr: processa no máximo 2 quadros Zarr v3+zstd seque
   } finally {
     servidor.close();
   }
+});
+
+Deno.test("coletor_pardig_zarr: interpreta Retry-After (segundos e data HTTP), faz retry curto em 429/5xx/timeout e aborta rápido em 429 com Retry-After longo ou 403", async () => {
+  const baseMs = Date.parse("2026-12-23T06:23:00.000Z");
+  assertEquals(calcularAtrasoRetryAfterMs(null, baseMs), null);
+  assertEquals(calcularAtrasoRetryAfterMs("   ", baseMs), null);
+  assertEquals(calcularAtrasoRetryAfterMs("invalido", baseMs), null);
+  assertEquals(calcularAtrasoRetryAfterMs("2", baseMs), 2_000);
+  assertEquals(
+    calcularAtrasoRetryAfterMs("Wed, 23 Dec 2026 06:23:03 GMT", baseMs),
+    3_000,
+  );
+  assertEquals(
+    calcularAtrasoRetryAfterMs("Wed, 23 Dec 2026 06:22:00 GMT", baseMs),
+    0,
+  );
+
+  const chunkValido = criarChunkZstdPardig([
+    { idxLat: 707, idxLon: 3164, valorMh: 0.004 }, // 1.0 mm em 15 min
+  ]);
+  const agora = new Date("2026-12-23T06:23:00.000Z");
+
+  // 1. HTTP 429 transitório no chunk (sem Retry-After longo) recupera automaticamente na 2ª tentativa
+  let chamadasChunk429 = 0;
+  const saude429 = new RegistroSaudeFontes(() => agora);
+  const res429 = await coletarQuadrosPardig({
+    picos: PICOS,
+    ultimoQuadroPardigUtc: "2026-12-22T23:00:00.000Z",
+    agora,
+    maxQuadrosPorTick: 1,
+    atrasoRetryMs: 1,
+    saude: saude429,
+    fetchFn: (input) => {
+      const u = String(input);
+      if (u.endsWith("/success")) return Promise.resolve(new Response(null, { status: 200 }));
+      chamadasChunk429++;
+      if (chamadasChunk429 === 1) {
+        return Promise.resolve(
+          new Response("rate limit", {
+            status: 429,
+            headers: { "Retry-After": "0" },
+          }),
+        );
+      }
+      return Promise.resolve(new Response(chunkValido, { status: 200 }));
+    },
+  });
+  assertEquals(chamadasChunk429, 2);
+  assertEquals(res429.houveErroFatal, false);
+  assertEquals(res429.quadrosColetados.length, 1);
+  assertEquals(res429.quadrosColetados[0].precipitacao_mm_por_pico.br_mg_cipo, 1);
+  assertEquals(saude429.paraJson().pardig.status, "ok");
+
+  // 2. Erro de rede/timeout na 1ª tentativa de HEAD success recupera automaticamente na 2ª tentativa
+  let chamadasRede = 0;
+  const resRede = await coletarQuadrosPardig({
+    picos: PICOS,
+    ultimoQuadroPardigUtc: "2026-12-22T23:00:00.000Z",
+    agora,
+    maxQuadrosPorTick: 1,
+    atrasoRetryMs: 1,
+    fetchFn: (input) => {
+      const u = String(input);
+      if (u.endsWith("/success")) {
+        chamadasRede++;
+        if (chamadasRede === 1) {
+          return Promise.reject(new DOMException("Signal timed out.", "TimeoutError"));
+        }
+        return Promise.resolve(new Response(null, { status: 200 }));
+      }
+      return Promise.resolve(new Response(chunkValido, { status: 200 }));
+    },
+  });
+  assertEquals(chamadasRede, 2);
+  assertEquals(resRede.houveErroFatal, false);
+  assertEquals(resRede.quadrosColetados.length, 1);
+
+  // 3. Erro de rede persistente em todas as tentativas falha explicitamente após esgotar retry
+  let chamadasRedePersistente = 0;
+  const resRedeFalha = await coletarQuadrosPardig({
+    picos: PICOS,
+    ultimoQuadroPardigUtc: "2026-12-22T23:00:00.000Z",
+    agora,
+    maxQuadrosPorTick: 1,
+    atrasoRetryMs: 1,
+    fetchFn: () => {
+      chamadasRedePersistente++;
+      return Promise.reject(new Error("falha de rede persistente"));
+    },
+  });
+  assertEquals(chamadasRedePersistente, 2);
+  assertEquals(resRedeFalha.houveErroFatal, true);
+
+  // 4. HTTP 429 com Retry-After acima do teto (60 s > 3 s) NÃO bloqueia nem retenta no mesmo tick
+  let chamadas429Longo = 0;
+  const res429Longo = await coletarQuadrosPardig({
+    picos: PICOS,
+    ultimoQuadroPardigUtc: "2026-12-22T23:00:00.000Z",
+    agora,
+    maxQuadrosPorTick: 1,
+    atrasoRetryMs: 1,
+    fetchFn: (input) => {
+      const u = String(input);
+      if (u.endsWith("/success")) return Promise.resolve(new Response(null, { status: 200 }));
+      chamadas429Longo++;
+      return Promise.resolve(
+        new Response("slow down", {
+          status: 429,
+          headers: { "Retry-After": "60" },
+        }),
+      );
+    },
+  });
+  assertEquals(chamadas429Longo, 1);
+  assertEquals(res429Longo.houveErroFatal, true);
+
+  // 5. Erro 4xx definitivo (403) NÃO faz retry (fail-fast imediato em 1 tentativa)
+  let chamadas403 = 0;
+  const res403 = await coletarQuadrosPardig({
+    picos: PICOS,
+    ultimoQuadroPardigUtc: "2026-12-22T23:00:00.000Z",
+    agora,
+    maxQuadrosPorTick: 1,
+    atrasoRetryMs: 1,
+    fetchFn: () => {
+      chamadas403++;
+      return Promise.resolve(new Response("proibido", { status: 403 }));
+    },
+  });
+  assertEquals(chamadas403, 1);
+  assertEquals(res403.houveErroFatal, true);
 });
