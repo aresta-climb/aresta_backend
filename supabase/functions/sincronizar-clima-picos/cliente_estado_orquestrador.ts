@@ -84,6 +84,16 @@ export interface CacheEstadoTempoReal {
   altitudes_por_pico?: Record<string, number | null>;
   malha_viaria_verificada_em?: string;
   malha_viaria_hash_picos?: string;
+  /** Último `init_time` ISO-8601 UTC confirmado do WeatherNext 3 (PEA-0035). */
+  ultimo_init_weathernext_utc?: string;
+  /** Mês UTC (`YYYY-MM`) do acumulador mensal de cota gratuita do BigQuery. */
+  mes_cota_bigquery_utc?: string;
+  /** Soma mensal de `totalBytesBilled` reportados pelo BigQuery em `mes_cota_bigquery_utc`. */
+  bytes_cobrados_bigquery_mes?: number;
+  /** Carimbo ISO-8601 do último alerta deduplicado de 80% de 1 TiB enviado ao Sentry. */
+  ultimo_alerta_cota_bigquery_em?: string;
+  /** Datas UTC já verificadas como incompletas entre 08:00 e 11:59 após os ponteiros passarem do fim do dia. */
+  datas_buffer_incompletas_ate_teto?: string[];
 }
 
 /** Estado persistido por pico das séries de previsão, alertas INMET e checksum confirmado no R2. */

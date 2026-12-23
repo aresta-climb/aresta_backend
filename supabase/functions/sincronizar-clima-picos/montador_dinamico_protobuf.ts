@@ -40,6 +40,7 @@ import { calcularNivelMaximoAlertaInmet } from "./coletor_alertas_inmet.ts";
 import { arredondar } from "./geometria_contornos.ts";
 import { deslocarDataIso } from "./historico_chuva_cemaden.ts";
 import { calcularSha256Hex } from "./publicador_r2_sigv4.ts";
+import { ehFontePublicaDinamica } from "./registro_fontes_clima.ts";
 import { limparCarimboAlertaSentry } from "./saude_fontes.ts";
 import type {
   BolhaChuvaJson,
@@ -51,6 +52,8 @@ import type {
 } from "./tipos_clima.ts";
 
 export const LIMIAR_CHUVA_CONSENSO_DIA_MM = 1.0;
+/** Janela pública máxima servida ao aplicativo móvel em `PrevisaoPicoDetalhada` e `estado_picos` (5 dias). */
+export const HORIZONTE_PUBLICO_MAX_HORAS = 120;
 const DIAS_RESUMO_CONSENSO = 5;
 
 const FUSO_POR_UF: Readonly<Record<string, string>> = {
@@ -108,18 +111,87 @@ function achatarAnel(anel: ReadonlyArray<ParLonLat>): number[] {
   return out;
 }
 
-function paraVetorFloatProto(vetor?: ReadonlyArray<number | null>): number[] {
+function paraVetorFloatProto(
+  vetor: ReadonlyArray<number | null> | undefined,
+  limite: number,
+): number[] {
   if (!vetor || vetor.length === 0) return [];
-  return vetor.map((v) =>
+  return vetor.slice(0, limite).map((v) =>
     typeof v === "number" && Number.isFinite(v) ? v : Number.NaN
   );
 }
 
-function paraVetorWmoProto(vetor?: ReadonlyArray<number | null>): number[] {
+function paraVetorWmoProto(
+  vetor: ReadonlyArray<number | null> | undefined,
+  limite: number,
+): number[] {
   if (!vetor || vetor.length === 0) return [];
-  return vetor.map((v) =>
+  return vetor.slice(0, limite).map((v) =>
     typeof v === "number" && Number.isFinite(v) ? Math.trunc(v) : -1
   );
+}
+
+function validarFontePublicaPermitida(
+  chaveMapa: string,
+  serie: SeriePrevisaoHistoricoR2,
+): void {
+  if (chaveMapa !== serie.fonte_id) {
+    throw new Error(
+      `Violação de integridade pública: chave '${chaveMapa}' diverge de serie.fonte_id '${serie.fonte_id}'.`,
+    );
+  }
+  if (!ehFontePublicaDinamica(serie.fonte_id)) {
+    throw new Error(
+      `Fonte '${serie.fonte_id}' não autorizada para exposição pública (exige exposicao=PUBLICO_DINAMICO).`,
+    );
+  }
+}
+
+const CHAVES_VETORES_PUBLICOS: ReadonlyArray<keyof SeriePrevisaoHistoricoR2> = [
+  "temp_c",
+  "ponto_orvalho_c",
+  "umidade_pct",
+  "chuva_mm",
+  "prob_chuva_pct",
+  "vento_kmh",
+  "rajada_kmh",
+  "vento_dir_graus",
+  "radiacao_solar_wm2",
+  "codigo_wmo",
+  "indice_uv",
+  "indice_uv_ceu_limpo",
+  "neblina_pct",
+];
+
+/**
+ * Recorta uma série de fonte pública para no máximo `120 h` e mantém apenas os campos
+ * suportados pelo contrato público (`PrevisaoPicoDetalhada`), mantendo `estado_picos` enxuto.
+ */
+export function recortarSerieParaPublicacaoPublica(
+  serie: SeriePrevisaoHistoricoR2,
+): SeriePrevisaoHistoricoR2 {
+  validarFontePublicaPermitida(serie.fonte_id, serie);
+  const horizonte = Math.min(HORIZONTE_PUBLICO_MAX_HORAS, serie.horizonte_horas);
+  const recortada: SeriePrevisaoHistoricoR2 = {
+    fonte_id: serie.fonte_id,
+    nome_fonte: serie.nome_fonte,
+    coletado_em: serie.coletado_em,
+    rodada_modelo_utc: serie.rodada_modelo_utc,
+    inicio_utc: serie.inicio_utc,
+    passo_horas: serie.passo_horas,
+    horizonte_horas: horizonte,
+    resolucao_nativa_horas: serie.resolucao_nativa_horas,
+  };
+  for (const chave of CHAVES_VETORES_PUBLICOS) {
+    const vetor = serie[chave];
+    if (Array.isArray(vetor)) {
+      (recortada as unknown as Record<string, unknown>)[chave] = vetor.slice(
+        0,
+        horizonte,
+      );
+    }
+  }
+  return recortada;
 }
 
 function normalizarAlertasOrdenados(
@@ -152,6 +224,7 @@ export function alertasInmetIguais(
 function converterSerieParaProto(
   serie: SeriePrevisaoHistoricoR2,
 ): SeriePrevisaoFonte {
+  const horizonte = Math.min(HORIZONTE_PUBLICO_MAX_HORAS, serie.horizonte_horas);
   return {
     fonte_id: serie.fonte_id,
     nome_fonte: serie.nome_fonte,
@@ -159,21 +232,21 @@ function converterSerieParaProto(
     rodada_modelo_utc: serie.rodada_modelo_utc,
     inicio_utc: serie.inicio_utc,
     passo_horas: serie.passo_horas,
-    horizonte_horas: serie.horizonte_horas,
+    horizonte_horas: horizonte,
     resolucao_nativa_horas: serie.resolucao_nativa_horas,
-    temp_c: paraVetorFloatProto(serie.temp_c),
-    ponto_orvalho_c: paraVetorFloatProto(serie.ponto_orvalho_c),
-    umidade_pct: paraVetorFloatProto(serie.umidade_pct),
-    chuva_mm: paraVetorFloatProto(serie.chuva_mm),
-    prob_chuva_pct: paraVetorFloatProto(serie.prob_chuva_pct),
-    vento_kmh: paraVetorFloatProto(serie.vento_kmh),
-    rajada_kmh: paraVetorFloatProto(serie.rajada_kmh),
-    vento_dir_graus: paraVetorFloatProto(serie.vento_dir_graus),
-    radiacao_solar_wm2: paraVetorFloatProto(serie.radiacao_solar_wm2),
-    codigo_wmo: paraVetorWmoProto(serie.codigo_wmo),
-    indice_uv: paraVetorFloatProto(serie.indice_uv),
-    indice_uv_ceu_limpo: paraVetorFloatProto(serie.indice_uv_ceu_limpo),
-    neblina_pct: paraVetorFloatProto(serie.neblina_pct),
+    temp_c: paraVetorFloatProto(serie.temp_c, horizonte),
+    ponto_orvalho_c: paraVetorFloatProto(serie.ponto_orvalho_c, horizonte),
+    umidade_pct: paraVetorFloatProto(serie.umidade_pct, horizonte),
+    chuva_mm: paraVetorFloatProto(serie.chuva_mm, horizonte),
+    prob_chuva_pct: paraVetorFloatProto(serie.prob_chuva_pct, horizonte),
+    vento_kmh: paraVetorFloatProto(serie.vento_kmh, horizonte),
+    rajada_kmh: paraVetorFloatProto(serie.rajada_kmh, horizonte),
+    vento_dir_graus: paraVetorFloatProto(serie.vento_dir_graus, horizonte),
+    radiacao_solar_wm2: paraVetorFloatProto(serie.radiacao_solar_wm2, horizonte),
+    codigo_wmo: paraVetorWmoProto(serie.codigo_wmo, horizonte),
+    indice_uv: paraVetorFloatProto(serie.indice_uv, horizonte),
+    indice_uv_ceu_limpo: paraVetorFloatProto(serie.indice_uv_ceu_limpo, horizonte),
+    neblina_pct: paraVetorFloatProto(serie.neblina_pct, horizonte),
   };
 }
 
@@ -198,7 +271,11 @@ export interface PrevisaoPicoSerializada {
 export async function montarPrevisaoPicoDetalhadaBinario(
   entrada: EntradaMontarPrevisaoPico,
 ): Promise<PrevisaoPicoSerializada> {
-  const seriesOrdenadas = Object.values(entrada.seriesPorFonte)
+  const seriesOrdenadas = Object.entries(entrada.seriesPorFonte)
+    .map(([chave, serie]) => {
+      validarFontePublicaPermitida(chave, serie);
+      return serie;
+    })
     .sort((a, b) => a.fonte_id.localeCompare(b.fonte_id))
     .map(converterSerieParaProto);
   const alertasOrdenados = normalizarAlertasOrdenados(entrada.alertasInmet);
@@ -248,15 +325,17 @@ export function calcularResumoDiasPrevisao(
   const chuvasPorDia = new Map<string, number[]>(datasAlvo.map((d) => [d, []]));
   const tempsPorDia = new Map<string, number[]>(datasAlvo.map((d) => [d, []]));
 
-  for (const serie of Object.values(seriesPorFonte)) {
+  for (const [chave, serie] of Object.entries(seriesPorFonte)) {
+    validarFontePublicaPermitida(chave, serie);
     const inicioMs = Date.parse(serie.inicio_utc);
     if (!Number.isFinite(inicioMs)) continue;
     const passoMs = Math.max(1, serie.passo_horas) * 3_600_000;
+    const limiteHoras = Math.min(HORIZONTE_PUBLICO_MAX_HORAS, serie.horizonte_horas);
 
     const somaChuvaModeloPorDia = new Map<string, number>();
     const possuiChuvaModeloPorDia = new Set<string>();
 
-    for (let i = 0; i < serie.horizonte_horas; i++) {
+    for (let i = 0; i < limiteHoras; i++) {
       const instanteMs = inicioMs + i * passoMs;
       const dataLocal = dataCivilNoFusoMs(instanteMs, fuso, cacheDatas);
       if (!chuvasPorDia.has(dataLocal)) continue;

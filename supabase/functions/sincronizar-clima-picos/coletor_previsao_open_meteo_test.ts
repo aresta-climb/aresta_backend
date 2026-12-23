@@ -35,6 +35,10 @@ Deno.test("coletor_previsao_open_meteo: agrupa picos em lotes multi-coordenadas 
         wind_direction_10m: [90, 95],
         shortwave_radiation: [500, 420],
         weather_code: [3, null],
+        cloud_cover: [60, 75],
+        cloud_cover_low: [20, 35],
+        direct_radiation: [380, 310],
+        pressure_msl: [1014.2, 1013.8],
         ...(modelo === "gfs_seamless" ? { uv_index: [6.2, 4.1] } : {}),
       },
     });
@@ -70,11 +74,21 @@ Deno.test("coletor_previsao_open_meteo: agrupa picos em lotes multi-coordenadas 
     assertEquals(consultas[0].searchParams.get("latitude"), "-19.34,-22.95,-22.79");
     assertEquals(consultas[0].searchParams.get("longitude"), "-43.62,-43.16,-46.44");
     assertEquals(consultas[0].searchParams.get("elevation"), "1120,396,1121");
-    assert(consultas[0].searchParams.get("hourly")?.includes("uv_index"));
+    assertEquals(consultas[0].searchParams.get("forecast_hours"), "384");
+    const hourlyGfs = consultas[0].searchParams.get("hourly") ?? "";
+    assert(hourlyGfs.includes("uv_index"));
+    assert(hourlyGfs.includes("cloud_cover"));
+    assert(hourlyGfs.includes("cloud_cover_low"));
+    assert(hourlyGfs.includes("direct_radiation"));
+    assert(hourlyGfs.includes("pressure_msl"));
     assertEquals(resTodosAlt.seriesPorPico.br_mg_cipo.temp_c, [25.4, null]);
     assertEquals(resTodosAlt.seriesPorPico.br_rj_urca.temp_c, [24.4, null]);
     assertEquals(resTodosAlt.seriesPorPico.br_sp_pedra_bela.temp_c, [23.4, null]);
     assertEquals(resTodosAlt.seriesPorPico.br_mg_cipo.indice_uv, [6.2, 4.1]);
+    assertEquals(resTodosAlt.seriesPorPico.br_mg_cipo.cobertura_nuvens_pct, [60, 75]);
+    assertEquals(resTodosAlt.seriesPorPico.br_mg_cipo.nuvens_baixas_pct, [20, 35]);
+    assertEquals(resTodosAlt.seriesPorPico.br_mg_cipo.radiacao_solar_direta_wm2, [380, 310]);
+    assertEquals(resTodosAlt.seriesPorPico.br_mg_cipo.pressao_nivel_mar_hpa, [1014.2, 1013.8]);
     assertEquals(resTodosAlt.seriesPorPico.br_mg_cipo.rodada_modelo_utc, "");
     assertEquals(resTodosAlt.seriesPorPico.br_mg_cipo.inicio_utc, "2026-12-19T12:00:00Z");
 
@@ -90,6 +104,7 @@ Deno.test("coletor_previsao_open_meteo: agrupa picos em lotes multi-coordenadas 
     });
     assertEquals(resMisto.status, "ok");
     assertEquals(consultas.length, 2);
+    assertEquals(consultas[0].searchParams.get("forecast_hours"), "360");
     assertEquals(consultas[0].searchParams.get("elevation"), "1120");
     assertEquals(consultas[1].searchParams.get("elevation"), null);
     assertEquals(resMisto.seriesPorPico.br_mg_cipo.resolucao_nativa_horas, 6);

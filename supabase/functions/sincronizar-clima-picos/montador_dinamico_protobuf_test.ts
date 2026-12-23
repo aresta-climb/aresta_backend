@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
 // SPDX-License-Identifier: MPL-2.0
 
-import { assert, assertEquals } from "@std/assert";
+import { assert, assertEquals, assertRejects, assertThrows } from "@std/assert";
 import type { SeriePrevisaoHistoricoR2 } from "../../../aresta_api/openapi/generated/ts/clima_dinamico.ts";
 import {
   decodificarIndiceDinamico,
@@ -15,8 +15,10 @@ import {
 import {
   alertasInmetIguais,
   calcularResumoDiasPrevisao,
+  HORIZONTE_PUBLICO_MAX_HORAS,
   montarIndiceDinamicoBinario,
   montarPrevisaoPicoDetalhadaBinario,
+  recortarSerieParaPublicacaoPublica,
   resolverFusoHorarioPico,
 } from "./montador_dinamico_protobuf.ts";
 
@@ -211,9 +213,9 @@ Deno.test("montador_dinamico_protobuf: monta IndiceDinamico com consenso D+0..D+
         series_por_fonte: {
           open_meteo_ecmwf_ifs: serie1,
           open_meteo_gfs: serie2,
-          invalida: {
+          open_meteo_icon: {
             ...serie2,
-            fonte_id: "invalida",
+            fonte_id: "open_meteo_icon",
             inicio_utc: "data-invalida",
           },
         },
@@ -322,4 +324,95 @@ Deno.test("montador_dinamico_protobuf: reutiliza cache de datas civis entre fuso
 
   // Cache compartilhado deve ter armazenado os pares (fuso:instanteMs)
   assert(cacheCompartilhado.size >= 9);
+});
+
+Deno.test("montador_dinamico_protobuf: impoe lista de permissao PUBLICO_DINAMICO (Fail-Fast) e recorta series > 120 h internamente", async () => {
+  assertEquals(HORIZONTE_PUBLICO_MAX_HORAS, 120);
+
+  const temp360 = Array.from({ length: 360 }, (_, i) => 20 + (i % 10));
+  const chuva360 = Array.from({ length: 360 }, () => 0.1);
+  const serieLonga: SeriePrevisaoHistoricoR2 = {
+    fonte_id: "open_meteo_gfs",
+    nome_fonte: "NOAA GFS Seamless",
+    coletado_em: "2026-12-22T12:00:00Z",
+    rodada_modelo_utc: "",
+    inicio_utc: "2026-12-22T12:00:00Z",
+    passo_horas: 1,
+    horizonte_horas: 360,
+    resolucao_nativa_horas: 1,
+    temp_c: temp360,
+    chuva_mm: chuva360,
+    cobertura_nuvens_pct: temp360,
+    pressao_nivel_mar_hpa: temp360,
+  };
+
+  // Helper de recorte limita a 120 h e remove campos exclusivos do Data Lake
+  const recortada = recortarSerieParaPublicacaoPublica(serieLonga);
+  assertEquals(recortada.horizonte_horas, 120);
+  assertEquals(recortada.temp_c?.length, 120);
+  assertEquals(recortada.chuva_mm?.length, 120);
+  assertEquals(recortada.cobertura_nuvens_pct, undefined);
+  assertEquals(recortada.pressao_nivel_mar_hpa, undefined);
+
+  // Mesmo se receber série de 360 h diretamente, o montador público recorta internamente em 120 h
+  const serializada = await montarPrevisaoPicoDetalhadaBinario({
+    picoId: "br_mg_cipo",
+    seriesPorFonte: { open_meteo_gfs: serieLonga },
+    alertasInmet: [],
+    alertasAtualizadosEm: "",
+  });
+  const dec = decodificarPrevisaoPicoDetalhada(serializada.bytes);
+  assertEquals(dec.series[0].horizonte_horas, 120);
+  assertEquals(dec.series[0].temp_c.length, 120);
+
+  // Lista de permissão rejeita PRIVADO_DATALAKE (weathernext_3), fonte desconhecida e chave divergente
+  const seriePrivada: SeriePrevisaoHistoricoR2 = {
+    ...serieLonga,
+    fonte_id: "weathernext_3",
+    nome_fonte: "Google DeepMind WeatherNext 3 (0.1°)",
+  };
+  await assertRejects(() =>
+    montarPrevisaoPicoDetalhadaBinario({
+      picoId: "br_mg_cipo",
+      seriesPorFonte: { weathernext_3: seriePrivada },
+      alertasInmet: [],
+      alertasAtualizadosEm: "",
+    })
+  );
+  await assertRejects(() =>
+    montarPrevisaoPicoDetalhadaBinario({
+      picoId: "br_mg_cipo",
+      seriesPorFonte: { fonte_inexistente: { ...serieLonga, fonte_id: "fonte_inexistente" } },
+      alertasInmet: [],
+      alertasAtualizadosEm: "",
+    })
+  );
+  await assertRejects(() =>
+    montarPrevisaoPicoDetalhadaBinario({
+      picoId: "br_mg_cipo",
+      seriesPorFonte: { open_meteo_gfs: { ...serieLonga, fonte_id: "met_norway" } },
+      alertasInmet: [],
+      alertasAtualizadosEm: "",
+    })
+  );
+
+  const agora = new Date("2026-12-22T12:03:00Z");
+  assertThrows(() =>
+    calcularResumoDiasPrevisao("br_mg_cipo", { weathernext_3: seriePrivada }, agora)
+  );
+  assertThrows(() =>
+    calcularResumoDiasPrevisao(
+      "br_mg_cipo",
+      { desconhecida: { ...serieLonga, fonte_id: "desconhecida" } },
+      agora,
+    )
+  );
+  assertThrows(() =>
+    calcularResumoDiasPrevisao(
+      "br_mg_cipo",
+      { open_meteo_gfs: { ...serieLonga, fonte_id: "met_norway" } },
+      agora,
+    )
+  );
+  assertThrows(() => recortarSerieParaPublicacaoPublica(seriePrivada));
 });

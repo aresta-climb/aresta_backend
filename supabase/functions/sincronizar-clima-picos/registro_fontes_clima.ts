@@ -12,6 +12,9 @@ export type CategoriaFonteClima =
   | "PREVISAO"
   | "ALERTA_OFICIAL";
 
+/** Define se uma fonte pode alimentar o bucket público dinâmico ou é restrita ao Data Lake privado. */
+export type ExposicaoFonteClima = "PUBLICO_DINAMICO" | "PRIVADO_DATALAKE";
+
 export type IdFonteOpenMeteo =
   | "open_meteo_ecmwf_ifs"
   | "open_meteo_ecmwf_aifs"
@@ -27,17 +30,21 @@ export type IdFonteClima =
   | "pardig"
   | "inmet_avisos"
   | "met_norway"
+  | "weathernext_3"
   | IdFonteOpenMeteo;
 
 export interface DefinicaoFonteClima {
   fonteId: IdFonteClima;
   categoria: CategoriaFonteClima;
+  exposicao: ExposicaoFonteClima;
   nomeFonte: string;
   cicloMinutos: number;
   resolucaoNativaHoras: number;
   /** Slot preferencial (0..5 correspondendo a :03, :13, :23, :33, :43, :53), ou `null` para qualquer slot. */
   slotPreferencial: number | null;
   modeloOpenMeteo?: string;
+  /** Horizonte máximo nativo em horas consultado no Open-Meteo para arquivamento no Data Lake privado. */
+  horizonteHoras?: number;
   incluiUvIndex?: boolean;
 }
 
@@ -54,11 +61,12 @@ export const LIMITE_BACKOFF_MINUTOS = 60;
 export const LIMITE_WALL_CLOCK_PADRAO_MS = 90_000;
 export const LIMITE_CPU_PADRAO_MS = 1_400;
 
-/** Catálogo canônico das 12 fontes definidas no Anexo Técnico da PEA-0017 (§2). */
+/** Catálogo canônico das 13 fontes climáticas (PEA-0017 + PEA-0035 + Adendo Horizontes Máximos). */
 export const FONTES_CLIMA_REGISTRADAS: ReadonlyArray<DefinicaoFonteClima> = [
   {
     fonteId: "cemaden",
     categoria: "MEDICAO_TEMPO_REAL",
+    exposicao: "PUBLICO_DINAMICO",
     nomeFonte: "CEMADEN Pluviômetros",
     cicloMinutos: 9,
     resolucaoNativaHoras: 0,
@@ -67,6 +75,7 @@ export const FONTES_CLIMA_REGISTRADAS: ReadonlyArray<DefinicaoFonteClima> = [
   {
     fonteId: "rainviewer",
     categoria: "MEDICAO_TEMPO_REAL",
+    exposicao: "PUBLICO_DINAMICO",
     nomeFonte: "RainViewer Radar Doppler",
     cicloMinutos: 9,
     resolucaoNativaHoras: 0,
@@ -75,6 +84,7 @@ export const FONTES_CLIMA_REGISTRADAS: ReadonlyArray<DefinicaoFonteClima> = [
   {
     fonteId: "nasa_firms_inpe",
     categoria: "MEDICAO_TEMPO_REAL",
+    exposicao: "PUBLICO_DINAMICO",
     nomeFonte: "NASA FIRMS / INPE Queimadas",
     cicloMinutos: 58,
     resolucaoNativaHoras: 0,
@@ -83,6 +93,7 @@ export const FONTES_CLIMA_REGISTRADAS: ReadonlyArray<DefinicaoFonteClima> = [
   {
     fonteId: "pardig",
     categoria: "MEDICAO_COM_ATRASO",
+    exposicao: "PUBLICO_DINAMICO",
     nomeFonte: "Google DeepMind PARDIG-NRT",
     cicloMinutos: 0,
     resolucaoNativaHoras: 0,
@@ -91,6 +102,7 @@ export const FONTES_CLIMA_REGISTRADAS: ReadonlyArray<DefinicaoFonteClima> = [
   {
     fonteId: "inmet_avisos",
     categoria: "ALERTA_OFICIAL",
+    exposicao: "PUBLICO_DINAMICO",
     nomeFonte: "INMET Avisos Meteorológicos",
     cicloMinutos: 28,
     resolucaoNativaHoras: 0,
@@ -99,52 +111,63 @@ export const FONTES_CLIMA_REGISTRADAS: ReadonlyArray<DefinicaoFonteClima> = [
   {
     fonteId: "open_meteo_ecmwf_ifs",
     categoria: "PREVISAO",
+    exposicao: "PUBLICO_DINAMICO",
     nomeFonte: "ECMWF IFS 0.25°",
     cicloMinutos: 358,
     resolucaoNativaHoras: 3,
     slotPreferencial: 0,
     modeloOpenMeteo: "ecmwf_ifs025",
+    horizonteHoras: 360,
   },
   {
     fonteId: "open_meteo_ecmwf_aifs",
     categoria: "PREVISAO",
+    exposicao: "PUBLICO_DINAMICO",
     nomeFonte: "ECMWF AIFS 0.25°",
     cicloMinutos: 358,
     resolucaoNativaHoras: 6,
     slotPreferencial: 1,
     modeloOpenMeteo: "ecmwf_aifs025_single",
+    horizonteHoras: 360,
   },
   {
     fonteId: "open_meteo_gfs",
     categoria: "PREVISAO",
+    exposicao: "PUBLICO_DINAMICO",
     nomeFonte: "NOAA GFS Seamless",
     cicloMinutos: 358,
     resolucaoNativaHoras: 1,
     slotPreferencial: 2,
     modeloOpenMeteo: "gfs_seamless",
+    horizonteHoras: 384,
     incluiUvIndex: true,
   },
   {
     fonteId: "open_meteo_icon",
     categoria: "PREVISAO",
+    exposicao: "PUBLICO_DINAMICO",
     nomeFonte: "DWD ICON Global",
     cicloMinutos: 358,
     resolucaoNativaHoras: 1,
     slotPreferencial: 3,
     modeloOpenMeteo: "icon_global",
+    horizonteHoras: 180,
   },
   {
     fonteId: "open_meteo_ukmo",
     categoria: "PREVISAO",
+    exposicao: "PUBLICO_DINAMICO",
     nomeFonte: "UK Met Office Global 10 km",
     cicloMinutos: 358,
     resolucaoNativaHoras: 1,
     slotPreferencial: 4,
     modeloOpenMeteo: "ukmo_global_deterministic_10km",
+    horizonteHoras: 168,
   },
   {
     fonteId: "met_norway",
     categoria: "PREVISAO",
+    exposicao: "PUBLICO_DINAMICO",
     nomeFonte: "MET Norway Locationforecast",
     cicloMinutos: 358,
     resolucaoNativaHoras: 1,
@@ -153,11 +176,22 @@ export const FONTES_CLIMA_REGISTRADAS: ReadonlyArray<DefinicaoFonteClima> = [
   {
     fonteId: "open_meteo_gem",
     categoria: "PREVISAO",
+    exposicao: "PUBLICO_DINAMICO",
     nomeFonte: "CMC GEM Global",
     cicloMinutos: 718,
     resolucaoNativaHoras: 3,
     slotPreferencial: 5,
     modeloOpenMeteo: "gem_global",
+    horizonteHoras: 240,
+  },
+  {
+    fonteId: "weathernext_3",
+    categoria: "PREVISAO",
+    exposicao: "PRIVADO_DATALAKE",
+    nomeFonte: "Google DeepMind WeatherNext 3 (0.1°)",
+    cicloMinutos: 0,
+    resolucaoNativaHoras: 1,
+    slotPreferencial: null,
   },
 ];
 
@@ -170,6 +204,14 @@ export function obterDefinicaoFonte(
   fonteId: string,
 ): DefinicaoFonteClima | undefined {
   return MAPA_FONTES.get(fonteId);
+}
+
+/**
+ * Valida por lista de permissão estrita se `fonteId` está registrada e autorizada
+ * para exposição no bucket público dinâmico (`exposicao === "PUBLICO_DINAMICO"`).
+ */
+export function ehFontePublicaDinamica(fonteId: string): boolean {
+  return MAPA_FONTES.get(fonteId)?.exposicao === "PUBLICO_DINAMICO";
 }
 
 /** Calcula o slot de 10 minutos (`0..5` correspondente a `:03..:53` UTC). */

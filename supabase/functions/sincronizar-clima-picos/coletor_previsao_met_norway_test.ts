@@ -219,7 +219,7 @@ Deno.test("coletor_previsao_met_norway: envia User-Agent, trunca coordenadas, co
                       },
                     },
                     { time: "invalido", data: {} },
-                    { time: "2026-12-30T00:00:00Z", data: {} },
+                    { time: "2026-12-19T22:00:00Z", data: {} }, // diffHoras < 0 ignorado
                   ],
                 },
               }),
@@ -260,4 +260,118 @@ Deno.test("coletor_previsao_met_norway: envia User-Agent, trunca coordenadas, co
   } finally {
     servidor.close();
   }
+});
+
+Deno.test("coletor_previsao_met_norway: coleta horizonte completo alem de 120 h com nuvens/pressao e preserva ultimo_horizonte_horas na sequencia 304 -> 200", async () => {
+  let modo: "200" | "304" = "200";
+  const payloadCompleto = {
+    properties: {
+      meta: { updated_at: "2026-12-22T06:00:00Z" },
+      timeseries: [
+        {
+          time: "2026-12-22T06:00:00Z",
+          data: {
+            instant: {
+              details: {
+                air_temperature: 21.0,
+                cloud_area_fraction: 62.5,
+                cloud_area_fraction_low: 18.0,
+                air_pressure_at_sea_level: 1015.4,
+              },
+            },
+            next_1_hours: { details: { precipitation_amount: 0.0 } },
+          },
+        },
+        {
+          time: "2026-12-31T06:00:00Z", // +216 h (> 120 h)
+          data: {
+            instant: {
+              details: {
+                air_temperature: 27.5,
+                cloud_area_fraction: 10.0,
+                air_pressure_at_sea_level: 1011.2,
+              },
+            },
+            next_6_hours: { details: { precipitation_amount: 1.8 } },
+          },
+        },
+      ],
+    },
+  };
+
+  const fetchFake: typeof fetch = () => {
+    if (modo === "304") {
+      return Promise.resolve(
+        new Response(null, {
+          status: 304,
+          headers: {
+            Expires: "Tue, 22 Dec 2026 09:00:00 GMT",
+          },
+        }),
+      );
+    }
+    return Promise.resolve(
+      new Response(JSON.stringify(payloadCompleto), {
+        status: 200,
+        headers: {
+          "content-type": "application/json",
+          Expires: "Tue, 22 Dec 2026 07:00:00 GMT",
+          "Last-Modified": "Tue, 22 Dec 2026 06:05:00 GMT",
+        },
+      }),
+    );
+  };
+
+  // 1. Coleta inicial 200 -> horizonte completo 217 h + nuvens/pressão + ultimo_horizonte_horas salvo
+  const res1 = await coletarPrevisaoMetNorway({
+    picos: PICOS,
+    cacheAnterior: {},
+    seriesAnterioresPorPico: {},
+    agora: new Date("2026-12-22T06:10:00Z"),
+    fetchFn: fetchFake,
+  });
+  const serieFull = res1.seriesPorPico.br_mg_cipo;
+  assertEquals(serieFull.horizonte_horas, 217);
+  assertEquals(serieFull.temp_c?.[0], 21.0);
+  assertEquals(serieFull.temp_c?.[1], null); // null estrutural sem interpolação
+  assertEquals(serieFull.temp_c?.[216], 27.5);
+  assertEquals(serieFull.cobertura_nuvens_pct?.[0], 62.5);
+  assertEquals(serieFull.cobertura_nuvens_pct?.[216], 10.0);
+  assertEquals(serieFull.nuvens_baixas_pct?.[0], 18.0);
+  assertEquals(serieFull.pressao_nivel_mar_hpa?.[0], 1015.4);
+  assertEquals(serieFull.pressao_nivel_mar_hpa?.[216], 1011.2);
+  assertEquals(res1.cacheAtualizado.br_mg_cipo.ultimo_horizonte_horas, 217);
+
+  // Simula estado_picos recortado em 120 h como ocorre no orquestrador
+  const serieRecortada120 = {
+    ...serieFull,
+    horizonte_horas: 120,
+    temp_c: serieFull.temp_c?.slice(0, 120),
+    chuva_mm: serieFull.chuva_mm?.slice(0, 120),
+  };
+
+  // 2. HTTP 304 preserva ultimo_horizonte_horas no cache
+  modo = "304";
+  const res304 = await coletarPrevisaoMetNorway({
+    picos: PICOS,
+    cacheAnterior: res1.cacheAtualizado,
+    seriesAnterioresPorPico: { br_mg_cipo: serieRecortada120 },
+    agora: new Date("2026-12-22T07:30:00Z"),
+    fetchFn: fetchFake,
+  });
+  assertEquals(res304.atualizadosNaRodada, 0);
+  assertEquals(res304.cacheAtualizado.br_mg_cipo.ultimo_horizonte_horas, 217);
+
+  // 3. HTTP 200 subsequente com a mesma rodada (mesmo updated_at + inicio + 217 h) -> mesmaRodada=true!
+  modo = "200";
+  const res200Repetido = await coletarPrevisaoMetNorway({
+    picos: PICOS,
+    cacheAnterior: res304.cacheAtualizado,
+    seriesAnterioresPorPico: { br_mg_cipo: serieRecortada120 },
+    agora: new Date("2026-12-22T09:30:00Z"),
+    fetchFn: fetchFake,
+  });
+  assertEquals(res200Repetido.atualizadosNaRodada, 0);
+  assertEquals(Object.keys(res200Repetido.seriesAtualizadasPorPico).length, 0);
+  assertEquals(res200Repetido.cacheAtualizado.br_mg_cipo.ultimo_horizonte_horas, 217);
 });

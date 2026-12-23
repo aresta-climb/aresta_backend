@@ -3,8 +3,10 @@
 
 /**
  * Arquivador diário do Data Lake histórico privado em Cloudflare R2 (`aresta-clima-historico`),
- * operando um dia por vez para permanecer dentro de `256 MB` de RAM, aplicando a janela de atraso
- * do PARDIG (`08:00`–`12:00 UTC`), imutabilidade via `ultima_data_arquivada_utc` e proteção de 7 dias.
+ * operando um dia por vez com pré-checagem leve pelos ponteiros (evitando recargas repetidas
+ * entre `08:00` e `11:59 UTC`), compressão gzip em streaming chunk-a-chunk (controlando pico de
+ * RAM dentro dos `256 MB`), janela combinada PARDIG + WeatherNext 3 (`08:00`–`12:00 UTC`),
+ * imutabilidade via `ultima_data_arquivada_utc` e proteção de retenção de 7 dias.
  */
 
 import type {
@@ -23,6 +25,7 @@ import type { RegistroSaudeFontes } from "./saude_fontes.ts";
 
 export const VERSAO_SCHEMA_DATALAKE_R2 = 1;
 export const MAX_DIAS_PENDENTES_BUFFER_R2 = 7;
+export const RODADAS_DIARIAS_WEATHERNEXT_COMPLETAS = 24;
 const ENCODER_UTF8 = new TextEncoder();
 
 export interface OpcoesArquivarDataLakeR2 {
@@ -30,6 +33,8 @@ export interface OpcoesArquivarDataLakeR2 {
   bucketHistorico: string;
   ultimaDataArquivadaUtc: string | null;
   ultimoQuadroPardigUtc: string | null;
+  ultimoInitWeatherNextUtc: string | null;
+  datasIncompletasAteTeto?: ReadonlyArray<string>;
   listarDatasPendentes: () => Promise<string[]>;
   carregarDia: (dataUtc: string) => Promise<LinhaBufferHistoricoDiario | null>;
   removerDatas: (datasUtc: ReadonlyArray<string>) => Promise<void>;
@@ -46,6 +51,8 @@ export interface ResultadoArquivamentoDataLakeR2 {
   datasDescartadasPorTeto7Dias: string[];
   ultimaDataArquivadaUtc: string | null;
   ultimoQuadroPardigUtc: string | null;
+  ultimoInitWeatherNextUtc: string | null;
+  datasIncompletasAteTeto: string[];
   houveFalhaR2: boolean;
 }
 
@@ -62,11 +69,74 @@ export function chavesArquivosDiariosR2(dataUtc: string): {
   };
 }
 
-/** Serializa um objeto JSON em UTF-8 e comprime com `CompressionStream("gzip")` nativo do Deno. */
-export async function comprimirJsonGzip(dados: unknown): Promise<Uint8Array> {
-  const bytesJson = ENCODER_UTF8.encode(JSON.stringify(dados));
+/**
+ * Serializa `ArquivoDiarioPrevisoesR2` ou `ArquivoDiarioObservacoesR2` incrementalmente
+ * (item a item dos arrays pesados) direto em `CompressionStream("gzip")`, evitando alocar
+ * uma string JSON monolítica de ~30 MB + cópia UTF-8 simultâneas em RAM.
+ */
+export async function comprimirArquivoDiarioGzipStreaming(
+  arquivo: ArquivoDiarioPrevisoesR2 | ArquivoDiarioObservacoesR2,
+): Promise<Uint8Array> {
+  const chaves = Object.keys(arquivo) as Array<keyof typeof arquivo>;
+  let idxChave = 0;
+  let chaveArrayAtiva: string | null = null;
+  let arrayAtivo: ReadonlyArray<unknown> = [];
+  let idxItem = 0;
+  let abriuObjeto = false;
+
+  const fluxo = new ReadableStream<BufferSource>({
+    pull(controller) {
+      if (!abriuObjeto) {
+        abriuObjeto = true;
+        controller.enqueue(ENCODER_UTF8.encode("{"));
+        return;
+      }
+
+      if (chaveArrayAtiva !== null) {
+        if (idxItem < arrayAtivo.length) {
+          const prefixo = idxItem === 0 ? "" : ",";
+          const chunk = `${prefixo}${JSON.stringify(arrayAtivo[idxItem])}`;
+          idxItem++;
+          controller.enqueue(ENCODER_UTF8.encode(chunk));
+          return;
+        }
+        chaveArrayAtiva = null;
+        arrayAtivo = [];
+        controller.enqueue(ENCODER_UTF8.encode("]"));
+        return;
+      }
+
+      while (idxChave < chaves.length) {
+        const chave = chaves[idxChave];
+        const valor = (arquivo as unknown as Record<string, unknown>)[chave];
+        const ehPrimeira = idxChave === 0;
+        idxChave++;
+        if (valor === undefined) continue;
+        const separador = ehPrimeira ? "" : ",";
+        if (Array.isArray(valor)) {
+          chaveArrayAtiva = chave;
+          arrayAtivo = valor;
+          idxItem = 0;
+          controller.enqueue(
+            ENCODER_UTF8.encode(`${separador}${JSON.stringify(chave)}:[`),
+          );
+          return;
+        }
+        controller.enqueue(
+          ENCODER_UTF8.encode(
+            `${separador}${JSON.stringify(chave)}:${JSON.stringify(valor)}`,
+          ),
+        );
+        return;
+      }
+
+      controller.enqueue(ENCODER_UTF8.encode("}"));
+      controller.close();
+    },
+  });
+
   const comprimido = await new Response(
-    new Blob([bytesJson]).stream().pipeThrough(new CompressionStream("gzip")),
+    fluxo.pipeThrough(new CompressionStream("gzip")),
   ).arrayBuffer();
   return new Uint8Array(comprimido);
 }
@@ -79,15 +149,45 @@ function possuiQuadroPardig2345(
   return dia.quadros_pardig.some((q) => q.quadro_utc.startsWith(alvo));
 }
 
+function contarRodadasWeatherNextDistintas(
+  dia: LinhaBufferHistoricoDiario,
+  dataUtc: string,
+): number {
+  const prefixoDia = `${dataUtc}T`;
+  const horasDistintas = new Set<string>();
+  for (const rodada of dia.rodadas) {
+    if (rodada.fonte_id !== "weathernext_3") continue;
+    for (const serie of Object.values(rodada.previsoes_por_pico)) {
+      const r = serie?.rodada_modelo_utc ?? "";
+      if (r.startsWith(prefixoDia) && r.length >= 13) {
+        horasDistintas.add(r.slice(11, 13));
+        break;
+      }
+    }
+  }
+  return horasDistintas.size;
+}
+
+function ponteiroCobreInstante(
+  ponteiroIso: string | null,
+  alvoIso: string,
+): boolean {
+  if (!ponteiroIso) return false;
+  const pMs = Date.parse(ponteiroIso);
+  const aMs = Date.parse(alvoIso);
+  return Number.isFinite(pMs) && Number.isFinite(aMs) && pMs >= aMs;
+}
+
 /**
  * Executa a rotina diária de fechamento e proteção do `buffer_historico_clima_diario`:
  * 1. Lista apenas as chaves `data_utc` (sem carregar JSONB em memória).
- * 2. Purga imediatamente datas `<= ultimaDataArquivadaUtc` já gravadas (sem sobrescrever o R2).
+ * 2. Purga imediatamente datas `<= ultimaDataArquivadaUtc` sem sobrescrever o R2.
  * 3. Se houver mais de 7 dias anteriores pendentes, purga exclusivamente os excedentes mais antigos
- *    sem carregar seus payloads e emite erro crítico ao Sentry.
- * 4. Para cada dia elegível (`>= D+1 08:00 UTC`), carrega 1 dia por vez respeitando `guardaOrcamento`,
- *    fecha com `pardig_completo: true` (se `23:45Z` presente) ou `false` (a partir das `12:00 UTC`),
- *    e só purga o dia após `HTTP 200` confirmado nos dois arquivos `.json.gz`.
+ *    sem carregar payloads e emite erro crítico ao Sentry.
+ * 4. Para cada dia elegível (`>= D+1 08:00 UTC`), pré-checa ponteiros e memoização antes de
+ *    chamar `carregarDia`, exige PARDIG `23:45Z` + 24 rodadas WeatherNext 3 (`00Z..23Z`) antes
+ *    das `12:00 UTC`, fecha em streaming gzip gravando `weathernext_completo` e `pardig_completo`,
+ *    e só purga o dia após `HTTP 200` confirmado nos dois arquivos.
  */
 export async function arquivarDiasPendentesDataLakeR2(
   opcoes: OpcoesArquivarDataLakeR2,
@@ -96,6 +196,8 @@ export async function arquivarDiasPendentesDataLakeR2(
   const dataUtcHoje = opcoes.agora.toISOString().slice(0, 10);
   let ultimaDataArquivada = opcoes.ultimaDataArquivadaUtc;
   let ultimoQuadroPardig = opcoes.ultimoQuadroPardigUtc;
+  let ultimoInitWeatherNext = opcoes.ultimoInitWeatherNextUtc;
+  const incompletasSet = new Set<string>(opcoes.datasIncompletasAteTeto ?? []);
 
   const datasArquivadas: string[] = [];
   const datasDescartadasPorTeto7Dias: string[] = [];
@@ -104,12 +206,13 @@ export async function arquivarDiasPendentesDataLakeR2(
   const todasDatas = (await opcoes.listarDatasPendentes()).sort();
   const datasAnteriores = todasDatas.filter((d) => d < dataUtcHoje);
 
-  // Limpa qualquer sobra já arquivada sem reescrever arquivos imutáveis no R2
+  // Limpa sobras já arquivadas sem reescrever arquivos imutáveis no R2
   const jaArquivadasNoBuffer = ultimaDataArquivada
     ? datasAnteriores.filter((d) => d <= ultimaDataArquivada!)
     : [];
   if (jaArquivadasNoBuffer.length > 0) {
     await opcoes.removerDatas(jaArquivadasNoBuffer);
+    for (const d of jaArquivadasNoBuffer) incompletasSet.delete(d);
   }
 
   let pendentesAbertas = ultimaDataArquivada
@@ -121,6 +224,7 @@ export async function arquivarDiasPendentesDataLakeR2(
     const excesso = pendentesAbertas.length - MAX_DIAS_PENDENTES_BUFFER_R2;
     const descartar = pendentesAbertas.slice(0, excesso);
     await opcoes.removerDatas(descartar);
+    for (const d of descartar) incompletasSet.delete(d);
     datasDescartadasPorTeto7Dias.push(...descartar);
     pendentesAbertas = pendentesAbertas.slice(excesso);
 
@@ -151,11 +255,32 @@ export async function arquivarDiasPendentesDataLakeR2(
     const teto12UtcMs = Date.parse(`${diaSeguinte}T12:00:00.000Z`);
     if (agoraMs < abertura08UtcMs) continue;
 
+    // Pré-checagem leve (0 bytes lidos do Postgres) antes das 12:00 UTC
+    const antesTeto12 = agoraMs < teto12UtcMs;
+    if (antesTeto12) {
+      if (incompletasSet.has(dataUtc)) continue;
+      const pardigCobre = ponteiroCobreInstante(
+        ultimoQuadroPardig,
+        `${dataUtc}T23:45:00.000Z`,
+      );
+      const wnCobre = ponteiroCobreInstante(
+        ultimoInitWeatherNext,
+        `${dataUtc}T23:00:00Z`,
+      );
+      if (!pardigCobre || !wnCobre) continue;
+    }
+
     const dia = await opcoes.carregarDia(dataUtc);
     if (!dia) continue;
 
     const pardigCompleto = possuiQuadroPardig2345(dia, dataUtc);
-    if (!pardigCompleto && agoraMs < teto12UtcMs) {
+    const weathernextCompleto =
+      contarRodadasWeatherNextDistintas(dia, dataUtc) >=
+        RODADAS_DIARIAS_WEATHERNEXT_COMPLETAS;
+
+    if ((!pardigCompleto || !weathernextCompleto) && antesTeto12) {
+      // Ambos os ponteiros já ultrapassaram D, portanto lacuna impede completude -> memoiza até 12:00 UTC
+      incompletasSet.add(dataUtc);
       continue;
     }
 
@@ -164,6 +289,7 @@ export async function arquivarDiasPendentesDataLakeR2(
       versao_schema: VERSAO_SCHEMA_DATALAKE_R2,
       data_utc: dataUtc,
       gerado_em: geradoEm,
+      weathernext_completo: weathernextCompleto,
       picos_coordenadas: dia.picos_coordenadas,
       rodadas: dia.rodadas,
     };
@@ -181,7 +307,9 @@ export async function arquivarDiasPendentesDataLakeR2(
     const { chavePrevisoes, chaveObservacoes } = chavesArquivosDiariosR2(dataUtc);
 
     try {
-      const gzPrevisoes = await comprimirJsonGzip(arquivoPrevisoes);
+      const gzPrevisoes = await comprimirArquivoDiarioGzipStreaming(
+        arquivoPrevisoes,
+      );
       await opcoes.publicadorR2.publicarObjeto({
         bucket: opcoes.bucketHistorico,
         chave: chavePrevisoes,
@@ -190,7 +318,9 @@ export async function arquivarDiasPendentesDataLakeR2(
         contentEncoding: "gzip",
       });
 
-      const gzObservacoes = await comprimirJsonGzip(arquivoObservacoes);
+      const gzObservacoes = await comprimirArquivoDiarioGzipStreaming(
+        arquivoObservacoes,
+      );
       await opcoes.publicadorR2.publicarObjeto({
         bucket: opcoes.bucketHistorico,
         chave: chaveObservacoes,
@@ -201,6 +331,7 @@ export async function arquivarDiasPendentesDataLakeR2(
 
       // Purga SOMENTE após HTTP 200 confirmado nos dois arquivos
       await opcoes.removerDatas([dataUtc]);
+      incompletasSet.delete(dataUtc);
       datasArquivadas.push(dataUtc);
       if (!ultimaDataArquivada || dataUtc > ultimaDataArquivada) {
         ultimaDataArquivada = dataUtc;
@@ -219,6 +350,20 @@ export async function arquivarDiasPendentesDataLakeR2(
           ultimoQuadroPardig = pisoPardig;
         }
       }
+
+      if (!weathernextCompleto) {
+        opcoes.saude?.registrarParcial(
+          "weathernext_3",
+          `Dia ${dataUtc} fechado às 12:00 UTC sem 24 rodadas WeatherNext 3 (weathernext_completo=false)`,
+        );
+        const pisoWn = `${dataUtc}T23:00:00Z`;
+        if (
+          !ultimoInitWeatherNext ||
+          Date.parse(ultimoInitWeatherNext) < Date.parse(pisoWn)
+        ) {
+          ultimoInitWeatherNext = pisoWn;
+        }
+      }
     } catch (erro) {
       houveFalhaR2 = true;
       opcoes.saude?.registrarFalha("arquivamento_r2_historico", erro);
@@ -234,8 +379,14 @@ export async function arquivarDiasPendentesDataLakeR2(
         },
         opcoes.relatorSentry,
       );
-      // Interrompe novos uploads neste tick mantendo os dias intactos no buffer
       break;
+    }
+  }
+
+  // Garante que nenhuma data já arquivada permaneça na lista memoizada
+  if (ultimaDataArquivada) {
+    for (const d of [...incompletasSet]) {
+      if (d <= ultimaDataArquivada) incompletasSet.delete(d);
     }
   }
 
@@ -253,6 +404,8 @@ export async function arquivarDiasPendentesDataLakeR2(
     datasDescartadasPorTeto7Dias,
     ultimaDataArquivadaUtc: ultimaDataArquivada,
     ultimoQuadroPardigUtc: ultimoQuadroPardig,
+    ultimoInitWeatherNextUtc: ultimoInitWeatherNext,
+    datasIncompletasAteTeto: [...incompletasSet].sort(),
     houveFalhaR2,
   };
 }

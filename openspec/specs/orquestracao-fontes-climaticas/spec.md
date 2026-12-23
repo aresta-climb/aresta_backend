@@ -7,30 +7,30 @@ Coordena declarativamente todas as fontes climáticas, observacionais e de alert
 ## Requirements
 
 ### Requirement: Registro declarativo de fontes por categoria, cache entre ciclos e escalonamento anti-drift
-O sistema SHALL manter o registro declarativo das 12 fontes climáticas em 4 categorias (`MEDICAO_TEMPO_REAL`, `MEDICAO_COM_ATRASO`, `PREVISAO`, `ALERTA_OFICIAL`), com ciclos anti-drift (`9`, `28`, `58`, `358`, `718` min), `open_meteo_gem` no slot `5`, teto de `1` fonte `open_meteo_*` por tick, backoff anti-drift (`9 -> 19 -> 39 -> 59 min`), saúde canônica sem duplicações (`cemaden` com `ciclosMinimos = 2` e `rainviewer` consolidado) e preservação de estado sem incrementar falhas em ticks pulados.
+O sistema SHALL manter o registro declarativo das 13 fontes climáticas em 4 categorias (`MEDICAO_TEMPO_REAL`, `MEDICAO_COM_ATRASO`, `PREVISAO`, `ALERTA_OFICIAL`) com `exposicao` (`PUBLICO_DINAMICO` ou `PRIVADO_DATALAKE`), ciclos anti-drift, `horizonteHoras` no Open-Meteo, `open_meteo_gem` no slot `5`, teto de `1` Open-Meteo por tick e backoff anti-drift (`9 -> 19 -> 39 -> 59 min`), sem que `weathernext_3` (`PRIVADO_DATALAKE`, `cicloMinutos: 0`) consuma slots públicos.
 
 #### Scenario: Escalonamento de modelos de previsão entre slots sem colisão simultânea
 - **WHEN** o orquestrador executa em um tick de 10 minutos (inclusive em cold-start ou atraso severo)
-- **THEN** o sistema SHALL disparar no máximo `1` fonte `open_meteo_*` por tick (podendo combinar com `met_norway` até o teto de `2` previsões), mantendo `open_meteo_gem` no slot `5`, preservando em `estado_orquestrador_clima` o último cache válido (incluindo `bolhas_incendio` nos 50 minutos entre ciclos de `58 min` de `nasa_firms_inpe`) e a saúde/carimbo Sentry das fontes puladas sem incrementar `falhasConsecutivas` em pulos por backoff ou frescor
+- **THEN** o sistema SHALL incluir `weathernext_3` quando fora de backoff sem reduzir o teto de até `2` previsões públicas (`1` `open_meteo_*` + `met_norway`), manter `open_meteo_gem` no slot `5` e preservar estado e saúde das fontes puladas sem incrementar `falhasConsecutivas` em pulos por backoff ou frescor
 
 #### Scenario: Backoff exponencial por fonte após erro externo
-- **WHEN** uma fonte falha durante a coleta (incluindo `HTTP 429`/`403` com aborto imediato e eventual cabeçalho `Retry-After`)
-- **THEN** o sistema SHALL registrar o erro em `saude_fontes` sob a chave canônica da fonte, preservar os últimos dados válidos persistidos da fonte (quando existirem), agendar o próximo retry com backoff anti-drift (`9 -> 19 -> 39 -> 59 min`, respeitando `Retry-After` quando maior, limitado a `60 min`) em `backoff_por_fonte` e pular novas chamadas dessa fonte enquanto o backoff estiver vigente
+- **WHEN** uma fonte falha durante a coleta (incluindo `HTTP 429`/`403` com aborto imediato e eventual cabeçalho `Retry-After`, ou falha isolada de credencial/BigQuery em `weathernext_3`)
+- **THEN** o sistema SHALL registrar o erro em `saude_fontes` sob a chave canônica da fonte, preservar os últimos dados válidos persistidos, agendar o próximo retry com backoff anti-drift (`9 -> 19 -> 39 -> 59 min`, respeitando `Retry-After` quando maior, limitado a `60 min`) em `backoff_por_fonte` e pular novas chamadas dessa fonte enquanto o backoff estiver vigente
 
 ### Requirement: Coleta individual por pico das fontes de previsão multimodelo
-O sistema SHALL coletar previsões individuais para cada pico nos 6 modelos do Open-Meteo em lotes multi-coordenadas sequenciais de até `50` picos (concorrência `1`, preservando `latitude`, `longitude` e `elevation` individuais sem agrupamento em polos, com suporte opcional a proxy dedicado e fallback direto reportado ao Sentry) e no Met Norway (`locationforecast/2.0/complete`), gerando séries horárias de 120 h em UTC sem preencher ausências ou timestamps sintéticos e sem misturar previsões em observações.
+O sistema SHALL coletar previsões individuais no horizonte máximo nativo de cada fonte aberta — 6 modelos Open-Meteo em lotes de até `50` picos (`360/360/384/180/168/240 h`, com proxy opcional e fallback direto ao Sentry) e MET Norway completo sem corte fixo em `120 h` — incluindo nuvens totais/baixas, radiação solar direta e pressão ao nível do mar, preservando `null` estrutural sem interpolação pelo pipeline.
 
 #### Scenario: Coleta Open-Meteo com falhas parciais e sem zeros ou timestamps inventados
-- **WHEN** um modelo do Open-Meteo retorna lotes de até `50` picos com lacunas (`null`), variáveis ausentes, falha parcial entre lotes ou responde `HTTP 429`/`403` com JSON `reason` e cabeçalho `Retry-After`
-- **THEN** o sistema SHALL preservar `null` nas posições ausentes, omitir vetores de variáveis 100% ausentes, preencher `rodada_modelo_utc` como `""`, registrar `resolucao_nativa_horas` e `nome_fonte` canônicos, preservar o cache individual de picos falhos marcando `parcial` e abortar imediatamente em `HTTP 429`/`403` propagando `reason` truncado e `retryAfterSegundos` ao backoff e alerta imediato no Sentry
+- **WHEN** um modelo Open-Meteo retorna lotes de até `50` picos consultados em `forecast_hours = horizonteHoras` (com `cloud_cover`, `cloud_cover_low`, `direct_radiation` e `pressure_msl`), com lacunas (`null`), variáveis ausentes, falha parcial entre lotes ou `HTTP 429`/`403`
+- **THEN** o sistema SHALL preencher as 4 variáveis extras quando presentes, preservar `null` nas posições ausentes, omitir vetores 100% ausentes, gravar `rodada_modelo_utc: ""`, preservar o cache individual de picos falhos marcando `parcial` e abortar imediatamente em `HTTP 429`/`403` propagando `reason` e `retryAfterSegundos` ao backoff e ao Sentry
 
 #### Scenario: Proxy dedicado Open-Meteo com fallback direto e alerta ao Sentry
 - **WHEN** `OPEN_METEO_PROXY_URL` está configurada e a chamada ao proxy falha por erro de rede, timeout ou resposta HTTP do proxy (`5xx`, `401`, `403`, excluindo `429` repassado do Open-Meteo)
 - **THEN** o sistema SHALL reportar imediatamente a falha do proxy ao Sentry (`origem_falha: "proxy_vm"`) e executar fallback explícito enviando o mesmo lote multi-coordenadas diretamente para `api.open-meteo.com`
 
 #### Scenario: Reutilização de cache do Met Norway via Expires e HTTP 304
-- **WHEN** o pico possui cabeçalho `Expires` vigente ou o Met Norway responde `HTTP 304 Not Modified` para `If-Modified-Since` (consultado com coordenadas a 4 casas decimais e `altitude` quando disponível)
-- **THEN** o sistema SHALL preservar a série vigente do pico sem rebaixar sua saúde, e em `HTTP 200` SHALL usar `meta.updated_at` como `rodada_modelo_utc`, converter vento de `m/s` para `km/h` e omitir variáveis 100% ausentes
+- **WHEN** o pico possui cabeçalho `Expires` vigente ou o Met Norway responde `HTTP 304 Not Modified` para `If-Modified-Since` (seguido ou não de `HTTP 200` com a mesma rodada) ou `HTTP 200` com `timeseries` completa além de `120 h`
+- **THEN** o sistema SHALL preservar `ultimo_horizonte_horas` no cache através de `HTTP 304` e `HTTP 200`, manter a série vigente em `Expires`/`HTTP 304` sem rebaixar saúde, e em `HTTP 200` SHALL coletar toda a `timeseries` sem corte em `120 h` (preservando `null` nos passos de 6 h), extrair `cobertura_nuvens_pct`, `nuvens_baixas_pct` e `pressao_nivel_mar_hpa`, converter vento `m/s -> km/h` e detectar `mesmaRodada` comparando o horizonte completo salvo no cache
 
 ### Requirement: Coleta de alertas oficiais do INMET com cruzamento geométrico por pico
 O sistema SHALL consultar `apiprevmet3.inmet.gov.br/avisos/ativos` em ciclo de `28 min` (1 requisição global), descartar avisos encerrados ou expirados (`encerrado === true` ou `fim_utc <= agora`), deduplicar retificações por `id_aviso` (maior `id_sequencia`), analisar `poligono` GeoJSON (`Polygon`/`MultiPolygon` com furos internos) via *ray-casting* e mapear `descricao` como `evento`, `instrucoes` como `descricao` e `severidade` para `NivelAlertaInmet`.
@@ -75,3 +75,26 @@ O sistema SHALL persistir em `public.cache_cadastro_cemaden` (RLS estrito `servi
 #### Scenario: Diagnóstico detalhado de falhas por UF e alerta para pico sem cobertura regional
 - **WHEN** uma ou mais UFs falham em `getJson2.php` ou um pico do catálogo não possui nenhuma estação cadastrada em sua região sinótica
 - **THEN** o sistema SHALL incluir a lista exata de UFs falhas e motivos no detalhe de `cemaden` e reportar alerta explícito ao Sentry caso algum pico fique descoberto sem cobertura cadastral
+
+### Requirement: Coleta privada em 2 passos do WeatherNext 3 via BigQuery REST API
+O sistema SHALL coletar as 24 rodadas diárias (`00Z..23Z`) do WeatherNext 3 (`0.1°`) via BigQuery REST v2 (`useLegacySql: false`, `parameterMode: "NAMED"`, `location: "US"`), OAuth2 JWT `RS256` nativo (cache `exp - 60 s`), filtro local de *Restricted Countries*, Passo 1 (ping `useQueryCache: false` verificando `horizonte_h`) → Passo 2 (`MULTIPOINT`, paginação `pageToken`, verificação célula × rodada, `360 h`/`48 h`), lacunas, falha isolada e alerta de cota (`>= 80%` de `1 TiB`).
+
+#### Scenario: Janela mínima ainda não atingida, rodada parcialmente ingerida ou Passo 1 vazio não dispara Passo 2 nem backoff
+- **WHEN** o instante atual é anterior a `proximoInit + janelaMinima` (`7h55` para `00/06/12/18Z`, `7h10` para demais horas), ou o Passo 1 (`useQueryCache: false`) retorna vazio ou com `horizonte_h` inferior ao esperado (`< 360` em principais ou `< 48` em intermediárias) dentro da janela de `12 h`
+- **THEN** o sistema SHALL executar `0` consultas completas de 21 métricas, contabilizar os bytes cobrados do ping quando executado, manter `ultimo_init_weathernext_utc` inalterado sem acionar backoff de erro, e SHALL emitir alerta `warning` deduplicado ao Sentry se `horizonte_h` permanecer menor que o esperado mais de `1 h` após a janela oficial
+
+#### Scenario: Recuperação de saúde de weathernext_3 após falha em tick anterior
+- **WHEN** `weathernext_3` registrou `falha` no tick `N` (ex.: credencial ausente ou erro transitório do BigQuery) e executa com sucesso no tick `N+1` após a publicação pública
+- **THEN** o sistema SHALL persistir `saude_fontes["weathernext_3"].status = "ok"` e `verificado_em` atualizado no estado do orquestrador (sem travamento por propagação prematura antes da coleta) e propagar o status anterior apenas quando `weathernext_3` for pulada por backoff ou guarda de orçamento
+
+#### Scenario: Coleta completa de 21 métricas com paginação, verificação célula × rodada, arredondamento e filtro de países restritos
+- **WHEN** o Passo 1 confirma rodadas completas elegíveis e há picos fora dos *Restricted Countries* (`jp_`, `kr_`, `id_`, `cu_`, `ir_`, `kp_` e caixas geográficas conservadoras)
+- **THEN** o sistema SHALL excluir picos em países restritos, agrupar até `2` rodadas do mesmo dia UTC em consulta `MULTIPOINT` sem `JOIN` (com `FORMAT_TIMESTAMP` canônico `YYYY-MM-DDTHH:00:00Z`, polling `jobComplete: false` e paginação completa via `pageToken`), posicionar cada passo em `f.hours - 1` com `inicio_utc = rodada + 1h`, converter e arredondar as 21 métricas tratando strings científicas/`"NaN"`/`"Infinity"` sem fabricar `0`, replicar por célula `0.1°`, e se faltar algum par célula × rodada registrar `parcial` e alertar o Sentry
+
+#### Scenario: Proteção contra lacuna permanente, datas já arquivadas e atraso superior a 24 h
+- **WHEN** `proximoInit` cairia em data `<= ultima_data_arquivada_utc`, permanece ausente `> 12 h` após sua janela oficial (ou `> 24 h` atrasado), ou o Passo 1 retorna rodada posterior completa publicada há `> 2 h` sem `proximoInit`
+- **THEN** o sistema SHALL nunca consultar datas `<= ultima_data_arquivada_utc`, saltar atrasos `> 24 h` em um único tick e avançar sobre lacunas permanentes registrando `weathernext_3` como `parcial` em `saude_fontes` e emitindo aviso deduplicado ao Sentry
+
+#### Scenario: Falha isolada de credencial, OAuth2 ou BigQuery e contabilização estrita de cota mensal em 80%
+- **WHEN** `GCP_WEATHERNEXT_SA_JSON` está ausente/malformado ou OAuth2/BigQuery falha (inclusive ausência simultânea de `totalBytesBilled` e `jobId` em resposta sem cache), ou quando a soma mensal de `totalBytesBilled` (incluindo fallback `GET /jobs/{jobId}`) atinge `>= 80%` de `1 TiB`
+- **THEN** em erro o sistema SHALL registrar `weathernext_3` como falha isolada com detalhe genérico (sem corpo bruto do BigQuery) e backoff exponencial sem abortar o tick nem afetar as outras 12 fontes; e ao atingir `80%` de `1 TiB` SHALL emitir alerta `warning` deduplicado ao Sentry (zerando na virada do mês UTC) sem pausar a coleta

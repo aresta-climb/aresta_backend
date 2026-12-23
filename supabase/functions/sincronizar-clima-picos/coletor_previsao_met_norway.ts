@@ -17,12 +17,13 @@ export const URL_BASE_MET_NORWAY =
   "https://api.met.no/weatherapi/locationforecast/2.0/complete";
 export const USER_AGENT_MET_NORWAY =
   "ArestaClimb/1.0 (+https://arestaclimb.com)";
-const HORIZONTE_MAX_HORAS = 120;
 const FATOR_MS_PARA_KMH = 3.6;
 
 export interface CacheMetNorwayPico {
   expires_em?: string;
   last_modified?: string;
+  /** Horizonte completo (h) da última rodada coletada, preservado entre 304/200 mesmo com `estado_picos` em 120 h. */
+  ultimo_horizonte_horas?: number;
 }
 
 export interface OpcoesColetaMetNorway {
@@ -92,7 +93,7 @@ function extrairSerieMetNorway(
     const tMs = Date.parse(String(item?.time ?? ""));
     if (!Number.isFinite(tMs)) continue;
     const diffHoras = Math.round((tMs - inicioMs) / 3_600_000);
-    if (diffHoras < 0 || diffHoras >= HORIZONTE_MAX_HORAS) continue;
+    if (diffHoras < 0) continue;
     if (diffHoras > maxIndice) maxIndice = diffHoras;
     if (item?.data && typeof item.data === "object") {
       entradasIndexadas.push({
@@ -112,6 +113,9 @@ function extrairSerieMetNorway(
   const ventoDir: (number | null)[] = new Array(horizonte).fill(null);
   const uvCeuLimpo: (number | null)[] = new Array(horizonte).fill(null);
   const neblina: (number | null)[] = new Array(horizonte).fill(null);
+  const nuvens: (number | null)[] = new Array(horizonte).fill(null);
+  const nuvensBaixas: (number | null)[] = new Array(horizonte).fill(null);
+  const pressao: (number | null)[] = new Array(horizonte).fill(null);
 
   for (const { idx, data } of entradasIndexadas) {
     const instant = (data.instant as Record<string, unknown> | undefined)
@@ -129,6 +133,9 @@ function extrairSerieMetNorway(
       ventoDir[idx] = lerNumeroValido(instant.wind_from_direction);
       uvCeuLimpo[idx] = lerNumeroValido(instant.ultraviolet_index_clear_sky);
       neblina[idx] = lerNumeroValido(instant.fog_area_fraction);
+      nuvens[idx] = lerNumeroValido(instant.cloud_area_fraction);
+      nuvensBaixas[idx] = lerNumeroValido(instant.cloud_area_fraction_low);
+      pressao[idx] = lerNumeroValido(instant.air_pressure_at_sea_level);
     }
 
     const prox1h = (data.next_1_hours as Record<string, unknown> | undefined)
@@ -161,6 +168,9 @@ function extrairSerieMetNorway(
   const cDir = compactarSePossuiValores(ventoDir);
   const cUv = compactarSePossuiValores(uvCeuLimpo);
   const cNeblina = compactarSePossuiValores(neblina);
+  const cNuvens = compactarSePossuiValores(nuvens);
+  const cNuvensBaixas = compactarSePossuiValores(nuvensBaixas);
+  const cPressao = compactarSePossuiValores(pressao);
 
   if (cTemp) serie.temp_c = cTemp;
   if (cOrvalho) serie.ponto_orvalho_c = cOrvalho;
@@ -171,6 +181,9 @@ function extrairSerieMetNorway(
   if (cDir) serie.vento_dir_graus = cDir;
   if (cUv) serie.indice_uv_ceu_limpo = cUv;
   if (cNeblina) serie.neblina_pct = cNeblina;
+  if (cNuvens) serie.cobertura_nuvens_pct = cNuvens;
+  if (cNuvensBaixas) serie.nuvens_baixas_pct = cNuvensBaixas;
+  if (cPressao) serie.pressao_nivel_mar_hpa = cPressao;
 
   return serie;
 }
@@ -252,6 +265,7 @@ export async function coletarPrevisaoMetNorway(
       cacheAtualizado[pico.id] = {
         expires_em: novoExpires ?? cachePico?.expires_em,
         last_modified: novoLastModified ?? cachePico?.last_modified,
+        ultimo_horizonte_horas: cachePico?.ultimo_horizonte_horas,
       };
       return;
     }
@@ -269,7 +283,7 @@ export async function coletarPrevisaoMetNorway(
           novaSerie.rodada_modelo_utc.length > 0 &&
           serieAnterior.rodada_modelo_utc === novaSerie.rodada_modelo_utc &&
           serieAnterior.inicio_utc === novaSerie.inicio_utc &&
-          serieAnterior.horizonte_horas === novaSerie.horizonte_horas,
+          cachePico?.ultimo_horizonte_horas === novaSerie.horizonte_horas,
       );
     if (mesmaRodada && serieAnterior) {
       // Servidor devolveu HTTP 200 sem nova rodada meteorológica: preserva série anterior e SHA-256
@@ -282,6 +296,7 @@ export async function coletarPrevisaoMetNorway(
     cacheAtualizado[pico.id] = {
       ...(novoExpires ? { expires_em: novoExpires } : {}),
       ...(novoLastModified ? { last_modified: novoLastModified } : {}),
+      ultimo_horizonte_horas: novaSerie.horizonte_horas,
     };
   };
 
