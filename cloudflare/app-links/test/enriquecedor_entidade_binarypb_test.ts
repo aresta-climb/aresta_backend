@@ -136,6 +136,7 @@ Deno.test("extrairDetalhesEntidadeBinaryPb extrai descrições, botões inline, 
       chave_pix_manutencao: "",
       patrocinadores: [
         {
+          uid: "PATROC12345678",
           nome: "Loja Montanha",
           mensagem: "Apoio à manutenção",
           url_logo: "",
@@ -152,6 +153,7 @@ Deno.test("extrairDetalhesEntidadeBinaryPb extrai descrições, botões inline, 
         total_boulders: 1,
         total_multiplas_enfiadas: 1,
         total_highlines: 0,
+        idiomas_traducao_disponiveis: [],
       },
     },
   ];
@@ -216,6 +218,7 @@ Deno.test("extrairDetalhesEntidadeBinaryPb localiza Grupo e Setor (direto ou ani
                 total_boulders: 4,
                 total_multiplas_enfiadas: 0,
                 total_highlines: 1,
+                idiomas_traducao_disponiveis: [],
               },
               setores: [
                 {
@@ -236,6 +239,7 @@ Deno.test("extrairDetalhesEntidadeBinaryPb localiza Grupo e Setor (direto ou ani
                       total_boulders: 4,
                       total_multiplas_enfiadas: 0,
                       total_highlines: 0,
+                      idiomas_traducao_disponiveis: [],
                     },
                   },
                 },
@@ -499,7 +503,7 @@ Deno.test("extrairDetalhesEntidadeBinaryPb lida com entidades sem opcionais, res
       nome_associacao: "",
       url_filiacao_associacao: "",
       chave_pix_manutencao: "",
-      patrocinadores: [{ nome: "  ", mensagem: "", url_logo: "", url_link: "" }],
+      patrocinadores: [{ uid: "PATROC_VAZIO01", nome: "  ", mensagem: "", url_logo: "", url_link: "" }],
       setores_ou_grupos: [
         {},
         {
