@@ -12,24 +12,108 @@ import {
 } from "../../../aresta_api/openapi/generated/ts/clima.ts";
 
 export const TIMEOUT_SUPABASE_PADRAO_MS = 10_000;
+export const MAX_TENTATIVAS_LEITURA_SUPABASE = 2;
+export const ATRASO_RETRY_LEITURA_SUPABASE_MS = 500;
+export const INTERVALO_VERIFICACAO_SNAPSHOTS_ESTATICOS_MS =
+  24 * 60 * 60 * 1000;
 
-/** Lê o snapshot de altimetria já consolidado no Supabase (`atual`, com fallback para `copia_seguranca`). */
-export async function lerAltimetriaExistenteSupabase(
-  supabaseUrl: string,
+export interface OpcoesLeituraSupabase {
+  timeoutMs?: number;
+  maxTentativas?: number;
+  atrasoRetryMs?: number;
+}
+
+export interface ParametrosDecisaoSnapshotEstatico {
+  agora: Date;
+  verificadoEmIso?: string;
+  hashCatalogoAnterior?: string;
+  hashCatalogoAtual: string;
+  saudeAnteriorStatus?: string;
+  dadosEmCacheValidos?: boolean;
+  intervaloMs?: number;
+}
+
+/**
+ * Define se um snapshot quase estático do Supabase (altimetria SRTM ou malha viária OSM)
+ * precisa ser reconsultado neste tick: reexecuta imediatamente quando o catálogo de picos mudar,
+ * quando a execução anterior não estiver saudável (`ok`), quando faltarem dados em cache
+ * ou após decorrer o intervalo periódico de 24 h.
+ */
+export function deveVerificarSnapshotEstatico(
+  params: ParametrosDecisaoSnapshotEstatico,
+): boolean {
+  if (params.dadosEmCacheValidos === false) return true;
+  if (params.saudeAnteriorStatus !== "ok") return true;
+  if (params.hashCatalogoAnterior !== params.hashCatalogoAtual) return true;
+  if (!params.verificadoEmIso) return true;
+  const verificadoMs = Date.parse(params.verificadoEmIso);
+  if (!Number.isFinite(verificadoMs)) return true;
+  const intervaloMs =
+    params.intervaloMs ?? INTERVALO_VERIFICACAO_SNAPSHOTS_ESTATICOS_MS;
+  return params.agora.getTime() - verificadoMs >= intervaloMs;
+}
+
+function statusHttpTransitorio(status: number): boolean {
+  return status === 429 || status >= 500;
+}
+
+/**
+ * Executa leitura GET idempotente no PostgREST com retry curto (padrão: 2 tentativas) apenas
+ * para falhas transitórias (timeout, rede, HTTP 429 ou 5xx), falhando imediatamente em 4xx definitivo.
+ */
+async function buscarGetComRetryCurto(
+  url: string,
   chaveServiceRole: string,
-  timeoutMs: number = TIMEOUT_SUPABASE_PADRAO_MS,
-): Promise<Record<string, CotaAltimetricaDem>> {
-  for (const slot of ["atual", "copia_seguranca"]) {
-    const resp = await fetch(
-      `${supabaseUrl}${ROTA_CONSULTAR_SNAPSHOTS_ALTIMETRIA_PICOS}?slot=eq.${slot}&select=altimetria_por_pico&limit=1`,
-      {
+  opcoes: OpcoesLeituraSupabase = {},
+): Promise<Response> {
+  const timeoutMs = opcoes.timeoutMs ?? TIMEOUT_SUPABASE_PADRAO_MS;
+  const maxTentativas = Math.max(
+    1,
+    opcoes.maxTentativas ?? MAX_TENTATIVAS_LEITURA_SUPABASE,
+  );
+  const atrasoRetryMs = Math.max(
+    0,
+    opcoes.atrasoRetryMs ?? ATRASO_RETRY_LEITURA_SUPABASE_MS,
+  );
+
+  for (let tentativa = 1;; tentativa++) {
+    try {
+      const resp = await fetch(url, {
         headers: {
           apikey: chaveServiceRole,
           Authorization: `Bearer ${chaveServiceRole}`,
           Accept: "application/json",
         },
         signal: AbortSignal.timeout(timeoutMs),
-      },
+      });
+      if (
+        !resp.ok &&
+        statusHttpTransitorio(resp.status) &&
+        tentativa < maxTentativas
+      ) {
+        await resp.body?.cancel();
+        await new Promise((resolve) => setTimeout(resolve, atrasoRetryMs));
+        continue;
+      }
+      return resp;
+    } catch (erro) {
+      if (tentativa >= maxTentativas) throw erro;
+      await new Promise((resolve) => setTimeout(resolve, atrasoRetryMs));
+    }
+  }
+}
+
+/** Lê o snapshot de altimetria já consolidado no Supabase (`atual`, com fallback para `copia_seguranca`). */
+export async function lerAltimetriaExistenteSupabase(
+  supabaseUrl: string,
+  chaveServiceRole: string,
+  opcoes: OpcoesLeituraSupabase = {},
+): Promise<Record<string, CotaAltimetricaDem>> {
+  for (const slot of ["atual", "copia_seguranca"]) {
+    const resp = await buscarGetComRetryCurto(
+      `${supabaseUrl}${ROTA_CONSULTAR_SNAPSHOTS_ALTIMETRIA_PICOS}?slot=eq.${slot}&select=altimetria_por_pico&limit=1`,
+      chaveServiceRole,
+      opcoes,
     );
     if (!resp.ok) {
       throw new Error(
@@ -53,19 +137,13 @@ export async function lerAltimetriaExistenteSupabase(
 export async function lerVersaoMalhaViariaSupabase(
   supabaseUrl: string,
   chaveServiceRole: string,
-  timeoutMs: number = TIMEOUT_SUPABASE_PADRAO_MS,
+  opcoes: OpcoesLeituraSupabase = {},
 ): Promise<string | null> {
   for (const slot of ["atual", "copia_seguranca"]) {
-    const resp = await fetch(
+    const resp = await buscarGetComRetryCurto(
       `${supabaseUrl}${ROTA_CONSULTAR_SNAPSHOTS_MALHA_VIARIA_PICOS}?slot=eq.${slot}&select=versao_hash&limit=1`,
-      {
-        headers: {
-          apikey: chaveServiceRole,
-          Authorization: `Bearer ${chaveServiceRole}`,
-          Accept: "application/json",
-        },
-        signal: AbortSignal.timeout(timeoutMs),
-      },
+      chaveServiceRole,
+      opcoes,
     );
     if (!resp.ok) {
       throw new Error(
@@ -92,18 +170,12 @@ export async function lerHistoricoChuvaRecenteSupabase(
   supabaseUrl: string,
   chaveServiceRole: string,
   dataMinima: string,
-  timeoutMs: number = TIMEOUT_SUPABASE_PADRAO_MS,
+  opcoes: OpcoesLeituraSupabase = {},
 ): Promise<LinhaHistoricoChuvaPico[]> {
-  const resp = await fetch(
+  const resp = await buscarGetComRetryCurto(
     `${supabaseUrl}${ROTA_CONSULTAR_HISTORICO_CHUVA_PICOS}?data=gte.${dataMinima}&order=data.asc`,
-    {
-      headers: {
-        apikey: chaveServiceRole,
-        Authorization: `Bearer ${chaveServiceRole}`,
-        Accept: "application/json",
-      },
-      signal: AbortSignal.timeout(timeoutMs),
-    },
+    chaveServiceRole,
+    opcoes,
   );
   if (!resp.ok) {
     throw new Error(
