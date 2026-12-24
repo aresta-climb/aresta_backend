@@ -15,10 +15,7 @@ import {
   ErroMidiaPerfil,
   ROTA_ENVIAR_AVATAR_MIDIA_PERFIL,
   ROTA_REMOVER_MIDIA_PERFIL,
-  ROTA_REMOVER_MIDIA_PERFIL_ADMIN,
-  ROTA_VERIFICAR_SAUDE_ADMIN_MIDIA_PERFIL,
   RespostaRemocaoMidiaPerfil,
-  RespostaSaudeAdminMidiaPerfil,
   RespostaUploadMidiaPerfil,
 } from "../../../aresta_api/openapi/generated/ts/midia_perfil.ts";
 import {
@@ -88,23 +85,17 @@ export interface AmbienteMidiaPerfil {
   SERVING_BUCKET?: BucketR2MidiaPerfil;
   SUPABASE_URL?: string;
   SUPABASE_PUBLISHABLE_KEY?: string;
-  ARESTA_ADMIN_MIDIA_TOKEN?: string;
   SENTRY_DSN?: string;
   relatorSentry?: InterfaceRelatorSentry;
   verificadorPerfil?: VerificadorPerfilSupabase;
-  relogio?: () => Date;
 }
 
 const NOME_SERVICO_SENTRY_MIDIA = "cloudflare-app-links-midia-perfil";
-const TAMANHO_MINIMO_TOKEN_ADMIN = 32;
 const CHAVE_PUBLICA_SUPABASE_PADRAO =
   "sb_publishable_dHPpa5I1hOmKQ9RiNcaXWA_TP5edNam";
 
 const CABECALHO_CACHE_AVATAR_IMUTAVEL =
   "public, max-age=31536000, s-maxage=31536000, immutable";
-
-const [PREFIXO_ROTA_ADMIN_MIDIA, SUFIXO_ROTA_ADMIN_MIDIA] =
-  ROTA_REMOVER_MIDIA_PERFIL_ADMIN.split("{autor_id_publico}");
 
 export const cabecalhosCorsMidiaPerfil = {
   "Access-Control-Allow-Origin": "*",
@@ -114,36 +105,12 @@ export const cabecalhosCorsMidiaPerfil = {
 };
 
 /**
- * Extrai o segmento bruto de `autor_id_publico` de uma rota admin
- * `/api/v1/admin/perfil/{autor_id_publico}/midia` sem validar ainda o formato,
- * permitindo que a autenticação administrativa execute antes da validação de entrada.
- */
-function extrairSegmentoAutorIdRotaAdmin(caminho: string): string | null {
-  if (
-    !caminho.startsWith(PREFIXO_ROTA_ADMIN_MIDIA) ||
-    !caminho.endsWith(SUFIXO_ROTA_ADMIN_MIDIA)
-  ) {
-    return null;
-  }
-  const segmento = caminho.slice(
-    PREFIXO_ROTA_ADMIN_MIDIA.length,
-    caminho.length - SUFIXO_ROTA_ADMIN_MIDIA.length,
-  );
-  if (!segmento || segmento.includes("/")) {
-    return null;
-  }
-  return segmento;
-}
-
-/**
- * Indica se o `pathname` corresponde a uma rota de mídia de perfil (usuário ou admin).
+ * Indica se o `pathname` corresponde a uma rota de mídia de perfil autenticada do titular.
  */
 export function ehRotaMidiaPerfil(caminho: string): boolean {
   return (
     caminho === ROTA_ENVIAR_AVATAR_MIDIA_PERFIL ||
-    caminho === ROTA_REMOVER_MIDIA_PERFIL ||
-    caminho === ROTA_VERIFICAR_SAUDE_ADMIN_MIDIA_PERFIL ||
-    extrairSegmentoAutorIdRotaAdmin(caminho) !== null
+    caminho === ROTA_REMOVER_MIDIA_PERFIL
   );
 }
 
@@ -213,7 +180,6 @@ function responderJsonMidia(
   corpo:
     | RespostaUploadMidiaPerfil
     | RespostaRemocaoMidiaPerfil
-    | RespostaSaudeAdminMidiaPerfil
     | ErroMidiaPerfil,
   status: number,
   cabecalhosExtras?: Record<string, string>,
@@ -235,28 +201,6 @@ function extrairTokenBearer(req: Request): string {
     return "";
   }
   return cabecalho.slice(7).trim();
-}
-
-/**
- * Compara dois segredos em tempo constante utilizando digests SHA-256 de 32 bytes
- * para eliminar vazamento por tamanho ou prefixo.
- */
-async function compararSegredoSha256TempoConstante(
-  recebido: string,
-  esperado: string,
-): Promise<boolean> {
-  const encoder = new TextEncoder();
-  const [hashRecebido, hashEsperado] = await Promise.all([
-    crypto.subtle.digest("SHA-256", encoder.encode(recebido)),
-    crypto.subtle.digest("SHA-256", encoder.encode(esperado)),
-  ]);
-  const bytesA = new Uint8Array(hashRecebido);
-  const bytesB = new Uint8Array(hashEsperado);
-  let diff = 0;
-  for (let i = 0; i < bytesA.length; i++) {
-    diff |= bytesA[i] ^ bytesB[i];
-  }
-  return diff === 0;
 }
 
 async function calcularSha256HexBytes(bytes: Uint8Array): Promise<string> {
@@ -310,164 +254,10 @@ async function removerTodosArquivosPerfilNoR2(
   return totalRemovidos;
 }
 
-async function processarRotaAdminMidiaPerfil(
-  req: Request,
-  caminho: string,
-  autorIdBruto: string | null,
-  env: AmbienteMidiaPerfil,
-  ctx?: ContextoExecucaoAssincrona,
-): Promise<Response> {
-  const ehSaude = caminho === ROTA_VERIFICAR_SAUDE_ADMIN_MIDIA_PERFIL;
-  if (ehSaude && req.method !== "GET") {
-    return responderJsonMidia(
-      {
-        erro: "metodo_nao_permitido",
-        mensagem: "Use GET para verificar saúde administrativa.",
-      },
-      405,
-      { Allow: "GET, OPTIONS" },
-    );
-  }
-  if (!ehSaude && req.method !== "DELETE") {
-    return responderJsonMidia(
-      {
-        erro: "metodo_nao_permitido",
-        mensagem: "Use DELETE para remover mídia administrativa de perfil.",
-      },
-      405,
-      { Allow: "DELETE, OPTIONS" },
-    );
-  }
-
-  const segredoAdmin = env.ARESTA_ADMIN_MIDIA_TOKEN?.trim() ?? "";
-  if (segredoAdmin.length < TAMANHO_MINIMO_TOKEN_ADMIN) {
-    await relatarErroSentry(
-      new Error(
-        "Segredo ARESTA_ADMIN_MIDIA_TOKEN ausente ou inferior a 32 caracteres no Worker R2.",
-      ),
-      {
-        dsn: env.SENTRY_DSN,
-        servico: NOME_SERVICO_SENTRY_MIDIA,
-        requisicao: req,
-        contextoExecucao: ctx,
-      },
-      env.relatorSentry,
-    );
-    return responderJsonMidia(
-      {
-        erro: "configuracao_admin_invalida",
-        mensagem: "Configuração administrativa de mídia de perfil ausente ou inválida.",
-      },
-      500,
-    );
-  }
-
-  const tokenBearer = extrairTokenBearer(req);
-  if (!tokenBearer) {
-    return responderJsonMidia(
-      {
-        erro: "nao_autorizado",
-        mensagem: "Token Bearer administrativo ausente.",
-      },
-      401,
-    );
-  }
-
-  const tokenValido = await compararSegredoSha256TempoConstante(
-    tokenBearer,
-    segredoAdmin,
-  );
-  if (!tokenValido) {
-    return responderJsonMidia(
-      {
-        erro: "acesso_negado",
-        mensagem: "Token administrativo inválido.",
-      },
-      403,
-    );
-  }
-
-  if (!env.SERVING_BUCKET) {
-    await relatarErroSentry(
-      new Error("Binding SERVING_BUCKET ausente na rota administrativa de mídia de perfil."),
-      {
-        dsn: env.SENTRY_DSN,
-        servico: NOME_SERVICO_SENTRY_MIDIA,
-        requisicao: req,
-        contextoExecucao: ctx,
-      },
-      env.relatorSentry,
-    );
-    return responderJsonMidia(
-      {
-        erro: "bucket_indisponivel",
-        mensagem: "Binding de armazenamento R2 indisponível na rota administrativa.",
-      },
-      500,
-    );
-  }
-
-  try {
-    if (ehSaude) {
-      await env.SERVING_BUCKET.list({ prefix: "__saude_admin_perfil__/" });
-      const agora = (env.relogio ?? (() => new Date()))();
-      return responderJsonMidia(
-        {
-          status: "ok",
-          servico: NOME_SERVICO_SENTRY_MIDIA,
-          verificado_em: agora.toISOString(),
-        },
-        200,
-      );
-    }
-
-    if (!validarAutorIdPublico(autorIdBruto as string)) {
-      return responderJsonMidia(
-        {
-          erro: "autor_id_invalido",
-          mensagem: "Parâmetro autor_id_publico inválido (esperado NanoID de 14 caracteres).",
-        },
-        400,
-      );
-    }
-
-    const autorIdValidado = autorIdBruto as string;
-    const totalRemovidos = await removerTodosArquivosPerfilNoR2(
-      env.SERVING_BUCKET,
-      autorIdValidado,
-    );
-    return responderJsonMidia(
-      {
-        autor_id_publico: autorIdValidado,
-        arquivos_removidos: totalRemovidos,
-      },
-      200,
-    );
-  } catch (erro: unknown) {
-    await relatarErroSentry(
-      erro,
-      {
-        dsn: env.SENTRY_DSN,
-        servico: NOME_SERVICO_SENTRY_MIDIA,
-        requisicao: req,
-        contextoExecucao: ctx,
-      },
-      env.relatorSentry,
-    );
-    return responderJsonMidia(
-      {
-        erro: "falha_interna_midia",
-        mensagem: "Falha ao processar operação administrativa de mídia de perfil no R2.",
-      },
-      502,
-    );
-  }
-}
-
 /**
- * Processa as rotas de mídia de perfil de usuário (`PUT /api/v1/perfil/midia/avatar.webp`
- * e `DELETE /api/v1/perfil/midia`) e administrativas (`DELETE /api/v1/admin/perfil/{id}/midia`
- * e `GET /api/v1/admin/perfil/saude`) no bucket R2 `aresta-serving` (`SERVING_BUCKET`).
+ * Processa as rotas de mídia de perfil do titular autenticado
+ * (`PUT /api/v1/perfil/midia/avatar.webp` e `DELETE /api/v1/perfil/midia`)
+ * no bucket R2 `aresta-serving` (`SERVING_BUCKET`).
  */
 export async function processarRequisicaoMidiaPerfil(
   req: Request,
@@ -483,14 +273,6 @@ export async function processarRequisicaoMidiaPerfil(
 
   const url = new URL(req.url);
   const caminho = url.pathname;
-
-  const autorIdRotaAdmin = extrairSegmentoAutorIdRotaAdmin(caminho);
-  if (
-    caminho === ROTA_VERIFICAR_SAUDE_ADMIN_MIDIA_PERFIL ||
-    autorIdRotaAdmin !== null
-  ) {
-    return processarRotaAdminMidiaPerfil(req, caminho, autorIdRotaAdmin, env, ctx);
-  }
 
   if (caminho === ROTA_ENVIAR_AVATAR_MIDIA_PERFIL && req.method !== "PUT") {
     return responderJsonMidia(

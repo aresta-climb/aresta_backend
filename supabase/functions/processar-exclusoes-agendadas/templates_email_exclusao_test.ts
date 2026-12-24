@@ -2,12 +2,17 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { assertEquals, assertStringIncludes } from "@std/assert";
-import { IDIOMAS_OFICIAIS_ARESTA } from "../../../aresta_api/openapi/generated/ts/identidade_perfil.ts";
+import { IDIOMAS_OFICIAIS_ARESTA } from "../../../aresta_api/openapi/generated/ts/idiomas_oficiais.ts";
 import {
   escaparHtml,
+  listarIdiomasTemplateEmail,
   renderizarEmailConfirmacaoExclusao,
   resolverIdiomaEmailExclusao,
 } from "./templates_email_exclusao.ts";
+
+Deno.test("templates_email_exclusao: mantém paridade exata 1:1 com IDIOMAS_OFICIAIS_ARESTA de aresta_api", () => {
+  assertEquals(listarIdiomasTemplateEmail(), [...IDIOMAS_OFICIAIS_ARESTA]);
+});
 
 Deno.test("templates_email_exclusao: retorna pt quando idiomaPreferido é nulo, indefinido ou vazio", () => {
   assertEquals(resolverIdiomaEmailExclusao(null), "pt");

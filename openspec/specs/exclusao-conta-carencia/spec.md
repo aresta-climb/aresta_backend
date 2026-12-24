@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Define o ciclo completo da carência fixa de 7 dias na exclusão de conta no `aresta_backend` (`PEA-0036`): integridade de `public.perfis`, RPCs de agendamento/cancelamento/purga em corte limpo, ocultação imediata e reversível via funções `SECURITY DEFINER` no schema privado `interno`, bloqueio `403` e rotas administrativas no Worker Cloudflare R2 (`app-links`), rotina diária `processar-exclusoes-agendadas` via `pg_cron` + Vault + Resend nos 9 idiomas sem vazamento de PII e smoke tests presubmit (Docker) e pós-deploy somente-leitura.
+Define o ciclo completo da carência fixa de 7 dias na exclusão de conta no `aresta_backend` (`PEA-0036`): integridade de `public.perfis`, RPCs de agendamento/cancelamento/purga em corte limpo, ocultação imediata e reversível via funções `SECURITY DEFINER` no schema privado `interno`, bloqueio `403` no Worker Cloudflare R2 (`app-links`, sem rotas `/admin` públicas), rotina diária `processar-exclusoes-agendadas` via `pg_cron` + Vault + API S3 privada do R2 (AWS SigV4) + Resend nos 9 idiomas sem vazamento de PII e smoke tests presubmit (Docker) e pós-deploy somente-leitura.
 
 ## Requirements
 
@@ -53,21 +53,21 @@ A migration SHALL habilitar `pg_cron` e `pg_net` (`CREATE EXTENSION IF NOT EXIST
 - **WHEN** a migration é aplicada em Postgres Supabase com `pg_cron`/`pg_net`
 - **THEN** `cron.job` SHALL conter `'processar-exclusoes-agendadas-diario'` (`15 4 * * *`), e invocar `interno.disparar_processar_exclusoes_agendadas()` sem `service_role_key` ou `supabase_url` no Vault SHALL lançar exceção explícita
 
-### Requirement: Worker Cloudflare R2 (`app-links`) com rota admin no `wrangler.jsonc`, bloqueio 403 e paginação
-O Worker `cloudflare/app-links` SHALL rotear `serving.arestaclimb.com/api/v1/admin/perfil/*` em `wrangler.jsonc`, retornar `403` (`CONTA_EXCLUSAO_AGENDADA`) em escrita durante carência (propagando `5xx` como `502` + Sentry), paginar `list({ prefix, cursor })` e autenticar rotas admin em tempo constante (`>= 32` chars) antes de validar path params.
+### Requirement: Worker Cloudflare R2 (`app-links`) com bloqueio 403 em carência e sem rotas administrativas públicas
+O Worker `cloudflare/app-links` SHALL expor exclusivamente as rotas autenticadas do titular (`serving.arestaclimb.com/api/v1/perfil/midia*`) sem nenhuma rota `/api/v1/admin/perfil/*`, retornar `403` (`CONTA_EXCLUSAO_AGENDADA`) em escrita ou remoção durante carência (propagando `5xx` do Supabase como `502` + Sentry) e paginar `list({ prefix, cursor })`.
 
 #### Scenario: Bloqueio 403 durante carência e propagação de 5xx do Supabase como 502 + Sentry
 - **WHEN** um usuário em carência envia `PUT /api/v1/perfil/midia/avatar.webp` ou o Supabase responde `503` ao verificador de perfil
 - **THEN** o Worker SHALL responder `HTTP 403` (`CONTA_EXCLUSAO_AGENDADA`) no primeiro caso e `HTTP 502` reportando ao Sentry no segundo
 
-#### Scenario: Rota admin autentica antes de validar path e remove múltiplas páginas no R2
-- **WHEN** uma requisição sem token chama `DELETE /api/v1/admin/perfil/invalido/midia` e depois uma requisição com token válido chama a rota para um perfil com 2 páginas de objetos no R2
-- **THEN** a primeira SHALL receber `HTTP 401` (nunca `400`) e a segunda SHALL remover todos os objetos de todas as páginas (`truncated`/`cursor`) respondendo `HTTP 200`
+#### Scenario: Ausência de rotas administrativas destrutivas no Worker
+- **WHEN** uma requisição tenta acessar `/api/v1/admin/perfil/saude` ou `/api/v1/admin/perfil/{id}/midia`
+- **THEN** `ehRotaMidiaPerfil` SHALL retornar `false` e o Worker SHALL não rotear nem expor endpoints administrativos públicos
 
-### Requirement: Edge Function `processar-exclusoes-agendadas` com Resend em 9 idiomas, guarda de tempo e zero PII no Sentry
-A Edge Function `processar-exclusoes-agendadas` SHALL autenticar `service_role` em tempo constante, validar segredos (Fail-Fast), aceitar apenas `dry_run` no corpo (modo `saude` checando R2, colunas, OpenAPI de RPCs e no-op UUID zero retornando `200`/`503`), e em `execucao` (com guarda de tempo e Sentry Crons) purgar contas isoladamente enviando Resend nos 9 idiomas sem vazar e-mail no Sentry.
+### Requirement: Edge Function `processar-exclusoes-agendadas` com limpeza privada R2 via S3 SigV4, Resend em 9 idiomas, guarda de tempo e zero PII no Sentry
+A Edge Function `processar-exclusoes-agendadas` SHALL autenticar `service_role` em tempo constante, validar `R2_SERVING_*` e `RESEND_API_KEY` (Fail-Fast), aceitar apenas `dry_run` no corpo (auditoria somente-leitura retornando `200`/`503`), e em `execucao` (com guarda de tempo e Sentry Crons) purgar contas isoladamente removendo objetos apenas sob `perfil/{autor_id_publico}/` via S3 SigV4 e enviando Resend nos 9 idiomas oficiais sem vazar e-mail no Sentry.
 
-#### Scenario: Falha no Worker R2 adia somente a conta afetada e cancelamento na janela pós-R2 limpa avatar_url
+#### Scenario: Falha no R2 S3 adia somente a conta afetada e cancelamento na janela pós-R2 limpa avatar_url
 - **WHEN** no lote há uma conta cujo R2 responde `500`, uma conta purgada normalmente e uma conta que cancelou entre a limpeza do R2 e o lock `FOR UPDATE`
 - **THEN** a primeira SHALL ser adiada (`adiadas_erro_r2 = 1`) com relato Sentry sem purga, a segunda SHALL ser purgada com e-mail enviado, e a terceira SHALL contabilizar `canceladas_antes_purga = 1`, zerar `avatar_url` no perfil e reportar aviso ao Sentry sem enviar e-mail
 
@@ -75,9 +75,9 @@ A Edge Function `processar-exclusoes-agendadas` SHALL autenticar `service_role` 
 - **WHEN** o Resend responde `429` e depois `503` em todas as tentativas para um usuário recém-purgado
 - **THEN** a Edge Function SHALL executar 2 retentativas (`500 ms`, `1500 ms`), incrementar `emails_com_falha = 1`, continuar o restante do lote e enviar ao Sentry erro contendo apenas `autor_id_publico` e status HTTP (nenhuma ocorrência do endereço de e-mail)
 
-#### Scenario: Modo saúde Fail-Fast valida colunas, RPCs no PostgREST e Worker R2 retornando 200 ou 503
+#### Scenario: Modo saúde Fail-Fast valida colunas, RPCs no PostgREST e R2 via S3 SigV4 retornando 200 ou 503
 - **WHEN** `POST /functions/v1/processar-exclusoes-agendadas` recebe `{"dry_run": true}`
-- **THEN** a Edge Function SHALL retornar `HTTP 200` somente se segredos, Worker R2 `/saude`, colunas em `public.perfis`, catálogo OpenAPI das RPCs (sem `excluir_minha_conta`) e `purgar_conta_agendada(00000000-0000-0000-0000-000000000000) == false` passarem; caso contrário SHALL reportar ao Sentry e responder `HTTP 503`
+- **THEN** a Edge Function SHALL retornar `HTTP 200` somente se segredos, listagem somente-leitura no bucket R2 via S3 SigV4, colunas em `public.perfis`, catálogo OpenAPI das RPCs (sem `excluir_minha_conta`) e `purgar_conta_agendada(00000000-0000-0000-0000-000000000000) == false` passarem; caso contrário SHALL reportar ao Sentry e responder `HTTP 503`
 
 ### Requirement: Duas camadas de smoke tests no CI com Supabase/Postgres+PostgREST reais em Docker
 O repositório `aresta_backend` SHALL manter em `pr-code-validator.yml` um smoke presubmit em Supabase/Postgres + PostgREST reais em Docker com todas as migrations aplicadas (testando `anon`, A, B e Edge Function contra servidores locais de R2/Resend) e, em `deploy-functions.yml`, um smoke pós-deploy somente-leitura (`dry_run: true`) exigindo `HTTP 200`.

@@ -1,7 +1,10 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
 // SPDX-License-Identifier: MPL-2.0
 
-import { IDIOMAS_OFICIAIS_ARESTA } from "../../../aresta_api/openapi/generated/ts/identidade_perfil.ts";
+import {
+  IDIOMAS_OFICIAIS_ARESTA,
+  type IdiomaOficialAresta,
+} from "../../../aresta_api/openapi/generated/ts/idiomas_oficiais.ts";
 
 /**
  * E-mail transacional renderizado de confirmação de exclusão definitiva de conta.
@@ -27,7 +30,7 @@ interface CopiaIdiomaExclusao {
 const CONJUNTO_IDIOMAS_OFICIAIS = new Set<string>(IDIOMAS_OFICIAIS_ARESTA);
 const EMAIL_CONTATO_ARESTA = "contato@arestaclimb.com";
 
-const COPIAS_POR_IDIOMA: Record<string, CopiaIdiomaExclusao> = {
+const COPIAS_POR_IDIOMA: Record<IdiomaOficialAresta, CopiaIdiomaExclusao> = {
   pt: {
     assunto: "Sua conta no Aresta Climb foi excluída definitivamente",
     saudacaoComNome: (nome) => `Olá, ${nome},`,
@@ -157,6 +160,14 @@ const COPIAS_POR_IDIOMA: Record<string, CopiaIdiomaExclusao> = {
 };
 
 /**
+ * Lista os códigos de idioma com template cadastrado (usado em CI para garantir paridade 1:1
+ * com `IDIOMAS_OFICIAIS_ARESTA` de `aresta_api`).
+ */
+export function listarIdiomasTemplateEmail(): string[] {
+  return Object.keys(COPIAS_POR_IDIOMA);
+}
+
+/**
  * Escapa caracteres especiais HTML (`&`, `<`, `>`, `"`, `'`) para interpolação segura
  * de nomes definidos pelo usuário dentro do corpo HTML do e-mail.
  */
@@ -177,14 +188,14 @@ export function escaparHtml(texto: string): string {
  */
 export function resolverIdiomaEmailExclusao(
   idiomaPreferido: string | null | undefined,
-): string {
+): IdiomaOficialAresta {
   const limpo = idiomaPreferido?.trim() ?? "";
   if (!limpo) {
     return "pt";
   }
   const base = limpo.split("-")[0].toLowerCase();
   if (CONJUNTO_IDIOMAS_OFICIAIS.has(base)) {
-    return base;
+    return base as IdiomaOficialAresta;
   }
   return "en";
 }

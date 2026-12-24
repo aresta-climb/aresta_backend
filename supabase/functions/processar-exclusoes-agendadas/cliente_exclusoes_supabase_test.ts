@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { assertEquals, assertRejects } from "@std/assert";
+import { ROTA_CONSULTAR_PERFIS } from "../../../aresta_api/openapi/generated/ts/perfil.ts";
 import {
-  ROTA_CONSULTAR_PERFIS,
   ROTA_OBTER_SCHEMA_OPENAPI_POSTGREST,
   ROTA_PURGAR_CONTA_AGENDADA,
-} from "../../../aresta_api/openapi/generated/ts/perfil.ts";
+} from "../../../aresta_api/openapi/generated/ts/perfil_admin.ts";
 import {
   ClienteExclusoesSupabaseHttp,
   LIMITE_CONTAS_POR_EXECUCAO,

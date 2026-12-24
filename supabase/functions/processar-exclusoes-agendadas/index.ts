@@ -6,19 +6,21 @@
 // Processa contas com carência de exclusão vencida (`exclusao_agendada_em <= now()`):
 // 1. Autentica `service_role` via comparação SHA-256 em tempo constante.
 // 2. Valida Fail-Fast os segredos obrigatórios (`SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`,
-//    `ARESTA_ADMIN_MIDIA_TOKEN` >= 32 chars e `RESEND_API_KEY`).
-// 3. Em `{"dry_run": true}`, executa auditoria somente-leitura (`modo: "saude"`) do Worker R2,
-//    colunas de `public.perfis`, catálogo OpenAPI PostgREST (corte limpo) e no-op UUID zero.
+//    `R2_SERVING_ACCOUNT_ID`, `R2_SERVING_ACCESS_KEY_ID`, `R2_SERVING_SECRET_ACCESS_KEY` e
+//    `RESEND_API_KEY`).
+// 3. Em `{"dry_run": true}`, executa auditoria somente-leitura (`modo: "saude"`) do bucket R2
+//    via S3 SigV4 (`ListObjectsV2 max-keys=1`), colunas de `public.perfis`, catálogo OpenAPI
+//    PostgREST (corte limpo) e no-op UUID zero.
 // 4. Em execução normal (`modo: "execucao"`), com guarda de tempo e Sentry Crons:
-//    consulta e-mail no GoTrue Admin, limpa mídia no R2, executa `purgar_conta_agendada`
-//    transacionalmente e envia e-mail de confirmação localizado (9 idiomas) via Resend sem
-//    jamais vazar e-mail (PII) para o Sentry.
+//    consulta e-mail no GoTrue Admin, limpa mídia no R2 diretamente via S3 SigV4, executa
+//    `purgar_conta_agendada` transacionalmente e envia e-mail de confirmação localizado
+//    (9 idiomas) via Resend sem jamais vazar e-mail (PII) para o Sentry.
 
 import type {
   ErroProcessarExclusoesAgendadas,
   RequisicaoProcessarExclusoesAgendadas,
   RespostaProcessarExclusoesAgendadas,
-} from "../../../aresta_api/openapi/generated/ts/perfil.ts";
+} from "../../../aresta_api/openapi/generated/ts/perfil_admin.ts";
 import {
   type InterfaceRelatorSentry,
   obterDsnSentryPadrao,
@@ -34,9 +36,10 @@ import {
   type InterfaceClienteExclusoesSupabase,
 } from "./cliente_exclusoes_supabase.ts";
 import {
-  ClienteMidiaAdminR2Http,
-  type InterfaceClienteMidiaAdminR2,
-} from "./cliente_midia_admin_r2.ts";
+  BUCKET_SERVING_PADRAO,
+  ClienteMidiaR2SigV4,
+  type InterfaceClienteMidiaR2,
+} from "./cliente_midia_r2_sigv4.ts";
 import {
   ClienteResendHttp,
   ErroEnvioEmailResend,
@@ -47,20 +50,19 @@ import { renderizarEmailConfirmacaoExclusao } from "./templates_email_exclusao.t
 const NOME_SERVICO_SENTRY = "supabase-processar-exclusoes-agendadas";
 const MONITOR_SLUG_SENTRY_CRONS_PADRAO = "processar-exclusoes-agendadas";
 const EXPRESSAO_CRON_EXCLUSOES = "15 4 * * *";
-const TAMANHO_MINIMO_TOKEN_ADMIN = 32;
 const LIMITE_EXECUCAO_PADRAO_MS = 40_000;
 
 export interface OpcoesManipuladorProcessarExclusoes {
   obterVariavelAmbiente?: (chave: string) => string | undefined;
   clienteSupabase?: InterfaceClienteExclusoesSupabase;
-  clienteMidiaR2?: InterfaceClienteMidiaAdminR2;
+  clienteMidiaR2?: InterfaceClienteMidiaR2;
   clienteResend?: InterfaceClienteResend;
   relatorSentry?: InterfaceRelatorSentry;
   relatorSentryCrons?: InterfaceRelatorSentryCrons;
   relogio?: () => Date;
   agoraMs?: () => number;
   limiteExecucaoMs?: number;
-  urlWorkerMidiaR2?: string;
+  urlEndpointR2Serving?: string;
   urlApiResend?: string;
   fetchFn?: typeof fetch;
 }
@@ -198,11 +200,14 @@ export function criarManipuladorProcessarExclusoes(
       );
     }
 
-    const tokenAdminR2 = (obterEnv("ARESTA_ADMIN_MIDIA_TOKEN") ?? "").trim();
+    const r2AccountId = (obterEnv("R2_SERVING_ACCOUNT_ID") ?? "").trim();
+    const r2AccessKeyId = (obterEnv("R2_SERVING_ACCESS_KEY_ID") ?? "").trim();
+    const r2SecretAccessKey = (obterEnv("R2_SERVING_SECRET_ACCESS_KEY") ?? "").trim();
+    const r2Bucket = (obterEnv("R2_BUCKET_SERVING") ?? "").trim() || BUCKET_SERVING_PADRAO;
     const chaveResend = (obterEnv("RESEND_API_KEY") ?? "").trim();
-    if (tokenAdminR2.length < TAMANHO_MINIMO_TOKEN_ADMIN || !chaveResend) {
+    if (!r2AccountId || !r2AccessKeyId || !r2SecretAccessKey || !chaveResend) {
       const erroSegredos = new Error(
-        "Segredos obrigatórios ausentes ou inválidos (ARESTA_ADMIN_MIDIA_TOKEN >= 32 chars e RESEND_API_KEY).",
+        "Segredos obrigatórios ausentes ou inválidos (R2_SERVING_ACCOUNT_ID, R2_SERVING_ACCESS_KEY_ID, R2_SERVING_SECRET_ACCESS_KEY e RESEND_API_KEY).",
       );
       await relatarErroSentry(
         erroSegredos,
@@ -231,11 +236,16 @@ export function criarManipuladorProcessarExclusoes(
         fetchFn: opcoes.fetchFn,
       });
 
-    const clienteMidiaR2: InterfaceClienteMidiaAdminR2 =
+    const clienteMidiaR2: InterfaceClienteMidiaR2 =
       opcoes.clienteMidiaR2 ??
-      new ClienteMidiaAdminR2Http({
-        tokenAdmin: tokenAdminR2,
-        urlBase: opcoes.urlWorkerMidiaR2 ?? obterEnv("ARESTA_ADMIN_MIDIA_URL"),
+      new ClienteMidiaR2SigV4({
+        accountId: r2AccountId,
+        accessKeyId: r2AccessKeyId,
+        secretAccessKey: r2SecretAccessKey,
+        bucket: r2Bucket,
+        urlEndpointSobrescrita:
+          opcoes.urlEndpointR2Serving ?? obterEnv("R2_SERVING_ENDPOINT_URL"),
+        relogio,
         fetchFn: opcoes.fetchFn,
       });
 
@@ -356,7 +366,7 @@ export function criarManipuladorProcessarExclusoes(
           continue;
         }
 
-        // 2. Remove mídias do perfil no R2 via Worker Admin (falha adia apenas esta conta)
+        // 2. Remove mídias do perfil no R2 via S3 SigV4 privado (falha adia apenas esta conta)
         try {
           await clienteMidiaR2.removerMidiaPerfil(conta.autor_id_publico);
         } catch (erroR2: unknown) {

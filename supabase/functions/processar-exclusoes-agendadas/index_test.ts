@@ -2,23 +2,21 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { assertEquals } from "@std/assert";
-import { ROTA_VERIFICAR_SAUDE_ADMIN_MIDIA_PERFIL } from "../../../aresta_api/openapi/generated/ts/midia_perfil.ts";
+import { ROTA_CONSULTAR_PERFIS } from "../../../aresta_api/openapi/generated/ts/perfil.ts";
 import {
-  ROTA_CONSULTAR_PERFIS,
   ROTA_OBTER_SCHEMA_OPENAPI_POSTGREST,
   ROTA_PROCESSAR_EXCLUSOES_AGENDADAS,
   ROTA_PURGAR_CONTA_AGENDADA,
-} from "../../../aresta_api/openapi/generated/ts/perfil.ts";
+} from "../../../aresta_api/openapi/generated/ts/perfil_admin.ts";
 import { RelatorSentryFake } from "../compartilhado/relator_sentry_fake.ts";
 import { RelatorSentryCronsFake } from "../compartilhado/sentry_crons_fake.ts";
 import { ClienteExclusoesSupabaseFake } from "./cliente_exclusoes_supabase_fake.ts";
-import { ClienteMidiaAdminR2Fake } from "./cliente_midia_admin_r2_fake.ts";
+import { ClienteMidiaR2Fake } from "./cliente_midia_r2_fake.ts";
 import { ErroEnvioEmailResend } from "./cliente_resend.ts";
 import { ClienteResendFake } from "./cliente_resend_fake.ts";
 import { criarManipuladorProcessarExclusoes } from "./index.ts";
 
 const CHAVE_SERVICE_ROLE = "srk-chave-service-role-teste-muito-secreta-1234";
-const TOKEN_ADMIN_R2 = "token-admin-aresta-r2-super-seguro-32-chars-ok";
 const DSN_SENTRY_TESTE = "https://public@o1.ingest.sentry.io/42";
 const URL_FUNCAO = `https://teste.supabase.co${ROTA_PROCESSAR_EXCLUSOES_AGENDADAS}`;
 
@@ -28,7 +26,9 @@ function criarEnvPadrao(
   const mapa: Record<string, string | undefined> = {
     SUPABASE_URL: "https://teste.supabase.co",
     SUPABASE_SERVICE_ROLE_KEY: CHAVE_SERVICE_ROLE,
-    ARESTA_ADMIN_MIDIA_TOKEN: TOKEN_ADMIN_R2,
+    R2_SERVING_ACCOUNT_ID: "conta-r2-serving-teste",
+    R2_SERVING_ACCESS_KEY_ID: "ak-r2-serving-teste",
+    R2_SERVING_SECRET_ACCESS_KEY: "sk-r2-serving-secreta-teste",
     RESEND_API_KEY: "re_chave_dedicada_teste",
     SENTRY_DSN: DSN_SENTRY_TESTE,
     ...sobrescritas,
@@ -118,32 +118,38 @@ Deno.test("processar-exclusoes-agendadas: rejeita JSON malformado, array JSON ou
   );
 });
 
-Deno.test("processar-exclusoes-agendadas: falha em Fail-Fast (HTTP 500 + Sentry) quando ARESTA_ADMIN_MIDIA_TOKEN ou RESEND_API_KEY falta", async () => {
+Deno.test("processar-exclusoes-agendadas: falha em Fail-Fast (HTTP 500 + Sentry) quando credenciais R2 S3 ou RESEND_API_KEY faltam", async () => {
   const relatorSentry = new RelatorSentryFake();
 
-  const resSemToken = await criarManipuladorProcessarExclusoes({
-    obterVariavelAmbiente: criarEnvPadrao({ ARESTA_ADMIN_MIDIA_TOKEN: undefined }),
+  const resSemAccount = await criarManipuladorProcessarExclusoes({
+    obterVariavelAmbiente: criarEnvPadrao({ R2_SERVING_ACCOUNT_ID: undefined }),
     relatorSentry,
   })(criarRequisicaoAutorizada());
-  assertEquals(resSemToken.status, 500);
+  assertEquals(resSemAccount.status, 500);
 
-  const resTokenCurto = await criarManipuladorProcessarExclusoes({
-    obterVariavelAmbiente: criarEnvPadrao({ ARESTA_ADMIN_MIDIA_TOKEN: "curto" }),
+  const resSemAccessKey = await criarManipuladorProcessarExclusoes({
+    obterVariavelAmbiente: criarEnvPadrao({ R2_SERVING_ACCESS_KEY_ID: "   " }),
     relatorSentry,
   })(criarRequisicaoAutorizada());
-  assertEquals(resTokenCurto.status, 500);
+  assertEquals(resSemAccessKey.status, 500);
+
+  const resSemSecretKey = await criarManipuladorProcessarExclusoes({
+    obterVariavelAmbiente: criarEnvPadrao({ R2_SERVING_SECRET_ACCESS_KEY: undefined }),
+    relatorSentry,
+  })(criarRequisicaoAutorizada());
+  assertEquals(resSemSecretKey.status, 500);
 
   const resSemResend = await criarManipuladorProcessarExclusoes({
     obterVariavelAmbiente: criarEnvPadrao({ RESEND_API_KEY: undefined }),
     relatorSentry,
   })(criarRequisicaoAutorizada());
   assertEquals(resSemResend.status, 500);
-  assertEquals(relatorSentry.eventos.length, 3);
+  assertEquals(relatorSentry.eventos.length, 4);
 });
 
 Deno.test("processar-exclusoes-agendadas: dry_run true retorna HTTP 200 modo saude sem disparar check-in Crons", async () => {
   const clienteSupabase = new ClienteExclusoesSupabaseFake();
-  const clienteMidiaR2 = new ClienteMidiaAdminR2Fake();
+  const clienteMidiaR2 = new ClienteMidiaR2Fake();
   const relatorCrons = new RelatorSentryCronsFake();
 
   const manipulador = criarManipuladorProcessarExclusoes({
@@ -178,7 +184,7 @@ Deno.test("processar-exclusoes-agendadas: dry_run true retorna HTTP 200 modo sau
 
 Deno.test("processar-exclusoes-agendadas: dry_run true retorna HTTP 503 e relata ao Sentry quando Worker R2 ou banco falha", async () => {
   const clienteSupabase = new ClienteExclusoesSupabaseFake();
-  const clienteMidiaR2 = new ClienteMidiaAdminR2Fake();
+  const clienteMidiaR2 = new ClienteMidiaR2Fake();
   const relatorSentry = new RelatorSentryFake();
 
   const manipulador = criarManipuladorProcessarExclusoes({
@@ -206,7 +212,7 @@ Deno.test("processar-exclusoes-agendadas: dry_run true retorna HTTP 503 e relata
 
 Deno.test("processar-exclusoes-agendadas: purga conta vencida, envia e-mail localizado e conclui check-in Sentry Crons", async () => {
   const clienteSupabase = new ClienteExclusoesSupabaseFake();
-  const clienteMidiaR2 = new ClienteMidiaAdminR2Fake();
+  const clienteMidiaR2 = new ClienteMidiaR2Fake();
   const clienteResend = new ClienteResendFake();
   const relatorCrons = new RelatorSentryCronsFake();
 
@@ -255,7 +261,7 @@ Deno.test("processar-exclusoes-agendadas: purga conta vencida, envia e-mail loca
 
 Deno.test("processar-exclusoes-agendadas: adia somente a conta cujo R2 falhou sem purgar o banco", async () => {
   const clienteSupabase = new ClienteExclusoesSupabaseFake();
-  const clienteMidiaR2 = new ClienteMidiaAdminR2Fake();
+  const clienteMidiaR2 = new ClienteMidiaR2Fake();
   const relatorSentry = new RelatorSentryFake();
 
   clienteSupabase.contasVencidas.push({
@@ -304,7 +310,7 @@ Deno.test("processar-exclusoes-agendadas: limpa avatar_url e relata aviso ao Sen
   const res = await criarManipuladorProcessarExclusoes({
     obterVariavelAmbiente: criarEnvPadrao(),
     clienteSupabase,
-    clienteMidiaR2: new ClienteMidiaAdminR2Fake(),
+    clienteMidiaR2: new ClienteMidiaR2Fake(),
     clienteResend,
     relatorSentry,
     relatorSentryCrons: new RelatorSentryCronsFake(),
@@ -338,7 +344,7 @@ Deno.test("processar-exclusoes-agendadas: purga conta sem e-mail no GoTrue relat
   const res = await criarManipuladorProcessarExclusoes({
     obterVariavelAmbiente: criarEnvPadrao(),
     clienteSupabase,
-    clienteMidiaR2: new ClienteMidiaAdminR2Fake(),
+    clienteMidiaR2: new ClienteMidiaR2Fake(),
     clienteResend,
     relatorSentry,
     relatorSentryCrons: new RelatorSentryCronsFake(),
@@ -375,7 +381,7 @@ Deno.test("processar-exclusoes-agendadas: falha no Resend incrementa emails_com_
   const res = await criarManipuladorProcessarExclusoes({
     obterVariavelAmbiente: criarEnvPadrao(),
     clienteSupabase,
-    clienteMidiaR2: new ClienteMidiaAdminR2Fake(),
+    clienteMidiaR2: new ClienteMidiaR2Fake(),
     clienteResend,
     relatorSentry,
     relatorSentryCrons: new RelatorSentryCronsFake(),
@@ -448,7 +454,7 @@ Deno.test("processar-exclusoes-agendadas: isola erros individuais em GoTrue, pur
   const res = await criarManipuladorProcessarExclusoes({
     obterVariavelAmbiente: criarEnvPadrao(),
     clienteSupabase,
-    clienteMidiaR2: new ClienteMidiaAdminR2Fake(),
+    clienteMidiaR2: new ClienteMidiaR2Fake(),
     clienteResend,
     relatorSentry,
     relatorSentryCrons: new RelatorSentryCronsFake(),
@@ -496,7 +502,7 @@ Deno.test("processar-exclusoes-agendadas: interrompe lote ao atingir guarda de t
   const res = await criarManipuladorProcessarExclusoes({
     obterVariavelAmbiente: criarEnvPadrao(),
     clienteSupabase,
-    clienteMidiaR2: new ClienteMidiaAdminR2Fake(),
+    clienteMidiaR2: new ClienteMidiaR2Fake(),
     clienteResend: new ClienteResendFake(),
     relatorSentry,
     relatorSentryCrons: new RelatorSentryCronsFake(),
@@ -521,7 +527,7 @@ Deno.test("processar-exclusoes-agendadas: reporta HTTP 500 e Crons error quando 
   const res = await criarManipuladorProcessarExclusoes({
     obterVariavelAmbiente: criarEnvPadrao(),
     clienteSupabase,
-    clienteMidiaR2: new ClienteMidiaAdminR2Fake(),
+    clienteMidiaR2: new ClienteMidiaR2Fake(),
     clienteResend: new ClienteResendFake(),
     relatorSentry,
     relatorSentryCrons: relatorCrons,
@@ -532,20 +538,20 @@ Deno.test("processar-exclusoes-agendadas: reporta HTTP 500 e Crons error quando 
   assertEquals(relatorCrons.checkIns.map((c) => c.status), ["in_progress", "error"]);
 });
 
-Deno.test("processar-exclusoes-agendadas: instancia clientes HTTP padrão usando ARESTA_ADMIN_MIDIA_URL e RESEND_API_URL do ambiente", async () => {
+Deno.test("processar-exclusoes-agendadas: instancia clientes HTTP/SigV4 padrão usando R2_SERVING_ENDPOINT_URL e RESEND_API_URL do ambiente", async () => {
   const ac = new AbortController();
   const servidor = Deno.serve(
     { port: 0, hostname: "127.0.0.1", signal: ac.signal, onListen: () => {} },
     (req) => {
       const url = new URL(req.url);
-      if (url.pathname === ROTA_VERIFICAR_SAUDE_ADMIN_MIDIA_PERFIL) {
+      if (
+        req.method === "GET" &&
+        url.pathname === "/aresta-serving" &&
+        url.searchParams.get("list-type") === "2"
+      ) {
         return new Response(
-          JSON.stringify({
-            status: "ok",
-            servico: "worker",
-            verificado_em: "2026-12-24T04:15:00.000Z",
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
+          "<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>",
+          { status: 200, headers: { "Content-Type": "application/xml" } },
         );
       }
       if (url.pathname === ROTA_OBTER_SCHEMA_OPENAPI_POSTGREST) {
@@ -581,7 +587,7 @@ Deno.test("processar-exclusoes-agendadas: instancia clientes HTTP padrão usando
     const manipulador = criarManipuladorProcessarExclusoes({
       obterVariavelAmbiente: criarEnvPadrao({
         SUPABASE_URL: baseLocal,
-        ARESTA_ADMIN_MIDIA_URL: baseLocal,
+        R2_SERVING_ENDPOINT_URL: baseLocal,
         RESEND_API_URL: `${baseLocal}/emails`,
       }),
       relatorSentry: new RelatorSentryFake(),

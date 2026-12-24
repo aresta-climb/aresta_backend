@@ -9,12 +9,10 @@ import {
 import {
   CODIGO_ERRO_CONTA_EXCLUSAO_AGENDADA,
   LIMITE_BYTES_AVATAR_WEBP,
-  construirRotaAdminMidiaPerfil,
 } from "../../../aresta_api/openapi/generated/ts/identidade_perfil.ts";
 import {
   ROTA_ENVIAR_AVATAR_MIDIA_PERFIL,
   ROTA_REMOVER_MIDIA_PERFIL,
-  ROTA_VERIFICAR_SAUDE_ADMIN_MIDIA_PERFIL,
 } from "../../../aresta_api/openapi/generated/ts/midia_perfil.ts";
 import { RelatorSentryFake } from "../../../supabase/functions/compartilhado/relator_sentry_fake.ts";
 import {
@@ -24,8 +22,6 @@ import {
 } from "../src/servico_midia_perfil_r2.ts";
 import { BucketR2MidiaFake } from "./bucket_r2_midia_fake.ts";
 import { VerificadorPerfilSupabaseFake } from "./verificador_perfil_supabase_fake.ts";
-
-const TOKEN_ADMIN_VALIDO = "token-admin-aresta-r2-super-seguro-32-chars-ok";
 
 function criarBytesWebpTeste(tamanhoExtra = 0): Uint8Array<ArrayBuffer> {
   const cabecalho = new Uint8Array([
@@ -39,14 +35,11 @@ function criarBytesWebpTeste(tamanhoExtra = 0): Uint8Array<ArrayBuffer> {
   return total;
 }
 
-Deno.test("servico_midia_perfil_r2: ehRotaMidiaPerfil reconhece rotas de usuário e admin e ignora caminhos estranhos", () => {
+Deno.test("servico_midia_perfil_r2: ehRotaMidiaPerfil reconhece apenas rotas autenticadas do titular e rejeita caminhos admin", () => {
   assertEquals(ehRotaMidiaPerfil(ROTA_ENVIAR_AVATAR_MIDIA_PERFIL), true);
   assertEquals(ehRotaMidiaPerfil(ROTA_REMOVER_MIDIA_PERFIL), true);
-  assertEquals(ehRotaMidiaPerfil(ROTA_VERIFICAR_SAUDE_ADMIN_MIDIA_PERFIL), true);
-  assertEquals(ehRotaMidiaPerfil(construirRotaAdminMidiaPerfil("hv7YWgTBQGyWOX")), true);
-  assertEquals(ehRotaMidiaPerfil("/api/v1/admin/perfil/invalido/midia"), true);
-  assertEquals(ehRotaMidiaPerfil("/api/v1/admin/perfil//midia"), false);
-  assertEquals(ehRotaMidiaPerfil("/api/v1/admin/perfil/a/b/midia"), false);
+  assertEquals(ehRotaMidiaPerfil("/api/v1/admin/perfil/saude"), false);
+  assertEquals(ehRotaMidiaPerfil("/api/v1/admin/perfil/hv7YWgTBQGyWOX/midia"), false);
   assertEquals(ehRotaMidiaPerfil("/health"), false);
 });
 
@@ -79,25 +72,6 @@ Deno.test("servico_midia_perfil_r2: rejeita métodos HTTP inválidos com 405 e A
   );
   assertEquals(resRemover.status, 405);
   assertEquals(resRemover.headers.get("Allow"), "DELETE, OPTIONS");
-
-  const resSaude = await processarRequisicaoMidiaPerfil(
-    new Request(`https://serving.arestaclimb.com${ROTA_VERIFICAR_SAUDE_ADMIN_MIDIA_PERFIL}`, {
-      method: "POST",
-    }),
-    {},
-  );
-  assertEquals(resSaude.status, 405);
-  assertEquals(resSaude.headers.get("Allow"), "GET, OPTIONS");
-
-  const resAdminMidia = await processarRequisicaoMidiaPerfil(
-    new Request(
-      `https://serving.arestaclimb.com${construirRotaAdminMidiaPerfil("hv7YWgTBQGyWOX")}`,
-      { method: "GET" },
-    ),
-    {},
-  );
-  assertEquals(resAdminMidia.status, 405);
-  assertEquals(resAdminMidia.headers.get("Allow"), "DELETE, OPTIONS");
 });
 
 Deno.test("servico_midia_perfil_r2: retorna 503 quando binding SERVING_BUCKET não está configurado na rota do usuário", async () => {
@@ -311,156 +285,6 @@ Deno.test("servico_midia_perfil_r2: retorna 502 e relata ao Sentry quando bucket
 
   assertEquals(res.status, 502);
   assertEquals(relatorSentry.eventos.length, 1);
-});
-
-Deno.test("servico_midia_perfil_r2: rota admin falha em Fail-Fast (500 + Sentry) sem segredo >= 32 chars ou sem bucket", async () => {
-  const bucket = new BucketR2MidiaFake();
-  const relatorSentry = new RelatorSentryFake();
-
-  const resSemSegredo = await processarRequisicaoMidiaPerfil(
-    new Request(`https://serving.arestaclimb.com${ROTA_VERIFICAR_SAUDE_ADMIN_MIDIA_PERFIL}`, {
-      method: "GET",
-      headers: { Authorization: `Bearer ${TOKEN_ADMIN_VALIDO}` },
-    }),
-    { SERVING_BUCKET: bucket, SENTRY_DSN: "https://public@sentry.example.com/1", relatorSentry },
-  );
-  assertEquals(resSemSegredo.status, 500);
-
-  const resSegredoCurto = await processarRequisicaoMidiaPerfil(
-    new Request(`https://serving.arestaclimb.com${ROTA_VERIFICAR_SAUDE_ADMIN_MIDIA_PERFIL}`, {
-      method: "GET",
-      headers: { Authorization: "Bearer curto" },
-    }),
-    {
-      SERVING_BUCKET: bucket,
-      ARESTA_ADMIN_MIDIA_TOKEN: "curto",
-      SENTRY_DSN: "https://public@sentry.example.com/1",
-      relatorSentry,
-    },
-  );
-  assertEquals(resSegredoCurto.status, 500);
-
-  const resSemBucket = await processarRequisicaoMidiaPerfil(
-    new Request(`https://serving.arestaclimb.com${ROTA_VERIFICAR_SAUDE_ADMIN_MIDIA_PERFIL}`, {
-      method: "GET",
-      headers: { Authorization: `Bearer ${TOKEN_ADMIN_VALIDO}` },
-    }),
-    {
-      ARESTA_ADMIN_MIDIA_TOKEN: TOKEN_ADMIN_VALIDO,
-      SENTRY_DSN: "https://public@sentry.example.com/1",
-      relatorSentry,
-    },
-  );
-  assertEquals(resSemBucket.status, 500);
-  assertEquals(relatorSentry.eventos.length, 3);
-});
-
-Deno.test("servico_midia_perfil_r2: rota admin autentica Bearer antes de validar autor_id_publico no path", async () => {
-  const bucket = new BucketR2MidiaFake();
-  const env = { SERVING_BUCKET: bucket, ARESTA_ADMIN_MIDIA_TOKEN: TOKEN_ADMIN_VALIDO };
-
-  const resSemToken = await processarRequisicaoMidiaPerfil(
-    new Request("https://serving.arestaclimb.com/api/v1/admin/perfil/invalido/midia", {
-      method: "DELETE",
-    }),
-    env,
-  );
-  assertEquals(resSemToken.status, 401);
-
-  const resTokenErrado = await processarRequisicaoMidiaPerfil(
-    new Request("https://serving.arestaclimb.com/api/v1/admin/perfil/invalido/midia", {
-      method: "DELETE",
-      headers: { Authorization: "Bearer token-errado-mas-qualquer-tamanho" },
-    }),
-    env,
-  );
-  assertEquals(resTokenErrado.status, 403);
-
-  const resAutenticadoPathInvalido = await processarRequisicaoMidiaPerfil(
-    new Request("https://serving.arestaclimb.com/api/v1/admin/perfil/invalido/midia", {
-      method: "DELETE",
-      headers: { Authorization: `Bearer ${TOKEN_ADMIN_VALIDO}` },
-    }),
-    env,
-  );
-  assertEquals(resAutenticadoPathInvalido.status, 400);
-});
-
-Deno.test("servico_midia_perfil_r2: GET admin /saude valida R2 com relógio explícito e padrão e relata erro como 502", async () => {
-  const bucket = new BucketR2MidiaFake();
-  const relatorSentry = new RelatorSentryFake();
-
-  const resRelogioFixo = await processarRequisicaoMidiaPerfil(
-    new Request(`https://serving.arestaclimb.com${ROTA_VERIFICAR_SAUDE_ADMIN_MIDIA_PERFIL}`, {
-      method: "GET",
-      headers: { Authorization: `Bearer ${TOKEN_ADMIN_VALIDO}` },
-    }),
-    {
-      SERVING_BUCKET: bucket,
-      ARESTA_ADMIN_MIDIA_TOKEN: TOKEN_ADMIN_VALIDO,
-      relogio: () => new Date("2026-12-24T04:15:00.000Z"),
-    },
-  );
-  assertEquals(resRelogioFixo.status, 200);
-  assertEquals(await resRelogioFixo.json(), {
-    status: "ok",
-    servico: "cloudflare-app-links-midia-perfil",
-    verificado_em: "2026-12-24T04:15:00.000Z",
-  });
-
-  const resRelogioPadrao = await processarRequisicaoMidiaPerfil(
-    new Request(`https://serving.arestaclimb.com${ROTA_VERIFICAR_SAUDE_ADMIN_MIDIA_PERFIL}`, {
-      method: "GET",
-      headers: { Authorization: `Bearer ${TOKEN_ADMIN_VALIDO}` },
-    }),
-    { SERVING_BUCKET: bucket, ARESTA_ADMIN_MIDIA_TOKEN: TOKEN_ADMIN_VALIDO },
-  );
-  assertEquals(resRelogioPadrao.status, 200);
-  assertEquals((await resRelogioPadrao.json()).status, "ok");
-
-  bucket.erroSimulado = new Error("R2 indisponível na saúde");
-  const resErro = await processarRequisicaoMidiaPerfil(
-    new Request(`https://serving.arestaclimb.com${ROTA_VERIFICAR_SAUDE_ADMIN_MIDIA_PERFIL}`, {
-      method: "GET",
-      headers: { Authorization: `Bearer ${TOKEN_ADMIN_VALIDO}` },
-    }),
-    {
-      SERVING_BUCKET: bucket,
-      ARESTA_ADMIN_MIDIA_TOKEN: TOKEN_ADMIN_VALIDO,
-      SENTRY_DSN: "https://public@sentry.example.com/1",
-      relatorSentry,
-    },
-  );
-  assertEquals(resErro.status, 502);
-  assertEquals(relatorSentry.eventos.length, 1);
-});
-
-Deno.test("servico_midia_perfil_r2: DELETE admin autenticado pagina R2 e remove todos os objetos do titular", async () => {
-  const bucket = new BucketR2MidiaFake();
-  bucket.tamanhoPaginaListagem = 2;
-  await bucket.put("perfil/hv7YWgTBQGyWOX/1.webp", criarBytesWebpTeste());
-  await bucket.put("perfil/hv7YWgTBQGyWOX/2.webp", criarBytesWebpTeste());
-  await bucket.put("perfil/hv7YWgTBQGyWOX/3.webp", criarBytesWebpTeste());
-  await bucket.put("perfil/OUTRO123456789/avatar.webp", criarBytesWebpTeste());
-
-  const res = await processarRequisicaoMidiaPerfil(
-    new Request(
-      `https://serving.arestaclimb.com${construirRotaAdminMidiaPerfil("hv7YWgTBQGyWOX")}`,
-      {
-        method: "DELETE",
-        headers: { Authorization: `Bearer ${TOKEN_ADMIN_VALIDO}` },
-      },
-    ),
-    { SERVING_BUCKET: bucket, ARESTA_ADMIN_MIDIA_TOKEN: TOKEN_ADMIN_VALIDO },
-  );
-
-  assertEquals(res.status, 200);
-  assertEquals(await res.json(), {
-    autor_id_publico: "hv7YWgTBQGyWOX",
-    arquivos_removidos: 3,
-  });
-  assertEquals((await bucket.list({ prefix: "perfil/hv7YWgTBQGyWOX/" })).objects.length, 0);
-  assertEquals((await bucket.list({ prefix: "perfil/OUTRO123456789/" })).objects.length, 1);
 });
 
 Deno.test("VerificadorPerfilSupabaseHttp: distingue ativo, exclusao_agendada e nao_autorizado via PostgREST real", async () => {

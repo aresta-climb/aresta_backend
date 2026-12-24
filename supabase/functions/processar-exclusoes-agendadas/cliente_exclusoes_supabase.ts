@@ -2,14 +2,16 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import {
-  type ParametrosPurgarContaAgendada,
   ROTA_AGENDAR_EXCLUSAO_MINHA_CONTA,
   ROTA_CANCELAR_EXCLUSAO_MINHA_CONTA,
   ROTA_CONSULTAR_PERFIS,
+} from "../../../aresta_api/openapi/generated/ts/perfil.ts";
+import {
+  type ParametrosPurgarContaAgendada,
   ROTA_OBTER_SCHEMA_OPENAPI_POSTGREST,
   ROTA_OBTER_USUARIO_ADMIN_AUTH,
   ROTA_PURGAR_CONTA_AGENDADA,
-} from "../../../aresta_api/openapi/generated/ts/perfil.ts";
+} from "../../../aresta_api/openapi/generated/ts/perfil_admin.ts";
 
 export const UUID_SENTINELA_SAUDE_PURGA = "00000000-0000-0000-0000-000000000000";
 export const LIMITE_CONTAS_POR_EXECUCAO = 100;

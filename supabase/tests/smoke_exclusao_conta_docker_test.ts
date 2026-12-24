@@ -22,10 +22,12 @@ import {
   ROTA_AGENDAR_EXCLUSAO_MINHA_CONTA,
   ROTA_CANCELAR_EXCLUSAO_MINHA_CONTA,
   ROTA_CONSULTAR_PERFIS,
-  ROTA_CRIAR_USUARIO_ADMIN_AUTH,
-  ROTA_PROCESSAR_EXCLUSOES_AGENDADAS,
   ROTA_TROCAR_TOKEN_AUTH,
 } from "../../aresta_api/openapi/generated/ts/perfil.ts";
+import { ROTA_PROCESSAR_EXCLUSOES_AGENDADAS } from "../../aresta_api/openapi/generated/ts/perfil_admin.ts";
+
+/** Rota GoTrue Admin usada exclusivamente no setup de usuários de teste contra o container Docker. */
+const ROTA_TESTE_CRIAR_USUARIO_ADMIN_GOTRUE = "/auth/v1/admin/users";
 import { processarRequisicaoMidiaPerfil } from "../../cloudflare/app-links/src/servico_midia_perfil_r2.ts";
 import { BucketR2MidiaFake } from "../../cloudflare/app-links/test/bucket_r2_midia_fake.ts";
 import { RelatorSentryFake } from "../functions/compartilhado/relator_sentry_fake.ts";
@@ -78,7 +80,7 @@ async function criarELogarUsuario(opcoes: {
   senha: string;
   autorIdPublico: string;
 }): Promise<UsuarioTeste> {
-  const resCriar = await fetch(`${opcoes.supabaseUrl}${ROTA_CRIAR_USUARIO_ADMIN_AUTH}`, {
+  const resCriar = await fetch(`${opcoes.supabaseUrl}${ROTA_TESTE_CRIAR_USUARIO_ADMIN_GOTRUE}`, {
     method: "POST",
     headers: {
       apikey: opcoes.serviceRoleKey,
@@ -141,7 +143,6 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
   const anonKey = exigirEnv("SUPABASE_ANON_KEY");
   const serviceRoleKey = exigirEnv("SUPABASE_SERVICE_ROLE_KEY");
   const dbUrl = exigirEnv("SUPABASE_DB_URL");
-  const tokenAdminR2 = "token-admin-smoke-docker-aresta-r2-32-chars-ok";
 
   const bucketR2 = new BucketR2MidiaFake();
   bucketR2.tamanhoPaginaListagem = 2;
@@ -155,10 +156,56 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
         SERVING_BUCKET: bucketR2,
         SUPABASE_URL: supabaseUrl,
         SUPABASE_PUBLISHABLE_KEY: anonKey,
-        ARESTA_ADMIN_MIDIA_TOKEN: tokenAdminR2,
         SENTRY_DSN: "https://public@o1.ingest.sentry.io/99",
         relatorSentry: relatorSentryWorker,
       }),
+  );
+
+  // Micro-servidor S3/R2 local acoplado ao MESMO `bucketR2`, exigindo assinatura AWS SigV4
+  const acS3R2 = new AbortController();
+  const servidorS3R2 = Deno.serve(
+    { port: 0, hostname: "127.0.0.1", signal: acS3R2.signal, onListen: () => {} },
+    async (req) => {
+      const auth = req.headers.get("Authorization") ?? "";
+      if (!auth.startsWith("AWS4-HMAC-SHA256 Credential=ak-smoke-r2/")) {
+        return new Response("AccessDenied", { status: 403 });
+      }
+      const url = new URL(req.url);
+      try {
+        if (req.method === "GET" && url.pathname === "/aresta-serving") {
+          const prefixo = url.searchParams.get("prefix") ?? "";
+          const cursor = url.searchParams.get("continuation-token") ?? undefined;
+          const maxKeys = Number(url.searchParams.get("max-keys") ?? "1000");
+          const listagem = await bucketR2.list(
+            cursor === undefined ? { prefix: prefixo } : { prefix: prefixo, cursor },
+          );
+          const objetos = maxKeys === 1
+            ? listagem.objects.slice(0, 1)
+            : listagem.objects;
+          const truncado = maxKeys === 1 ? false : Boolean(listagem.truncated);
+          const xmlItens = objetos
+            .map((o) => `<Contents><Key>${o.key}</Key></Contents>`)
+            .join("");
+          const xmlToken = truncado && listagem.cursor
+            ? `<NextContinuationToken>${listagem.cursor}</NextContinuationToken>`
+            : "";
+          return new Response(
+            `<ListBucketResult><IsTruncated>${truncado}</IsTruncated>${xmlToken}${xmlItens}</ListBucketResult>`,
+            { status: 200, headers: { "Content-Type": "application/xml" } },
+          );
+        }
+        if (req.method === "DELETE" && url.pathname.startsWith("/aresta-serving/")) {
+          const chave = decodeURIComponent(
+            url.pathname.slice("/aresta-serving/".length),
+          );
+          await bucketR2.delete(chave);
+          return new Response(null, { status: 204 });
+        }
+        return new Response("NotFound", { status: 404 });
+      } catch (erro: unknown) {
+        return new Response(String(erro), { status: 500 });
+      }
+    },
   );
 
   const emailsCapturados: Array<{
@@ -184,6 +231,7 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
   );
 
   const urlWorkerLocal = `http://127.0.0.1:${servidorWorker.addr.port}`;
+  const urlS3R2Local = `http://127.0.0.1:${servidorS3R2.addr.port}`;
   const urlResendLocal = `http://127.0.0.1:${servidorResend.addr.port}/emails`;
 
   try {
@@ -679,11 +727,13 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
         ({
           SUPABASE_URL: supabaseUrl,
           SUPABASE_SERVICE_ROLE_KEY: serviceRoleKey,
-          ARESTA_ADMIN_MIDIA_TOKEN: tokenAdminR2,
+          R2_SERVING_ACCOUNT_ID: "conta-smoke-r2",
+          R2_SERVING_ACCESS_KEY_ID: "ak-smoke-r2",
+          R2_SERVING_SECRET_ACCESS_KEY: "sk-smoke-r2-secreta",
           RESEND_API_KEY: "re_chave_smoke_docker",
           SENTRY_DSN: "https://public@o1.ingest.sentry.io/99",
         })[chave],
-      urlWorkerMidiaR2: urlWorkerLocal,
+      urlEndpointR2Serving: urlS3R2Local,
       urlApiResend: urlResendLocal,
       relatorSentry: relatorSentryFn,
       relatorSentryCrons: relatorCronsFn,
@@ -851,7 +901,8 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
     assertStringIncludes(corpoPosPurga, "PT404");
   } finally {
     acWorker.abort();
+    acS3R2.abort();
     acResend.abort();
-    await Promise.all([servidorWorker.finished, servidorResend.finished]);
+    await Promise.all([servidorWorker.finished, servidorS3R2.finished, servidorResend.finished]);
   }
 });

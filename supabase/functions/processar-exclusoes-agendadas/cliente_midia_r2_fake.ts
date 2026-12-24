@@ -1,17 +1,14 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
 // SPDX-License-Identifier: MPL-2.0
 
-import type {
-  RespostaRemocaoMidiaPerfil,
-  RespostaSaudeAdminMidiaPerfil,
-} from "../../../aresta_api/openapi/generated/ts/midia_perfil.ts";
-import type { InterfaceClienteMidiaAdminR2 } from "./cliente_midia_admin_r2.ts";
+import type { RespostaRemocaoMidiaPerfil } from "../../../aresta_api/openapi/generated/ts/midia_perfil.ts";
+import type { InterfaceClienteMidiaR2 } from "./cliente_midia_r2_sigv4.ts";
 
 /**
- * Biblioteca Fake determinística em memória para testar operações administrativas
- * no Worker Cloudflare R2 (`removerMidiaPerfil` e `verificarSaude`).
+ * Biblioteca Fake determinística em memória para testar operações de mídia de perfil
+ * no Cloudflare R2 via S3 SigV4 (`removerMidiaPerfil` e `verificarSaude`).
  */
-export class ClienteMidiaAdminR2Fake implements InterfaceClienteMidiaAdminR2 {
+export class ClienteMidiaR2Fake implements InterfaceClienteMidiaR2 {
   public readonly autoresRemovidos: string[] = [];
   public readonly arquivosPorAutor = new Map<string, number>();
   public readonly falhasPorAutor = new Map<string, Error>();
@@ -34,16 +31,12 @@ export class ClienteMidiaAdminR2Fake implements InterfaceClienteMidiaAdminR2 {
     });
   }
 
-  public verificarSaude(): Promise<RespostaSaudeAdminMidiaPerfil> {
+  public verificarSaude(): Promise<void> {
     if (this.erroSaudeSimulado) {
       return Promise.reject(this.erroSaudeSimulado);
     }
     this.saudeVerificada = true;
-    return Promise.resolve({
-      status: "ok",
-      servico: "cloudflare-app-links-midia-perfil",
-      verificado_em: "2026-12-24T04:15:00.000Z",
-    });
+    return Promise.resolve();
   }
 
   public limpar(): void {
