@@ -387,6 +387,7 @@ export class ClienteGithubAppFake implements InterfaceClienteGithubApp {
   public deveFalhar = false;
   public statusFalha = 503;
   public mensagemFalha = "API do GitHub indisponível";
+  private falhaStepsWorkflowRun: { erro: string; statusHttp: number } | null = null;
 
   constructor(agoraMsFn: () => number = () => Date.now()) {
     this.agoraMsFn = agoraMsFn;
@@ -394,6 +395,10 @@ export class ClienteGithubAppFake implements InterfaceClienteGithubApp {
 
   definirStepsFalhosWorkflowRun(runId: number | string, nomesSteps: string[]): void {
     this.stepsFalhosPorRunId.set(String(runId), [...nomesSteps]);
+  }
+
+  definirFalhaStepsWorkflowRun(erro: string | null, statusHttp = 503): void {
+    this.falhaStepsWorkflowRun = erro === null ? null : { erro, statusHttp };
   }
 
   definirResultadoSincronizacaoPorIdSentry(
@@ -635,6 +640,15 @@ export class ClienteGithubAppFake implements InterfaceClienteGithubApp {
       };
     }
 
+    if (this.falhaStepsWorkflowRun) {
+      return {
+        sucesso: false,
+        statusHttp: this.falhaStepsWorkflowRun.statusHttp,
+        nomesStepsFalhos: [],
+        erro: this.falhaStepsWorkflowRun.erro,
+      };
+    }
+
     this.consultasStepsWorkflow.push({ ...opcoes });
     const steps = this.stepsFalhosPorRunId.get(String(opcoes.runId)) ?? [];
     return {
@@ -694,6 +708,7 @@ export class ClienteGithubAppFake implements InterfaceClienteGithubApp {
     this.deveFalhar = false;
     this.statusFalha = 503;
     this.mensagemFalha = "API do GitHub indisponível";
+    this.falhaStepsWorkflowRun = null;
   }
 }
 
