@@ -416,3 +416,63 @@ Deno.test("montador_dinamico_protobuf: impoe lista de permissao PUBLICO_DINAMICO
   );
   assertThrows(() => recortarSerieParaPublicacaoPublica(seriePrivada));
 });
+
+Deno.test("montador_dinamico_protobuf: anuncia TipoArtefatoDinamico.COMUNIDADE em resumos_picos.arquivos quando checksum comunitário publicado existe", () => {
+  const agora = new Date("2026-12-24T12:03:00.000Z");
+  const bytes = montarIndiceDinamicoBinario({
+    geradoEm: agora.toISOString(),
+    agora,
+    picos: [
+      { id: "br_mg_cipo", latitude: -19.34, longitude: -43.62 },
+      { id: "br_rj_urca", latitude: -22.95, longitude: -43.16 },
+    ],
+    bolhasChuva: [],
+    bolhasIncendio: [],
+    chuva24hPorPico: {},
+    picosSobRadar: [],
+    saudeFontes: {},
+    ultimaAtualizacaoPorFonte: {},
+    estadoPicos: {
+      br_mg_cipo: {
+        checksum_sha256_previsao_publicado: "a".repeat(64),
+        checksum_sha256_comunidade_publicado: "b".repeat(64),
+        atualizado_em: "2026-12-24T12:00:00.000Z",
+        alertas_atualizados_em: "",
+        series_por_fonte: {},
+        alertas_inmet: [],
+      },
+      br_rj_urca: {
+        checksum_sha256_previsao_publicado: "",
+        checksum_sha256_comunidade_publicado: "c".repeat(64),
+        atualizado_em: "",
+        alertas_atualizados_em: "",
+        series_por_fonte: {},
+        alertas_inmet: [],
+      },
+    },
+  });
+
+  const dec = decodificarIndiceDinamico(bytes);
+  const cipo = dec.resumos_picos.find((r) => r.pico_id === "br_mg_cipo")!;
+  assertEquals(cipo.arquivos, [
+    {
+      tipo: TipoArtefatoDinamico_Enum.PREVISAO,
+      caminho_relativo: "v1/picos/br_mg_cipo/previsao.binarypb",
+      checksum_sha256: "a".repeat(64),
+    },
+    {
+      tipo: TipoArtefatoDinamico_Enum.COMUNIDADE,
+      caminho_relativo: "v1/picos/br_mg_cipo/comunidade.binarypb",
+      checksum_sha256: "b".repeat(64),
+    },
+  ]);
+
+  const urca = dec.resumos_picos.find((r) => r.pico_id === "br_rj_urca")!;
+  assertEquals(urca.arquivos, [
+    {
+      tipo: TipoArtefatoDinamico_Enum.COMUNIDADE,
+      caminho_relativo: "v1/picos/br_rj_urca/comunidade.binarypb",
+      checksum_sha256: "c".repeat(64),
+    },
+  ]);
+});

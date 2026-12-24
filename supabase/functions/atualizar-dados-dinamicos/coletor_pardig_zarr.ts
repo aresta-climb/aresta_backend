@@ -301,7 +301,7 @@ export async function coletarQuadrosPardig(
         new Error(msgLacuna),
         {
           dsn: opcoes.dsnSentry,
-          servico: "supabase-sincronizar-clima-picos",
+          servico: "supabase-atualizar-dados-dinamicos",
           ambiente: opcoes.ambienteSentry,
           nivel: "warning",
           fingerprint: ["pardig-lacuna-permanente"],

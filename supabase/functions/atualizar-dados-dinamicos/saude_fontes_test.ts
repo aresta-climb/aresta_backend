@@ -115,7 +115,7 @@ test(
     assert.equal(sentryFake.eventos[0].nivel, "warning");
     assert.equal(
       sentryFake.eventos[0].servico,
-      "supabase-sincronizar-clima-picos",
+      "supabase-atualizar-dados-dinamicos",
     );
     assert.deepEqual(sentryFake.eventos[0].tags, {
       fonte: "radar_quadro_anterior",
@@ -301,7 +301,7 @@ test(
     assert.equal(sentryFake.eventos.length, 1);
     assert.deepEqual(sentryFake.eventos[0].fingerprint, [
       "saude-fonte",
-      "supabase-sincronizar-clima-picos",
+      "supabase-atualizar-dados-dinamicos",
       "cemaden",
     ]);
     assert.equal(sentryFake.eventos[0].tags["transicao"], "queda");

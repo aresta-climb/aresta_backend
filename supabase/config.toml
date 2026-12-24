@@ -430,11 +430,11 @@ verify_jwt = false
 import_map = "./functions/app-feedback/deno.json"
 entrypoint = "./functions/app-feedback/index.ts"
 
-[functions.sincronizar-clima-picos]
+[functions.atualizar-dados-dinamicos]
 enabled = true
 verify_jwt = false
-import_map = "./functions/sincronizar-clima-picos/deno.json"
-entrypoint = "./functions/sincronizar-clima-picos/index.ts"
+import_map = "./functions/atualizar-dados-dinamicos/deno.json"
+entrypoint = "./functions/atualizar-dados-dinamicos/index.ts"
 
 [functions.processar-exclusoes-agendadas]
 enabled = true

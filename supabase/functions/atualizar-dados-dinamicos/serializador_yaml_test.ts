@@ -3,6 +3,8 @@
 
 import { assertEquals, assertFalse, assertStringIncludes } from "@std/assert";
 import {
+  CategoriaAlertaComunidade_Enum,
+  type ComunidadePico,
   FonteDeslocamentoChuva_Enum,
   type IndiceDinamico,
   NivelAlertaInmet_Enum,
@@ -10,8 +12,10 @@ import {
   StatusMedicaoChuvaDinamico_Enum,
   StatusSaudeFonteDinamica_Enum,
   TipoArtefatoDinamico_Enum,
+  TipoAscensaoComunidade_Enum,
 } from "../../../aresta_api/proto/generated/ts/dinamico.ts";
 import {
+  serializarComunidadePicoParaYaml,
   serializarIndiceDinamicoParaYaml,
   serializarPrevisaoPicoParaYaml,
   serializarYaml,
@@ -295,4 +299,166 @@ Deno.test("serializador_yaml: converte PrevisaoPicoDetalhada omitindo variáveis
   assertStringIncludes(yaml, "rodada_modelo_utc: null");
   assertFalse(yaml.includes("ponto_orvalho_c:"));
   assertFalse(yaml.includes("neblina_pct:"));
+});
+
+Deno.test("serializador_yaml: traduz TipoArtefatoDinamico.COMUNIDADE no índice e serializa ComunidadePico preservando delta_grau = 0 vs null", () => {
+  const indice: IndiceDinamico = {
+    gerado_em: "2026-12-24T12:00:00Z",
+    bolhas_chuva: [],
+    bolhas_incendio: [],
+    chuva_24h_por_pico: [],
+    picos_sob_radar: [],
+    saude_fontes: [],
+    resumos_picos: [
+      {
+        pico_id: "br_mg_cipo",
+        atualizado_em: "",
+        alerta_inmet_maximo: NivelAlertaInmet_Enum.NENHUM,
+        dias_previsao: [],
+        arquivos: [
+          {
+            tipo: TipoArtefatoDinamico_Enum.COMUNIDADE,
+            caminho_relativo: "v1/picos/br_mg_cipo/comunidade.binarypb",
+            checksum_sha256: "b".repeat(64),
+          },
+        ],
+      },
+    ],
+  };
+  const yamlIndice = new TextDecoder().decode(serializarIndiceDinamicoParaYaml(indice));
+  assertStringIncludes(yamlIndice, "tipo: COMUNIDADE\n");
+
+  const comunidade: ComunidadePico = {
+    pico_id: "br_mg_cipo",
+    gerado_em: "2026-12-24T12:00:00Z",
+    escaladas: [
+      {
+        escalada_uid: "ESCALADA000001",
+        votos_grau: [
+          {
+            autor_id_publico: "AUTOR000000001",
+            delta_grau: 0,
+            grau_sugerido: undefined,
+            tipo_ascensao: TipoAscensaoComunidade_Enum.A_VISTA,
+            criado_em: "2026-12-24T11:00:00Z",
+          },
+          {
+            autor_id_publico: "AUTOR000000002",
+            delta_grau: undefined,
+            grau_sugerido: 12,
+            tipo_ascensao: TipoAscensaoComunidade_Enum.FLASH,
+            criado_em: "2026-12-24T11:05:00Z",
+          },
+          {
+            autor_id_publico: "AUTOR000000003",
+            delta_grau: -1,
+            grau_sugerido: 10,
+            tipo_ascensao: TipoAscensaoComunidade_Enum.TRABALHADO,
+            criado_em: "2026-12-24T11:06:00Z",
+          },
+          {
+            autor_id_publico: "AUTOR000000004",
+            delta_grau: 1,
+            tipo_ascensao: TipoAscensaoComunidade_Enum.TENTATIVA,
+            criado_em: "2026-12-24T11:07:00Z",
+          },
+          {
+            autor_id_publico: "AUTOR000000005",
+            delta_grau: 2,
+            tipo_ascensao: TipoAscensaoComunidade_Enum.INDEFINIDO,
+            criado_em: "2026-12-24T11:08:00Z",
+          },
+        ],
+        comentarios: [
+          {
+            uid: "coment-1",
+            autor_id_publico: "AUTOR000000001",
+            autor_nome_publico: "Renato",
+            autor_avatar_url: "https://media.arestaclimb.com/perfil/AUTOR000000001/avatar.webp",
+            tipo_ascensao: TipoAscensaoComunidade_Enum.A_VISTA,
+            texto: "Agarra chave na esquerda",
+            criado_em: "2026-12-24T11:10:00Z",
+          },
+          {
+            uid: "coment-2",
+            autor_id_publico: "AUTOR000000002",
+            autor_nome_publico: "Ana",
+            autor_avatar_url: "",
+            tipo_ascensao: TipoAscensaoComunidade_Enum.INDEFINIDO,
+            texto: "Levar 12 costuras",
+            criado_em: "2026-12-24T11:09:00Z",
+          },
+        ],
+        alertas_ativos: [
+          {
+            uid: "ALERTA00000001",
+            categoria: CategoriaAlertaComunidade_Enum.FAUNA,
+            detalhe: "Marimbondos na 3a chapa",
+            autor_id_publico: "AUTOR000000001",
+            autor_nome_publico: "Renato",
+            criado_em: "2026-12-24T11:15:00Z",
+            confirmadores_uids: ["AUTOR000000001", "AUTOR000000002"],
+          },
+          {
+            uid: "ALERTA00000002",
+            categoria: CategoriaAlertaComunidade_Enum.ROCHA_AGARRA_INSTAVEL,
+            detalhe: "",
+            autor_id_publico: "AUTOR000000002",
+            autor_nome_publico: "Ana",
+            criado_em: "2026-12-24T11:14:00Z",
+            confirmadores_uids: ["AUTOR000000002"],
+          },
+          {
+            uid: "ALERTA00000003",
+            categoria: CategoriaAlertaComunidade_Enum.PROTECAO_PRECARIA,
+            detalhe: "",
+            autor_id_publico: "AUTOR000000002",
+            autor_nome_publico: "Ana",
+            criado_em: "2026-12-24T11:13:00Z",
+            confirmadores_uids: ["AUTOR000000002"],
+          },
+          {
+            uid: "ALERTA00000004",
+            categoria: CategoriaAlertaComunidade_Enum.EXPOSICAO_E4_MAIS,
+            detalhe: "",
+            autor_id_publico: "AUTOR000000002",
+            autor_nome_publico: "Ana",
+            criado_em: "2026-12-24T11:12:00Z",
+            confirmadores_uids: ["AUTOR000000002"],
+          },
+          {
+            uid: "ALERTA00000005",
+            categoria: CategoriaAlertaComunidade_Enum.INDEFINIDO,
+            detalhe: "",
+            autor_id_publico: "AUTOR000000002",
+            autor_nome_publico: "Ana",
+            criado_em: "2026-12-24T11:11:00Z",
+            confirmadores_uids: ["AUTOR000000002"],
+          },
+        ],
+      },
+    ],
+  };
+
+  const yamlComunidade = new TextDecoder().decode(
+    serializarComunidadePicoParaYaml(comunidade),
+  );
+  assertStringIncludes(yamlComunidade, "pico_id: br_mg_cipo\n");
+  assertStringIncludes(yamlComunidade, "delta_grau: 0\n");
+  assertStringIncludes(yamlComunidade, "grau_sugerido: null\n");
+  assertStringIncludes(yamlComunidade, "delta_grau: null\n");
+  assertStringIncludes(yamlComunidade, "grau_sugerido: 12\n");
+  assertStringIncludes(yamlComunidade, "tipo_ascensao: A_VISTA\n");
+  assertStringIncludes(yamlComunidade, "tipo_ascensao: FLASH\n");
+  assertStringIncludes(yamlComunidade, "tipo_ascensao: TRABALHADO\n");
+  assertStringIncludes(yamlComunidade, "tipo_ascensao: TENTATIVA\n");
+  assertStringIncludes(yamlComunidade, "tipo_ascensao: null\n");
+  assertStringIncludes(yamlComunidade, "autor_avatar_url: null\n");
+  assertStringIncludes(yamlComunidade, "categoria: FAUNA\n");
+  assertStringIncludes(yamlComunidade, "categoria: ROCHA_AGARRA_INSTAVEL\n");
+  assertStringIncludes(yamlComunidade, "categoria: PROTECAO_PRECARIA\n");
+  assertStringIncludes(yamlComunidade, "categoria: EXPOSICAO_E4_MAIS\n");
+  assertStringIncludes(yamlComunidade, "categoria: INDEFINIDO\n");
+  assertStringIncludes(yamlComunidade, "detalhe: null\n");
+  assertStringIncludes(yamlComunidade, "confirmadores_uids: [AUTOR000000001, AUTOR000000002]\n");
 });

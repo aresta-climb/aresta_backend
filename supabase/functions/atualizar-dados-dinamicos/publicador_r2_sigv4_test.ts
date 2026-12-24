@@ -261,7 +261,16 @@ Deno.test("publicador_r2_sigv4: invalida cache de chave derivada SigV4 na virada
     contentType: "application/x-protobuf",
   });
 
-  assertEquals(sinaisRecebidos.length, 3);
+  // Terceiro dia UTC distinto (20261221) limpa cache limitado a 2 chaves diárias
+  dataAtual = new Date("2026-12-21T00:00:05.000Z");
+  await publicador.publicarObjeto({
+    bucket: "aresta-dinamico",
+    chave: "v1/d.binarypb",
+    corpo,
+    contentType: "application/x-protobuf",
+  });
+
+  assertEquals(sinaisRecebidos.length, 4);
   for (const sinal of sinaisRecebidos) {
     assert(sinal instanceof AbortSignal, "PUT R2 deve enviar AbortSignal.timeout");
   }
@@ -288,4 +297,87 @@ Deno.test("publicador_r2_sigv4: invalida cache de chave derivada SigV4 na virada
 
 Deno.test("publicador_r2_sigv4: aplica timeout padrão de 20 s compatível com uploads .json.gz diários", () => {
   assertEquals(TIMEOUT_R2_PADRAO_MS, 20_000);
+});
+
+Deno.test("publicador_r2_sigv4: assina DELETE com SigV4 payload vazio aceitando 204/404 idempotentemente e falhando em 500", async () => {
+  const requisicoes: Array<{
+    metodo: string;
+    url: string;
+    headers: http.IncomingHttpHeaders;
+  }> = [];
+  let statusResposta = 204;
+
+  const servidor = http.createServer(async (req, res) => {
+    for await (const _ of req) {
+      // drena corpo vazio
+    }
+    requisicoes.push({
+      metodo: req.method ?? "",
+      url: req.url ?? "",
+      headers: req.headers,
+    });
+    res.writeHead(statusResposta);
+    res.end(statusResposta >= 500 ? "InternalError" : "");
+  });
+  await new Promise<void>((r) => servidor.listen(0, "127.0.0.1", r));
+  const porta = (servidor.address() as { port: number }).port;
+
+  try {
+    const publicador = new PublicadorR2SigV4({
+      accountId: "conta123",
+      accessKeyId: "AKIA_TESTE",
+      secretAccessKey: "SEGREDO_TESTE_R2",
+      urlBaseSobrescrita: `http://127.0.0.1:${porta}`,
+      relogio: () => new Date("2026-12-24T10:20:30.000Z"),
+    });
+
+    const hashVazio = await calcularSha256Hex(new Uint8Array(0));
+    const res204 = await publicador.removerObjeto({
+      bucket: "aresta-dinamico",
+      chave: "v1/picos/br_mg_cipo/comunidade.binarypb",
+    });
+    assertEquals(res204.statusHttp, 204);
+    assertEquals(requisicoes[0].metodo, "DELETE");
+    assertEquals(
+      requisicoes[0].url,
+      "/aresta-dinamico/v1/picos/br_mg_cipo/comunidade.binarypb",
+    );
+    assertEquals(requisicoes[0].headers["x-amz-content-sha256"], hashVazio);
+    const sigEsperada = calcularAssinaturaSigV4Independente({
+      secretAccessKey: "SEGREDO_TESTE_R2",
+      metodo: "DELETE",
+      caminhoCanonico: "/aresta-dinamico/v1/picos/br_mg_cipo/comunidade.binarypb",
+      headersAssinados: [
+        ["host", `127.0.0.1:${porta}`],
+        ["x-amz-content-sha256", hashVazio],
+        ["x-amz-date", "20261224T102030Z"],
+      ],
+      amzDate: "20261224T102030Z",
+      corpo: new Uint8Array(0),
+    });
+    assertStringIncludes(
+      String(requisicoes[0].headers["authorization"] ?? ""),
+      `Signature=${sigEsperada}`,
+    );
+
+    statusResposta = 404;
+    const res404 = await publicador.removerObjeto({
+      bucket: "aresta-dinamico",
+      chave: "v1/picos/br_mg_cipo/comunidade.yaml",
+    });
+    assertEquals(res404.statusHttp, 404);
+
+    statusResposta = 500;
+    await assertRejects(
+      () =>
+        publicador.removerObjeto({
+          bucket: "aresta-dinamico",
+          chave: "v1/picos/br_mg_cipo/comunidade.binarypb",
+        }),
+      Error,
+      "HTTP 500",
+    );
+  } finally {
+    servidor.close();
+  }
 });

@@ -93,7 +93,7 @@ export async function carregarMetadadosRadarRainViewer(
   } catch (erro) {
     saude?.registrarFalha("rainviewer", erro);
     console.warn(
-      `[sincronizar-clima-picos] Radar RainViewer indisponível (${erro}); falha registrada em saude_fontes.`,
+      `[atualizar-dados-dinamicos] Radar RainViewer indisponível (${erro}); falha registrada em saude_fontes.`,
     );
     return null;
   }

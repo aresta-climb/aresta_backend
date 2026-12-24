@@ -1,17 +1,21 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
 // SPDX-License-Identifier: MPL-2.0
 //
-// Supabase Edge Function: sincronizar-clima-picos (PEA-0015 + PEA-0017)
+// Supabase Edge Function: atualizar-dados-dinamicos (PEA-0015 + PEA-0017 + PEA-0037)
 //
-// Orquestrador declarativo unificado do pipeline climático do ecossistema Aresta Climb:
+// Orquestrador declarativo unificado do pipeline dinâmico (comunidade ODbL 1.0 + clima) do Aresta Climb:
 // 1. Valida credenciais Supabase + R2 sob Fail-Fast e emite check-ins no Sentry Crons.
 // 2. Lê coordenadas oficiais de `indice.binarypb` e estado privado em `estado_orquestrador_clima`.
+// 2b. Publica `LICENCA.txt` bipartido e processa até 50 picos de `picos_comunidade_pendentes`
+//     (publicando/removendo `v1/picos/{pico_id}/comunidade.{binarypb,yaml}` sob ODbL 1.0)
+//     antes das fontes climáticas pesadas sob o mesmo guarda de orçamento.
 // 3. Executa medições em tempo real (CEMADEN, RainViewer, NASA FIRMS/INPE em 58 min com cache)
 //    e preserva o histórico diário de chuva medida (`historico_chuva_picos`, PEA-0015).
 // 4. Escala fontes de previsão multimodelo (6 Open-Meteo + Met Norway), alertas INMET e
 //    satélite PARDIG-NRT (Zarr v3 + zstd, <= 2 quadros/tick) sob backoff e guarda de orçamento.
 // 5. Publica `v1/picos/{pico_id}/previsao.binarypb` (somente quando SHA-256 mudar) e
-//    `v1/indice.binarypb` no bucket R2 público `aresta-dinamico` (`dinamico.arestaclimb.com`).
+//    `v1/indice.binarypb` (com `PREVISAO` e `COMUNIDADE`) no bucket R2 público `aresta-dinamico`,
+//    limpando `picos_comunidade_pendentes` somente após índice e estado confirmados.
 // 6. Acumula `buffer_historico_clima_diario` e fecha diariamente `.json.gz` imutáveis no bucket
 //    R2 privado `aresta-clima-historico` (`08:00`–`12:00 UTC`, proteção de retenção de 7 dias).
 
@@ -21,7 +25,7 @@ import {
   type ParametrosRegistrarHistoricoChuva,
   type ParametrosRotacionarAltimetria,
   type ParametrosRotacionarMalhaViaria,
-  type RespostaSincronizarClimaPicos,
+  type RespostaAtualizarDadosDinamicos,
   ROTA_REGISTRAR_HISTORICO_CHUVA_PICOS,
   ROTA_ROTACIONAR_SNAPSHOT_ALTIMETRIA_PICOS,
   ROTA_ROTACIONAR_SNAPSHOT_MALHA_VIARIA_PICOS,
@@ -110,6 +114,12 @@ import {
 import type { InterfacePublicadorR2 } from "./publicador_r2_fake.ts";
 import { PublicadorR2SigV4 } from "./publicador_r2_sigv4.ts";
 import {
+  garantirLicencaDinamicoPublicada,
+  limparPicosComunidadeConfirmados,
+  publicarComunidadePicosPendentes,
+  type ResultadoPublicacaoComunidade,
+} from "./publicador_comunidade_dinamico.ts";
+import {
   atualizarBackoffAposFalha,
   ehFontePublicaDinamica,
   FONTES_CLIMA_REGISTRADAS,
@@ -133,7 +143,7 @@ import {
   URL_PADRAO_INDICE_BINARYPB,
 } from "./tipos_clima.ts";
 
-const NOME_SERVICO_SENTRY = "supabase-sincronizar-clima-picos";
+const NOME_SERVICO_SENTRY = "supabase-atualizar-dados-dinamicos";
 const EXPRESSAO_CRON_CLIMA = "3-59/10 * * * *";
 const BUCKET_DINAMICO_PADRAO = "aresta-dinamico";
 const BUCKET_HISTORICO_PADRAO = "aresta-clima-historico";
@@ -141,7 +151,7 @@ const CHAVE_INDICE_DINAMICO = ROTA_OBTER_INDICE_DINAMICO.replace(/^\/+/, "");
 const CONCORRENCIA_PUBLICACAO_R2_PICOS = 6;
 const LIMIAR_ALERTA_BANCO_BYTES = 400 * 1024 * 1024;
 
-export interface OpcoesManipuladorSincronizarClimaPicos {
+export interface OpcoesManipuladorAtualizarDadosDinamicos {
   obterVariavelAmbiente?: (chave: string) => string | undefined;
   relatorSentry?: InterfaceRelatorSentry;
   relatorSentryCrons?: InterfaceRelatorSentryCrons;
@@ -235,11 +245,11 @@ function maiorTimestampConteudoPico(ep: EstadoPicoPersistido): string {
 }
 
 /**
- * Cria o manipulador HTTP da Edge Function `sincronizar-clima-picos`, permitindo injeção
+ * Cria o manipulador HTTP da Edge Function `atualizar-dados-dinamicos`, permitindo injeção
  * determinística de relógio, servidor HTTP local e Fakes testados na suíte de fronteira.
  */
-export function criarManipuladorSincronizarClimaPicos(
-  opcoes: OpcoesManipuladorSincronizarClimaPicos = {},
+export function criarManipuladorAtualizarDadosDinamicos(
+  opcoes: OpcoesManipuladorAtualizarDadosDinamicos = {},
 ): (req: Request) => Promise<Response> {
   const obterEnv =
     opcoes.obterVariavelAmbiente ?? ((chave: string) => Deno.env.get(chave));
@@ -275,7 +285,7 @@ export function criarManipuladorSincronizarClimaPicos(
     const ambienteSentry = obterEnv("SENTRY_ENVIRONMENT") ?? "producao";
     const monitorSlug =
       (obterEnv("SENTRY_CRONS_MONITOR_SLUG") ?? "").trim() ||
-      "sincronizar-clima-picos";
+      "atualizar-dados-dinamicos";
     const checkInId = gerarIdCheckInSentry();
     const inicioWallMs = (opcoes.agoraWallClockMs ?? Date.now)();
 
@@ -372,6 +382,68 @@ export function criarManipuladorSincronizarClimaPicos(
         ...estadoOrq.saude_fontes,
       };
       const hashCatalogoPicos = calcularHashCatalogoViario(picos);
+
+      // 0.5. Camada Comunitária Aberta ODbL 1.0 + LICENCA.txt (PEA-0037 — antes das fontes pesadas)
+      let licencaDinamicoPublicada = false;
+      try {
+        licencaDinamicoPublicada = await garantirLicencaDinamicoPublicada({
+          bucketDinamico,
+          estadoOrq,
+          publicadorR2,
+        });
+      } catch (erroLicenca) {
+        await relatarErroSentry(
+          erroLicenca,
+          {
+            dsn: dsnSentry,
+            servico: NOME_SERVICO_SENTRY,
+            ambiente: ambienteSentry,
+            nivel: "error",
+            fingerprint: ["publicador-comunidade-licenca-erro"],
+            tags: { origem: "publicador_comunidade_dinamico" },
+          },
+          opcoes.relatorSentry,
+        );
+      }
+
+      let resultadoComunidade: ResultadoPublicacaoComunidade = {
+        picosProcessados: 0,
+        picosPublicados: 0,
+        picosRemovidos: 0,
+        picosSemMudanca: 0,
+        falhas: 0,
+        picosConfirmadosParaLimparFila: [],
+      };
+      try {
+        resultadoComunidade = await publicarComunidadePicosPendentes({
+          supabaseUrl,
+          chaveServiceRole,
+          bucketDinamico,
+          geradoEm,
+          picosOficiais: new Set(picos.map((p) => p.id)),
+          estadoOrq,
+          publicadorR2,
+          guardaOrcamento,
+          relatorSentry: opcoes.relatorSentry,
+          dsnSentry,
+          ambienteSentry,
+          servicoSentry: NOME_SERVICO_SENTRY,
+        });
+      } catch (erroListaComunidade) {
+        resultadoComunidade.falhas++;
+        await relatarErroSentry(
+          erroListaComunidade,
+          {
+            dsn: dsnSentry,
+            servico: NOME_SERVICO_SENTRY,
+            ambiente: ambienteSentry,
+            nivel: "error",
+            fingerprint: ["publicador-comunidade-lista-pendentes-erro"],
+            tags: { origem: "publicador_comunidade_dinamico" },
+          },
+          opcoes.relatorSentry,
+        );
+      }
 
       // 1. Altimetria incremental (reconsultada a cada 24 h, em mudança de catálogo ou após falha)
       const cacheAltitudesAnterior =
@@ -1125,6 +1197,7 @@ export function criarManipuladorSincronizarClimaPicos(
         ),
       );
 
+      let indicePublicadoComSucesso = false;
       try {
         // Visão somente-leitura para o índice público incluindo saúde anterior de weathernext_3 sem mutar `saude`
         const saudeParaIndicePublico: Record<string, EstadoFonteJson> = {
@@ -1161,6 +1234,7 @@ export function criarManipuladorSincronizarClimaPicos(
             cacheControl: "public, max-age=300",
           }),
         ]);
+        indicePublicadoComSucesso = true;
         if (falhasPublicacaoPrevisao > 0) {
           saude.registrarParcial(
             "publicacao_r2_dinamico",
@@ -1499,6 +1573,33 @@ export function criarManipuladorSincronizarClimaPicos(
         estadoOrq,
       );
 
+      // Limpeza condicional de `picos_comunidade_pendentes` SOMENTE após índice R2 + estado salvos
+      if (
+        indicePublicadoComSucesso &&
+        resultadoComunidade.picosConfirmadosParaLimparFila.length > 0
+      ) {
+        try {
+          await limparPicosComunidadeConfirmados({
+            supabaseUrl,
+            chaveServiceRole,
+            picosConfirmados: resultadoComunidade.picosConfirmadosParaLimparFila,
+          });
+        } catch (erroLimparFilaComunidade) {
+          await relatarErroSentry(
+            erroLimparFilaComunidade,
+            {
+              dsn: dsnSentry,
+              servico: NOME_SERVICO_SENTRY,
+              ambiente: ambienteSentry,
+              nivel: "warning",
+              fingerprint: ["publicador-comunidade-limpar-fila-erro"],
+              tags: { origem: "publicador_comunidade_dinamico" },
+            },
+            opcoes.relatorSentry,
+          );
+        }
+      }
+
       const duracaoSegundos =
         Math.max(0, (opcoes.agoraWallClockMs ?? Date.now)() - inicioWallMs) /
         1000;
@@ -1514,7 +1615,7 @@ export function criarManipuladorSincronizarClimaPicos(
         opcoes.relatorSentryCrons,
       );
 
-      const respostaSucesso: RespostaSincronizarClimaPicos = {
+      const respostaSucesso: RespostaAtualizarDadosDinamicos = {
         sucesso: true,
         gerado_em: geradoEm,
         total_picos: picos.length,
@@ -1526,6 +1627,12 @@ export function criarManipuladorSincronizarClimaPicos(
         picos_com_chuva_recente: picosComChuvaRecente,
         picos_sem_pluviometro: picosSemPluviometro,
         dias_historico_registrados: diasHistoricoRegistrados,
+        comunidade_picos_processados: resultadoComunidade.picosProcessados,
+        comunidade_picos_publicados: resultadoComunidade.picosPublicados,
+        comunidade_picos_removidos: resultadoComunidade.picosRemovidos,
+        comunidade_picos_sem_mudanca: resultadoComunidade.picosSemMudanca,
+        comunidade_falhas: resultadoComunidade.falhas,
+        licenca_dinamico_publicada: licencaDinamicoPublicada,
         fontes_degradadas: saude.fontesDegradadas(),
         saude_fontes: saudeJson,
       };
@@ -1533,7 +1640,7 @@ export function criarManipuladorSincronizarClimaPicos(
     } catch (erro) {
       const mensagem = erro instanceof Error ? erro.message : String(erro);
       console.error(
-        `[sincronizar-clima-picos] Falha abortada com segurança: ${mensagem}`,
+        `[atualizar-dados-dinamicos] Falha abortada com segurança: ${mensagem}`,
       );
       await relatarErroSentry(
         erro,
@@ -1596,7 +1703,7 @@ if (import.meta.main) {
     const motivo = detalhe?.reason ?? "";
     if (deveReportarMotivoBeforeUnload(motivo)) {
       console.error(
-        `[sincronizar-clima-picos] Encerramento abrupto do isolate Edge Runtime: ${motivo}`,
+        `[atualizar-dados-dinamicos] Encerramento abrupto do isolate Edge Runtime: ${motivo}`,
       );
       void relatarErroSentry(
         new Error(
@@ -1613,7 +1720,7 @@ if (import.meta.main) {
       );
     }
   });
-  Deno.serve(criarManipuladorSincronizarClimaPicos());
+  Deno.serve(criarManipuladorAtualizarDadosDinamicos());
 }
 
 function respostaJson(corpo: unknown, status = 200): Response {

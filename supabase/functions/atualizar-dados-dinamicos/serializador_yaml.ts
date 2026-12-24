@@ -14,6 +14,8 @@
  */
 
 import {
+  CategoriaAlertaComunidade_Enum,
+  type ComunidadePico,
   FonteDeslocamentoChuva_Enum,
   type IndiceDinamico,
   NivelAlertaInmet_Enum,
@@ -22,6 +24,7 @@ import {
   StatusMedicaoChuvaDinamico_Enum,
   StatusSaudeFonteDinamica_Enum,
   TipoArtefatoDinamico_Enum,
+  TipoAscensaoComunidade_Enum,
 } from "../../../aresta_api/proto/generated/ts/dinamico.ts";
 
 const PALAVRAS_RESERVADAS_YAML = new Set([
@@ -162,6 +165,29 @@ function nomeNivelAlertaInmet(codigo: number): string {
 
 function nomeTipoArtefatoDinamico(codigo: number): string {
   if (codigo === TipoArtefatoDinamico_Enum.PREVISAO) return "PREVISAO";
+  if (codigo === TipoArtefatoDinamico_Enum.COMUNIDADE) return "COMUNIDADE";
+  return "INDEFINIDO";
+}
+
+function nomeTipoAscensaoComunidade(codigo: number): string | null {
+  if (codigo === TipoAscensaoComunidade_Enum.A_VISTA) return "A_VISTA";
+  if (codigo === TipoAscensaoComunidade_Enum.FLASH) return "FLASH";
+  if (codigo === TipoAscensaoComunidade_Enum.TRABALHADO) return "TRABALHADO";
+  if (codigo === TipoAscensaoComunidade_Enum.TENTATIVA) return "TENTATIVA";
+  return null;
+}
+
+function nomeCategoriaAlertaComunidade(codigo: number): string {
+  if (codigo === CategoriaAlertaComunidade_Enum.FAUNA) return "FAUNA";
+  if (codigo === CategoriaAlertaComunidade_Enum.ROCHA_AGARRA_INSTAVEL) {
+    return "ROCHA_AGARRA_INSTAVEL";
+  }
+  if (codigo === CategoriaAlertaComunidade_Enum.PROTECAO_PRECARIA) {
+    return "PROTECAO_PRECARIA";
+  }
+  if (codigo === CategoriaAlertaComunidade_Enum.EXPOSICAO_E4_MAIS) {
+    return "EXPOSICAO_E4_MAIS";
+  }
   return "INDEFINIDO";
 }
 
@@ -291,6 +317,46 @@ export function serializarPrevisaoPicoParaYaml(
       riscos: a.riscos,
     })),
     series: previsao.series.map(converterSerieParaDebug),
+  };
+
+  return new TextEncoder().encode(serializarYaml(objeto));
+}
+
+/** Converte `ComunidadePico` em bytes UTF-8 YAML legíveis sob ODbL 1.0 (`v1/picos/{pico_id}/comunidade.yaml`). */
+export function serializarComunidadePicoParaYaml(
+  comunidade: ComunidadePico,
+): Uint8Array {
+  const objeto = {
+    pico_id: comunidade.pico_id,
+    gerado_em: comunidade.gerado_em,
+    escaladas: comunidade.escaladas.map((esc) => ({
+      escalada_uid: esc.escalada_uid,
+      votos_grau: esc.votos_grau.map((v) => ({
+        autor_id_publico: v.autor_id_publico,
+        delta_grau: v.delta_grau !== undefined ? v.delta_grau : null,
+        grau_sugerido: v.grau_sugerido !== undefined ? v.grau_sugerido : null,
+        tipo_ascensao: nomeTipoAscensaoComunidade(v.tipo_ascensao),
+        criado_em: v.criado_em,
+      })),
+      comentarios: esc.comentarios.map((c) => ({
+        uid: c.uid,
+        autor_id_publico: c.autor_id_publico,
+        autor_nome_publico: c.autor_nome_publico,
+        autor_avatar_url: textoOuNulo(c.autor_avatar_url),
+        tipo_ascensao: nomeTipoAscensaoComunidade(c.tipo_ascensao),
+        texto: c.texto,
+        criado_em: c.criado_em,
+      })),
+      alertas_ativos: esc.alertas_ativos.map((a) => ({
+        uid: a.uid,
+        categoria: nomeCategoriaAlertaComunidade(a.categoria),
+        detalhe: textoOuNulo(a.detalhe),
+        autor_id_publico: a.autor_id_publico,
+        autor_nome_publico: a.autor_nome_publico,
+        criado_em: a.criado_em,
+        confirmadores_uids: a.confirmadores_uids,
+      })),
+    })),
   };
 
   return new TextEncoder().encode(serializarYaml(objeto));

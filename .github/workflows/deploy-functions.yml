@@ -58,7 +58,7 @@ jobs:
           - app-feedback
           - git-proxy
           - create-pr
-          - sincronizar-clima-picos
+          - atualizar-dados-dinamicos
           - processar-exclusoes-agendadas
 
     env:
@@ -135,6 +135,37 @@ jobs:
             supabase/functions/compartilhado/validador_cabecalhos_spdx_test.ts
           deno test -A --config supabase/functions/deno.json \
             "cloudflare/${{ matrix.worker }}/test/"
+
+  remover-funcao-legada-clima:
+    name: Remover Edge Function Legada (sincronizar-clima-picos)
+    needs:
+      - migrate-database
+      - deploy
+    if: github.event_name != 'pull_request' && needs.migrate-database.result == 'success' && needs.deploy.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      PROJECT_ID: ${{ secrets.SUPABASE_PROJECT_ID }}
+    steps:
+      - name: Setup Supabase CLI
+        uses: supabase/setup-cli@v3
+        with:
+          version: latest
+
+      - name: Remover sincronizar-clima-picos (idempotente)
+        run: |
+          SAIDA=$(supabase functions delete sincronizar-clima-picos --remote="$PROJECT_ID" --yes 2>&1) && {
+            echo "$SAIDA"
+            exit 0
+          }
+          echo "$SAIDA"
+          if echo "$SAIDA" | grep -qiE "not found|does not exist|404"; then
+            echo "Edge Function legada sincronizar-clima-picos já removida anteriormente."
+            exit 0
+          fi
+          echo "::error::Falha inesperada ao remover sincronizar-clima-picos."
+          exit 1
 
   smoke-pos-deploy-exclusao:
     name: Smoke Test Pós-Deploy Exclusão de Conta (Somente Leitura)

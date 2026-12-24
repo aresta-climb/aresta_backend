@@ -98,3 +98,14 @@ O sistema SHALL coletar as 24 rodadas diárias (`00Z..23Z`) do WeatherNext 3 (`0
 #### Scenario: Falha isolada de credencial, OAuth2 ou BigQuery e contabilização estrita de cota mensal em 80%
 - **WHEN** `GCP_WEATHERNEXT_SA_JSON` está ausente/malformado ou OAuth2/BigQuery falha (inclusive ausência simultânea de `totalBytesBilled` e `jobId` em resposta sem cache), ou quando a soma mensal de `totalBytesBilled` (incluindo fallback `GET /jobs/{jobId}`) atinge `>= 80%` de `1 TiB`
 - **THEN** em erro o sistema SHALL registrar `weathernext_3` como falha isolada com detalhe genérico (sem corpo bruto do BigQuery) e backoff exponencial sem abortar o tick nem afetar as outras 12 fontes; e ao atingir `80%` de `1 TiB` SHALL emitir alerta `warning` deduplicado ao Sentry (zerando na virada do mês UTC) sem pausar a coleta
+
+### Requirement: Orquestrador Dinâmico Unificado `atualizar-dados-dinamicos` e Fila de Picos Comunitários
+O sistema SHALL renomear em corte limpo a Edge Function, `supabase/config.toml` e o `pg_cron` (`3-59/10 * * * *`) de `sincronizar-clima-picos` para `atualizar-dados-dinamicos` (removendo a função antiga de forma idempotente no deploy), processando até `50` picos de `public.picos_comunidade_pendentes` antes das coletas climáticas pesadas sob `GuardaOrcamentoExecucao` e limpando a fila apenas pós-commit (`marcado_em <= marcado_em_lido`).
+
+#### Scenario: Processamento de picos comunitários pendentes e limpeza condicional anti-corrida pós-commit
+- **WHEN** existem picos em `public.picos_comunidade_pendentes` no início do tick e o índice R2 + estado do orquestrador são persistidos com sucesso
+- **THEN** o orquestrador SHALL processar o lote comunitário antes das fontes pesadas, reportar as métricas `comunidade_*` e `licenca_dinamico_publicada` na resposta JSON e remover da fila apenas linhas processadas sem erro com `marcado_em <= marcado_em_lido`
+
+#### Scenario: Falha ao publicar índice ou salvar estado preserva pendências na fila comunitária
+- **WHEN** a publicação de `v1/indice.binarypb` ou `salvarEstadoOrquestradorSupabase` falha após processar um pico comunitário
+- **THEN** o orquestrador SHALL NOT remover nenhum registro de `public.picos_comunidade_pendentes`, garantindo reprocessamento seguro no próximo ciclo

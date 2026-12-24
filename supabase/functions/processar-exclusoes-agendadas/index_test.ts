@@ -558,6 +558,7 @@ Deno.test("processar-exclusoes-agendadas: instancia clientes HTTP/SigV4 padrão 
         return new Response(
           JSON.stringify({
             paths: {
+              "/interacoes_comunidade": {},
               "/rpc/agendar_exclusao_minha_conta": {},
               "/rpc/cancelar_exclusao_minha_conta": {},
               "/rpc/purgar_conta_agendada": {},

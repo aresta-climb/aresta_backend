@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import {
+  ROTA_LISTAR_INTERACOES_COMUNIDADE,
+} from "../../../aresta_api/openapi/generated/ts/interacoes_comunidade.ts";
+import {
   ROTA_AGENDAR_EXCLUSAO_MINHA_CONTA,
   ROTA_CANCELAR_EXCLUSAO_MINHA_CONTA,
   ROTA_CONSULTAR_PERFIS,
@@ -18,13 +21,17 @@ export const LIMITE_CONTAS_POR_EXECUCAO = 100;
 
 const PREFIXO_REST_V1 = ROTA_OBTER_SCHEMA_OPENAPI_POSTGREST.replace(/\/$/, "");
 
-const RPCS_OBRIGATORIAS_OPENAPI = [
+const CAMINHOS_OBRIGATORIOS_OPENAPI = [
+  ROTA_LISTAR_INTERACOES_COMUNIDADE.slice(PREFIXO_REST_V1.length),
   ROTA_AGENDAR_EXCLUSAO_MINHA_CONTA.slice(PREFIXO_REST_V1.length),
   ROTA_CANCELAR_EXCLUSAO_MINHA_CONTA.slice(PREFIXO_REST_V1.length),
   ROTA_PURGAR_CONTA_AGENDADA.slice(PREFIXO_REST_V1.length),
 ] as const;
 
-const RPC_LEGADA_PROIBIDA_OPENAPI = "/rpc/excluir_minha_conta";
+const CAMINHOS_LEGADOS_PROIBIDOS_OPENAPI = [
+  "/rpc/excluir_minha_conta",
+  "/fila_interacoes",
+] as const;
 
 export interface ContaExclusaoVencida {
   user_id: string;
@@ -228,19 +235,19 @@ export class ClienteExclusoesSupabaseHttp
       );
     }
     const caminhos = documento.paths as Record<string, unknown>;
-    for (const rpcObrigatoria of RPCS_OBRIGATORIAS_OPENAPI) {
-      if (!Object.prototype.hasOwnProperty.call(caminhos, rpcObrigatoria)) {
+    for (const caminhoObrigatorio of CAMINHOS_OBRIGATORIOS_OPENAPI) {
+      if (!Object.prototype.hasOwnProperty.call(caminhos, caminhoObrigatorio)) {
         throw new Error(
-          `RPC obrigatória ausente no catálogo PostgREST: ${rpcObrigatoria}.`,
+          `Rota obrigatória ausente no catálogo PostgREST: ${caminhoObrigatorio}.`,
         );
       }
     }
-    if (
-      Object.prototype.hasOwnProperty.call(caminhos, RPC_LEGADA_PROIBIDA_OPENAPI)
-    ) {
-      throw new Error(
-        `RPC legada ${RPC_LEGADA_PROIBIDA_OPENAPI} ainda exposta no PostgREST (violação de corte limpo PEA-0036).`,
-      );
+    for (const caminhoLegado of CAMINHOS_LEGADOS_PROIBIDOS_OPENAPI) {
+      if (Object.prototype.hasOwnProperty.call(caminhos, caminhoLegado)) {
+        throw new Error(
+          `Rota legada ${caminhoLegado} ainda exposta no PostgREST (violação de corte limpo PEA-0036/PEA-0037).`,
+        );
+      }
     }
 
     // 3. Executa no-op de purgar_conta_agendada com UUID sentinela zero esperando estritamente false
