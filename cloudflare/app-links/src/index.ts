@@ -15,11 +15,8 @@ import {
   RespostaPurgarCacheVitrine,
 } from "../../../aresta_api/openapi/generated/ts/app_links.ts";
 import {
-  ROTA_ENVIAR_AVATAR_MIDIA_PERFIL,
-  ROTA_REMOVER_MIDIA_PERFIL,
-} from "../../../aresta_api/openapi/generated/ts/midia_perfil.ts";
-import {
   AmbienteMidiaPerfil,
+  ehRotaMidiaPerfil,
   processarRequisicaoMidiaPerfil,
 } from "./servico_midia_perfil_r2.ts";
 import {
@@ -578,10 +575,7 @@ export async function processarRequisicao(
   const url = new URL(req.url);
   const caminho = url.pathname;
 
-  if (
-    caminho === ROTA_ENVIAR_AVATAR_MIDIA_PERFIL ||
-    caminho === ROTA_REMOVER_MIDIA_PERFIL
-  ) {
+  if (ehRotaMidiaPerfil(caminho)) {
     return processarRequisicaoMidiaPerfil(req, env, ctx);
   }
 

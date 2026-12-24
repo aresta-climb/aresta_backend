@@ -173,7 +173,7 @@ Deno.test("validador_cabecalhos_spdx: escopo compartilhado em supabase/functions
   assertEquals(semSpdx, []);
 });
 
-for (const nomeFuncao of ["app-feedback", "git-proxy", "create-pr", "sincronizar-clima-picos"]) {
+for (const nomeFuncao of ["app-feedback", "git-proxy", "create-pr", "sincronizar-clima-picos", "processar-exclusoes-agendadas"]) {
   Deno.test(`validador_cabecalhos_spdx: escopo function ${nomeFuncao} possui cabecalho SPDX MPL-2.0`, async () => {
     const semSpdx = await validarCabecalhosSpdxRepositorio(
       `${RAIZ_REPOSITORIO}/supabase/functions/${nomeFuncao}`,
@@ -253,11 +253,14 @@ Deno.test("validador_cabecalhos_spdx: workflow deploy-functions.yml testa migrac
   );
   assert(idxTesteFunction > 0 && idxDeployFunction > idxTesteFunction);
 
-  // Deve testar todos os 5 Cloudflare Workers
+  // Deve testar todos os 6 Cloudflare Workers
   for (const worker of ["alertas", "app-links", "catalogo", "feedback", "fixalog", "previa"]) {
     assertStringIncludes(conteudoWorkflow, `- ${worker}`);
   }
   assertStringIncludes(conteudoWorkflow, 'cloudflare/${{ matrix.worker }}/test/');
+  assertStringIncludes(conteudoWorkflow, "- processar-exclusoes-agendadas");
+  assertStringIncludes(conteudoWorkflow, "smoke-pos-deploy-exclusao:");
+  assertStringIncludes(conteudoWorkflow, '{"dry_run":true}');
 
   // Deve manter supabase/config.toml sem chaves depreciadas no Supabase CLI v3+
   const conteudoConfigToml = await Deno.readTextFile(

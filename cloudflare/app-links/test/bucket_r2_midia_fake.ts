@@ -6,6 +6,7 @@ import {
   MetadadosHttpR2,
   ObjetoListadoR2,
   OpcoesEscritaR2,
+  OpcoesListagemR2,
   ResultadoListagemR2,
 } from "../src/servico_midia_perfil_r2.ts";
 
@@ -16,11 +17,13 @@ export interface RegistroArmazenadoR2Fake {
 
 /**
  * Fake determinístico em memória do binding Cloudflare R2 (`aresta-serving`)
- * para testes de upload, listagem por prefixo, exclusão em lote e falhas de I/O.
+ * para testes de upload, listagem paginada por prefixo/cursor lexicográfico,
+ * exclusão em lote e falhas de I/O.
  */
 export class BucketR2MidiaFake implements BucketR2MidiaPerfil {
   private readonly objetos = new Map<string, RegistroArmazenadoR2Fake>();
   public erroSimulado: Error | null = null;
+  public tamanhoPaginaListagem: number | null = null;
 
   async put(
     chave: string,
@@ -36,18 +39,32 @@ export class BucketR2MidiaFake implements BucketR2MidiaPerfil {
     });
   }
 
-  async list(opcoes: { prefix: string }): Promise<ResultadoListagemR2> {
+  async list(opcoes: OpcoesListagemR2): Promise<ResultadoListagemR2> {
     if (this.erroSimulado) {
       throw this.erroSimulado;
     }
-    const objects: ObjetoListadoR2[] = [];
+    const todos: ObjetoListadoR2[] = [];
     for (const [key, item] of this.objetos.entries()) {
-      if (key.startsWith(opcoes.prefix)) {
-        objects.push({ key, size: item.bytes.byteLength });
+      if (
+        key.startsWith(opcoes.prefix) &&
+        (opcoes.cursor === undefined || key > opcoes.cursor)
+      ) {
+        todos.push({ key, size: item.bytes.byteLength });
       }
     }
-    objects.sort((a, b) => a.key.localeCompare(b.key));
-    return { objects };
+    todos.sort((a, b) => (a.key < b.key ? -1 : 1));
+    if (
+      this.tamanhoPaginaListagem !== null &&
+      todos.length > this.tamanhoPaginaListagem
+    ) {
+      const pagina = todos.slice(0, this.tamanhoPaginaListagem);
+      return {
+        objects: pagina,
+        truncated: true,
+        cursor: pagina[pagina.length - 1].key,
+      };
+    }
+    return { objects: todos, truncated: false };
   }
 
   async delete(chaves: string | string[]): Promise<void> {

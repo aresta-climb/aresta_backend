@@ -54,6 +54,10 @@
       "zone_name": "arestaclimb.com"
     },
     {
+      "pattern": "serving.arestaclimb.com/api/v1/admin/perfil/*",
+      "zone_name": "arestaclimb.com"
+    },
+    {
       "pattern": "waha.arestaclimb.com/robots.txt",
       "zone_name": "arestaclimb.com"
     },

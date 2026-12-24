@@ -989,4 +989,26 @@ Deno.test("worker app-links: roteia PUT e DELETE de /api/v1/perfil/midia* para o
   );
   assertEquals(resDel.status, 200);
   assertEquals((await resDel.json()).arquivos_removidos, 1);
+
+  const tokenAdmin = "token-admin-aresta-r2-super-seguro-32-chars-ok";
+  await bucket.put("perfil/hv7YWgTBQGyWOX/avatar.webp", webp);
+
+  const resAdminSaude = await processarRequisicao(
+    new Request("https://serving.arestaclimb.com/api/v1/admin/perfil/saude", {
+      method: "GET",
+      headers: { Authorization: `Bearer ${tokenAdmin}` },
+    }),
+    { SERVING_BUCKET: bucket, ARESTA_ADMIN_MIDIA_TOKEN: tokenAdmin },
+  );
+  assertEquals(resAdminSaude.status, 200);
+
+  const resAdminDel = await processarRequisicao(
+    new Request("https://serving.arestaclimb.com/api/v1/admin/perfil/hv7YWgTBQGyWOX/midia", {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${tokenAdmin}` },
+    }),
+    { SERVING_BUCKET: bucket, ARESTA_ADMIN_MIDIA_TOKEN: tokenAdmin },
+  );
+  assertEquals(resAdminDel.status, 200);
+  assertEquals((await resAdminDel.json()).arquivos_removidos, 1);
 });
