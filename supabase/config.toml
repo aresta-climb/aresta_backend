@@ -435,3 +435,9 @@ enabled = true
 verify_jwt = false
 import_map = "./functions/sincronizar-clima-picos/deno.json"
 entrypoint = "./functions/sincronizar-clima-picos/index.ts"
+
+[functions.processar-exclusoes-agendadas]
+enabled = true
+verify_jwt = false
+import_map = "./functions/processar-exclusoes-agendadas/deno.json"
+entrypoint = "./functions/processar-exclusoes-agendadas/index.ts"

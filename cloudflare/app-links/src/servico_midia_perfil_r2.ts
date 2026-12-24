@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import {
+  CODIGO_ERRO_CONTA_EXCLUSAO_AGENDADA,
   LIMITE_BYTES_AVATAR_WEBP,
   URL_CDN_SERVING_PERFIL,
   construirChaveR2MidiaPerfil,
@@ -36,6 +37,11 @@ export interface OpcoesEscritaR2 {
   httpMetadata?: MetadadosHttpR2;
 }
 
+export interface OpcoesListagemR2 {
+  prefix: string;
+  cursor?: string;
+}
+
 export interface ObjetoListadoR2 {
   key: string;
   size: number;
@@ -43,6 +49,8 @@ export interface ObjetoListadoR2 {
 
 export interface ResultadoListagemR2 {
   objects: ObjetoListadoR2[];
+  truncated?: boolean;
+  cursor?: string;
 }
 
 export interface BucketR2MidiaPerfil {
@@ -51,12 +59,26 @@ export interface BucketR2MidiaPerfil {
     valor: Uint8Array,
     opcoes?: OpcoesEscritaR2,
   ): Promise<unknown>;
-  list(opcoes: { prefix: string }): Promise<ResultadoListagemR2>;
+  list(opcoes: OpcoesListagemR2): Promise<ResultadoListagemR2>;
   delete(chaves: string | string[]): Promise<void>;
 }
 
+/**
+ * Estado retornado pela consulta RLS em `public.perfis` para um JWT Bearer.
+ */
+export type ResultadoVerificacaoPerfilSupabase =
+  | { status: "ativo"; autorIdPublico: string }
+  | {
+      status: "exclusao_agendada";
+      autorIdPublico: string;
+      exclusaoAgendadaEm: string;
+    }
+  | { status: "nao_autorizado" };
+
 export interface VerificadorPerfilSupabase {
-  resolverAutorIdPublicoAutenticado(tokenBearer: string): Promise<string | null>;
+  verificarPerfilAutenticado(
+    tokenBearer: string,
+  ): Promise<ResultadoVerificacaoPerfilSupabase>;
 }
 
 export interface AmbienteMidiaPerfil {
@@ -68,6 +90,7 @@ export interface AmbienteMidiaPerfil {
   verificadorPerfil?: VerificadorPerfilSupabase;
 }
 
+const NOME_SERVICO_SENTRY_MIDIA = "cloudflare-app-links-midia-perfil";
 const CHAVE_PUBLICA_SUPABASE_PADRAO =
   "sb_publishable_dHPpa5I1hOmKQ9RiNcaXWA_TP5edNam";
 
@@ -82,9 +105,20 @@ export const cabecalhosCorsMidiaPerfil = {
 };
 
 /**
+ * Indica se o `pathname` corresponde a uma rota de mídia de perfil autenticada do titular.
+ */
+export function ehRotaMidiaPerfil(caminho: string): boolean {
+  return (
+    caminho === ROTA_ENVIAR_AVATAR_MIDIA_PERFIL ||
+    caminho === ROTA_REMOVER_MIDIA_PERFIL
+  );
+}
+
+/**
  * Consulta `public.perfis` no PostgREST repassando o JWT do usuário para que a
- * política de RLS (`auth.uid() = user_id`) devolva apenas o `autor_id_publico`
- * pertencente ao titular autenticado, sem necessidade de `service_role`.
+ * política de RLS (`auth.uid() = user_id`) devolva o `autor_id_publico` e o estado
+ * de carência (`exclusao_agendada_em`) do titular autenticado.
+ * Falhas `5xx` do Supabase são propagadas como exceção para resposta `502` + Sentry.
  */
 export class VerificadorPerfilSupabaseHttp implements VerificadorPerfilSupabase {
   private readonly urlSupabase: string;
@@ -98,10 +132,11 @@ export class VerificadorPerfilSupabaseHttp implements VerificadorPerfilSupabase 
     this.chavePublica = chavePublica.trim();
   }
 
-  async resolverAutorIdPublicoAutenticado(
+  async verificarPerfilAutenticado(
     tokenBearer: string,
-  ): Promise<string | null> {
-    const uri = `${this.urlSupabase}${ROTA_CONSULTAR_PERFIS}?select=autor_id_publico&limit=1`;
+  ): Promise<ResultadoVerificacaoPerfilSupabase> {
+    const uri =
+      `${this.urlSupabase}${ROTA_CONSULTAR_PERFIS}?select=autor_id_publico,exclusao_agendada_em&limit=1`;
     const resposta = await fetch(uri, {
       method: "GET",
       headers: {
@@ -110,25 +145,42 @@ export class VerificadorPerfilSupabaseHttp implements VerificadorPerfilSupabase 
         Accept: "application/json",
       },
     });
+    if (resposta.status >= 500) {
+      throw new Error(
+        `Supabase PostgREST indisponível ao verificar perfil (HTTP ${resposta.status}).`,
+      );
+    }
     if (!resposta.ok) {
-      return null;
+      return { status: "nao_autorizado" };
     }
     const corpo = (await resposta.json()) as Array<{
       autor_id_publico?: unknown;
+      exclusao_agendada_em?: unknown;
     }>;
     if (!Array.isArray(corpo) || corpo.length === 0) {
-      return null;
+      return { status: "nao_autorizado" };
     }
     const id = corpo[0]?.autor_id_publico;
     if (typeof id !== "string" || !validarAutorIdPublico(id)) {
-      return null;
+      return { status: "nao_autorizado" };
     }
-    return id;
+    const exclusaoEm = corpo[0]?.exclusao_agendada_em;
+    if (typeof exclusaoEm === "string" && exclusaoEm.trim().length > 0) {
+      return {
+        status: "exclusao_agendada",
+        autorIdPublico: id,
+        exclusaoAgendadaEm: exclusaoEm,
+      };
+    }
+    return { status: "ativo", autorIdPublico: id };
   }
 }
 
 function responderJsonMidia(
-  corpo: RespostaUploadMidiaPerfil | RespostaRemocaoMidiaPerfil | ErroMidiaPerfil,
+  corpo:
+    | RespostaUploadMidiaPerfil
+    | RespostaRemocaoMidiaPerfil
+    | ErroMidiaPerfil,
   status: number,
   cabecalhosExtras?: Record<string, string>,
 ): Response {
@@ -173,8 +225,39 @@ function obterVerificadorPerfil(
 }
 
 /**
- * Processa `PUT /api/v1/perfil/midia/avatar.webp` e `DELETE /api/v1/perfil/midia`
- * gravando e limpando diretamente no bucket R2 `aresta-serving` (`SERVING_BUCKET`).
+ * Remove integralmente todos os objetos sob `perfil/{autor_id_publico}/` no R2,
+ * percorrendo todas as páginas (`truncated`/`cursor`) até esvaziar o prefixo.
+ */
+async function removerTodosArquivosPerfilNoR2(
+  bucket: BucketR2MidiaPerfil,
+  autorIdPublico: string,
+): Promise<number> {
+  const prefixo = construirPrefixoR2MidiaPerfil(autorIdPublico);
+  let cursor: string | undefined = undefined;
+  let totalRemovidos = 0;
+
+  while (true) {
+    const listagem = await bucket.list(
+      cursor === undefined ? { prefix: prefixo } : { prefix: prefixo, cursor },
+    );
+    const chaves = listagem.objects.map((o) => o.key);
+    if (chaves.length > 0) {
+      await bucket.delete(chaves);
+      totalRemovidos += chaves.length;
+    }
+    if (!listagem.truncated) {
+      break;
+    }
+    cursor = listagem.cursor;
+  }
+
+  return totalRemovidos;
+}
+
+/**
+ * Processa as rotas de mídia de perfil do titular autenticado
+ * (`PUT /api/v1/perfil/midia/avatar.webp` e `DELETE /api/v1/perfil/midia`)
+ * no bucket R2 `aresta-serving` (`SERVING_BUCKET`).
  */
 export async function processarRequisicaoMidiaPerfil(
   req: Request,
@@ -229,10 +312,10 @@ export async function processarRequisicaoMidiaPerfil(
   }
 
   try {
-    const autorIdPublico = await obterVerificadorPerfil(
+    const verificacao = await obterVerificadorPerfil(
       env,
-    ).resolverAutorIdPublicoAutenticado(tokenBearer);
-    if (!autorIdPublico) {
+    ).verificarPerfilAutenticado(tokenBearer);
+    if (verificacao.status === "nao_autorizado") {
       return responderJsonMidia(
         {
           erro: "nao_autorizado",
@@ -242,6 +325,17 @@ export async function processarRequisicaoMidiaPerfil(
         401,
       );
     }
+    if (verificacao.status === "exclusao_agendada") {
+      return responderJsonMidia(
+        {
+          erro: CODIGO_ERRO_CONTA_EXCLUSAO_AGENDADA,
+          mensagem:
+            "Conta agendada para exclusão não pode alterar ou remover mídia de perfil.",
+        },
+        403,
+      );
+    }
+    const autorIdPublico = verificacao.autorIdPublico;
 
     if (caminho === ROTA_ENVIAR_AVATAR_MIDIA_PERFIL) {
       const contentLength = Number(req.headers.get("Content-Length") ?? "0");
@@ -309,16 +403,14 @@ export async function processarRequisicaoMidiaPerfil(
       );
     }
 
-    const prefixo = construirPrefixoR2MidiaPerfil(autorIdPublico);
-    const listagem = await env.SERVING_BUCKET.list({ prefix: prefixo });
-    const chaves = listagem.objects.map((o) => o.key);
-    if (chaves.length > 0) {
-      await env.SERVING_BUCKET.delete(chaves);
-    }
+    const totalRemovidos = await removerTodosArquivosPerfilNoR2(
+      env.SERVING_BUCKET,
+      autorIdPublico,
+    );
     return responderJsonMidia(
       {
         autor_id_publico: autorIdPublico,
-        arquivos_removidos: chaves.length,
+        arquivos_removidos: totalRemovidos,
       },
       200,
     );
@@ -327,7 +419,7 @@ export async function processarRequisicaoMidiaPerfil(
       erro,
       {
         dsn: env.SENTRY_DSN,
-        servico: "cloudflare-app-links-midia-perfil",
+        servico: NOME_SERVICO_SENTRY_MIDIA,
         requisicao: req,
         contextoExecucao: ctx,
       },

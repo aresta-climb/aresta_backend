@@ -24,6 +24,7 @@ jobs:
           - git-proxy
           - create-pr
           - sincronizar-clima-picos
+          - processar-exclusoes-agendadas
 
     steps:
       - uses: actions/checkout@v7
@@ -116,6 +117,40 @@ jobs:
             -v "$PWD/gcp/vm-servicos/Caddyfile:/etc/caddy/Caddyfile:ro" \
             caddy:2-alpine caddy validate --config /etc/caddy/Caddyfile
 
+  smoke-exclusao-conta-docker:
+    name: Smoke Test Exclusão de Conta (Supabase Docker)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Setup Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Setup Supabase CLI
+        uses: supabase/setup-cli@v3
+        with:
+          version: v3.8.0
+
+      - name: Iniciar Supabase Local e Executar Smoke Test de Exclusão
+        run: |
+          supabase start -x studio,realtime,imgproxy,mailpit,logflare,vector,supavisor,edge-runtime,postgres-meta
+          eval "$(supabase status -o env)"
+          SUPABASE_URL="$API_URL" \
+          SUPABASE_ANON_KEY="${ANON_KEY:-$PUBLISHABLE_KEY}" \
+          SUPABASE_SERVICE_ROLE_KEY="${SERVICE_ROLE_KEY:-$SECRET_KEY}" \
+          SUPABASE_DB_URL="$DB_URL" \
+            deno test -A --config supabase/functions/deno.json \
+              supabase/tests/smoke_exclusao_conta_docker_test.ts
+
+      - name: Encerrar Supabase Local
+        if: always()
+        run: supabase stop --no-backup || true
+
   validacao-geral:
     name: Validação Geral do Backend (PR)
     runs-on: ubuntu-latest
@@ -125,6 +160,7 @@ jobs:
       - testar-supabase-functions
       - testar-cloudflare-workers
       - testar-gcp-infra
+      - smoke-exclusao-conta-docker
     if: always()
     steps:
       - name: Verificar Resultado de Todos os Jobs
@@ -133,9 +169,10 @@ jobs:
           RES_FN: ${{ needs.testar-supabase-functions.result }}
           RES_WK: ${{ needs.testar-cloudflare-workers.result }}
           RES_GCP: ${{ needs.testar-gcp-infra.result }}
+          RES_SMOKE: ${{ needs.smoke-exclusao-conta-docker.result }}
         run: |
-          echo "governanca=$RES_GOV | supabase-functions=$RES_FN | cloudflare-workers=$RES_WK | gcp-infra=$RES_GCP"
-          if [ "$RES_GOV" != "success" ] || [ "$RES_FN" != "success" ] || [ "$RES_WK" != "success" ] || [ "$RES_GCP" != "success" ]; then
+          echo "governanca=$RES_GOV | supabase-functions=$RES_FN | cloudflare-workers=$RES_WK | gcp-infra=$RES_GCP | smoke-exclusao=$RES_SMOKE"
+          if [ "$RES_GOV" != "success" ] || [ "$RES_FN" != "success" ] || [ "$RES_WK" != "success" ] || [ "$RES_GCP" != "success" ] || [ "$RES_SMOKE" != "success" ]; then
             echo "::error::Uma ou mais checagens obrigatórias do backend falharam."
             exit 1
           fi

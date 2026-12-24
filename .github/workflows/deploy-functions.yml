@@ -59,6 +59,7 @@ jobs:
           - git-proxy
           - create-pr
           - sincronizar-clima-picos
+          - processar-exclusoes-agendadas
 
     env:
       SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
@@ -134,3 +135,35 @@ jobs:
             supabase/functions/compartilhado/validador_cabecalhos_spdx_test.ts
           deno test -A --config supabase/functions/deno.json \
             "cloudflare/${{ matrix.worker }}/test/"
+
+  smoke-pos-deploy-exclusao:
+    name: Smoke Test Pós-Deploy Exclusão de Conta (Somente Leitura)
+    needs:
+      - migrate-database
+      - deploy
+    if: github.event_name != 'pull_request' && needs.migrate-database.result == 'success' && needs.deploy.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      PROJECT_ID: ${{ secrets.SUPABASE_PROJECT_ID }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+    steps:
+      - name: Auditar saúde de processar-exclusoes-agendadas (dry_run)
+        run: |
+          if [ -z "$PROJECT_ID" ] || [ -z "$SUPABASE_SERVICE_ROLE_KEY" ]; then
+            echo "::error::Secrets SUPABASE_PROJECT_ID ou SUPABASE_SERVICE_ROLE_KEY ausentes."
+            exit 1
+          fi
+          CORPO=$(mktemp)
+          HTTP_STATUS=$(curl -sS -o "$CORPO" -w "%{http_code}" \
+            -X POST "https://${PROJECT_ID}.supabase.co/functions/v1/processar-exclusoes-agendadas" \
+            -H "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}" \
+            -H "Content-Type: application/json" \
+            -d '{"dry_run":true}')
+          echo "HTTP $HTTP_STATUS"
+          cat "$CORPO"
+          echo ""
+          if [ "$HTTP_STATUS" -ne 200 ] || ! grep -q '"modo":"saude"' "$CORPO"; then
+            echo "::error::Smoke test pós-deploy de processar-exclusoes-agendadas falhou."
+            exit 1
+          fi

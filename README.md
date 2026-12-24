@@ -11,11 +11,12 @@ Este repositório contém a infraestrutura de backend e as Edge Functions do **A
    - `app-feedback`: Processamento seguro de relatórios, capturas de tela e diagnósticos do app móvel (com validação via Firebase App Check) para abertura de Issues no GitHub e persistência restrita no Supabase.
 3. **Clima Regional, Incêndios, Altimetria SRTM, Malha Viária e Contas/Comunidade**:
    - `sincronizar-clima-picos`: Coletor servidor-a-servidor acionado a cada 10 minutos (`3-59/10 * * * *` via `pg_cron` + `pg_net`) que funde observações físicas — radar Doppler (`RainViewer`), pluviômetros (`CEMADEN`, com cache diário de cadastro em `cache_cadastro_cemaden` e histórico em `historico_chuva_picos`), focos termais (`NASA FIRMS` / `INPE`), previsões multimodelo (`Open-Meteo` via proxy dedicado na VM GCP + `Met Norway`), alertas `INMET`, satélite `PARDIG-NRT`, altimetria DEM `30m` (`NASA SRTM`) e rodovias pavimentadas (`OpenStreetMap`), publicando `v1/indice.binarypb` e `v1/picos/{pico_id}/previsao.binarypb` no Cloudflare R2 (`dinamico.arestaclimb.com`, contratos em `aresta_api/openapi/{clima,clima_dinamico}.yaml`).
-   - Esquemas PostgreSQL/RLS e PowerSync (`supabase/migrations/` e `supabase/powersync_sync_rules.yaml`): tabelas `perfis`, `cadenas`, `fila_interacoes`, bucket `avatars` e RPC `excluir_minha_conta` (contratos em `aresta_api/openapi/{perfil,caderneta,interacoes_comunidade}.yaml`).
+   - `processar-exclusoes-agendadas`: Orquestrador diário (`15 4 * * *` via `pg_cron` + `pg_net` + Vault) que processa contas com carência de exclusão de 7 dias vencida (PEA-0036): limpa mídia no Cloudflare R2 diretamente via API S3 privada assinada com AWS SigV4 (sem rotas `/admin` expostas em Workers), executa `purgar_conta_agendada` transacionalmente (removendo contribuições e preservando encerramentos de alertas alheios sob o sentinela neutro `Sistema`), e envia e-mail transacional localizado (9 idiomas oficiais de `aresta_api/idiomas_oficiais`) via Resend (`conta@arestaclimb.com`). Suporta `{"dry_run": true}` para auditoria de saúde pós-deploy somente-leitura.
+   - Esquemas PostgreSQL/RLS e PowerSync (`supabase/migrations/` e `supabase/powersync_sync_rules.yaml`): tabelas `perfis` (com `exclusao_agendada_em` e `idioma_preferido`), `cadenas`, `fila_interacoes`, helpers privados em `interno.*` e RPCs `agendar_exclusao_minha_conta`, `cancelar_exclusao_minha_conta` e `purgar_conta_agendada` (contratos em `aresta_api/openapi/{perfil,perfil_admin,caderneta,interacoes_comunidade}.yaml`).
 4. **Cloudflare Workers em Borda (`cloudflare/`)**:
    - `catalogo` (`catalogo.arestaclimb.com`): Sincronização incremental (Delta Squash) do catálogo SQLite (`catalogo.db`) via Cloudflare D1.
    - `feedback` (`feedback.arestaclimb.com`): Proxy com cache imutável para anexos de feedback e redirecionamento para diagnóstico no Supabase.
-   - `app-links` (`aresta.cc` e `arestaclimb.com/croquis*`): Verificação de Android App Links / iOS Universal Links (`.well-known`), redirecionamento `301` de links curtos preservando CGI args/UTMs e vitrine web SSR indexável (Mapão nacional, `/croquis/busca.json`, `/croquis/sitemap.xml`, teasers hierárquicos com OpenGraph e telemetria Umami).
+   - `app-links` (`aresta.cc`, `arestaclimb.com/croquis*` e `serving.arestaclimb.com/api/v1/perfil/midia*`): Verificação de Android App Links / iOS Universal Links (`.well-known`), redirecionamento `301` de links curtos preservando CGI args/UTMs, vitrine web SSR indexável e API de mídia de perfil autenticada do titular no R2 (bloqueio `403 CONTA_EXCLUSAO_AGENDADA` em carência; zero rotas `/admin` públicas).
    - `previa` (`previa.arestaclimb.com`): Proxy de artefatos de prévia de Pull Requests e túnel WebSocket do Editor Desktop.
    - `alertas` (`alertas.arestaclimb.com`): Roteador central de webhooks assinados (Sentry e GitHub) com classificação automática de ambiente (`DEV`, `TESTE`, `PRODUÇÃO`), promoção monotônica (*High-Water Mark*) de Issues e cores de labels no GitHub, notificações push móveis imediatas em 3 tópicos dedicados no `ntfy` (`ntfy.arestaclimb.com`: `incidentes-prod`, `bugs-pre-prod` e `comunidade-e-prs`), 3 canais somente-leitura no Discord e fallback automático via Resend (`contato@arestaclimb.com`) + fila no Cloudflare KV.
      - 📱 **[Guia: Como acompanhar alertas, bugs e feedbacks no celular (`docs/acompanhamento_alertas_celular.md`)](docs/acompanhamento_alertas_celular.md)**
@@ -44,8 +45,10 @@ supabase/
     ├── compartilhado/           # Bibliotecas modulares e autocontidas (Library-First)
     ├── git-proxy/               # Função de proxy Git Smart HTTP
     ├── create-pr/               # Função de criação de Pull Requests
-    ├── app-feedback/            # Função de recebimento de feedbacks In-App
-    └── sincronizar-clima-picos/ # Coletor periódico (10 min) de clima, fogo, altimetria SRTM e malha viária
+    ├── app-feedback/                  # Função de recebimento de feedbacks In-App
+    ├── processar-exclusoes-agendadas/ # Job diário de purga pós-carência de 7 dias e e-mail localizado (PEA-0036)
+    └── sincronizar-clima-picos/       # Coletor periódico (10 min) de clima, fogo, altimetria SRTM e malha viária
+└── tests/                             # Smoke tests presubmit em Supabase Docker real (`smoke_exclusao_conta_docker_test.ts`)
 ```
 
 ---
@@ -84,7 +87,10 @@ As Edge Functions utilizam as seguintes variáveis de ambiente:
 * `GITHUB_BOT_TOKEN`: **(Obrigatório em `git-proxy`/`create-pr`)** Token de acesso pessoal ou de GitHub App com permissão de escrita (`Contents: Read & Write`, `Pull Requests: Read & Write`) no repositório `aresta-climb/aresta_db`.
 * `SENTRY_DSN`: **(Obrigatório em produção)** DSN de ingestão HTTP Envelope do Sentry usado por todas as Supabase Edge Functions e Cloudflare Workers (`relator_sentry.ts`) para reporte imediato de falhas críticas e alertas deduplicados de contingência.
 * `NASA_FIRMS_MAP_KEY`: **(Produção — `sincronizar-clima-picos`)** Chave da API NASA FIRMS para consulta direta aos 3 satélites polares `VIIRS 375m` (`SNPP`, `NOAA-20` e `NOAA-21`), com contingência monitorada para o catálogo diário `INPE BDQueimadas`.
-* `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY`: **(Automáticos)** Injetadas automaticamente pelo runtime do Supabase nas Edge Functions.
+* `R2_SERVING_ACCOUNT_ID` / `R2_SERVING_ACCESS_KEY_ID` / `R2_SERVING_SECRET_ACCESS_KEY`: **(Obrigatórios — `processar-exclusoes-agendadas`)** Credenciais S3 (AWS SigV4) do token R2 dedicado para remoção privada de mídias em `perfil/{autor_id_publico}/` no bucket `aresta-serving` (`R2_BUCKET_SERVING`, opcional).
+* `R2_SERVING_ENDPOINT_URL` / `RESEND_API_URL`: **(Opcionais — somente testes/smoke locais)** Sobrescrevem o endpoint S3 do R2 e da API Resend na Edge Function `processar-exclusoes-agendadas`.
+* `RESEND_API_KEY`: **(Obrigatório — `processar-exclusoes-agendadas`)** Chave dedicada do Resend (*Sending access* em `arestaclimb.com`) para envio dos e-mails transacionais de confirmação de exclusão de conta (`conta@arestaclimb.com`).
+* `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY`: **(Automáticos)** Injetadas automaticamente pelo runtime do Supabase nas Edge Functions (e também configuradas no Supabase Vault como `supabase_url` e `service_role_key` para o `pg_cron` diário).
 
 ---
 
