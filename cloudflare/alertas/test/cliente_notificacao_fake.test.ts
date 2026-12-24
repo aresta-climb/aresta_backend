@@ -257,6 +257,57 @@ Deno.test("ClienteGithubAppFake: registra criacao e sincronizacao de issues e pe
   assertEquals(githubFake.deveFalhar, false);
 });
 
+Deno.test("ClienteGithubAppFake: definirFalhaStepsWorkflowRun falha isoladamente a consulta de steps sem impedir abertura de issue", async () => {
+  const githubFake = new ClienteGithubAppFake();
+  githubFake.definirFalhaStepsWorkflowRun("HTTP 502 ao consultar jobs", 502);
+
+  const resSteps = await githubFake.obterStepsFalhosWorkflowRun({
+    clientId: "client-id",
+    privateKey: "private-key",
+    installationId: "12345",
+    repositorio: "aresta-climb/aresta_db",
+    runId: 777,
+  });
+  assertEquals(resSteps.sucesso, false);
+  assertEquals(resSteps.statusHttp, 502);
+  assertEquals(resSteps.erro, "HTTP 502 ao consultar jobs");
+  assertEquals(resSteps.nomesStepsFalhos, []);
+
+  const resIssue = await githubFake.criarIssueEmergencia({
+    clientId: "client-id",
+    privateKey: "private-key",
+    installationId: "12345",
+    repositorio: "aresta-climb/aresta_db",
+    titulo: "Issue de Teste",
+    corpo: "Corpo de Teste",
+    labels: ["emergencia"],
+  });
+  assertEquals(resIssue.sucesso, true);
+
+  githubFake.definirFalhaStepsWorkflowRun(null);
+  githubFake.definirStepsFalhosWorkflowRun(777, ["[VALIDACAO_PR] Recusa"]);
+  const resStepsOk = await githubFake.obterStepsFalhosWorkflowRun({
+    clientId: "client-id",
+    privateKey: "private-key",
+    installationId: "12345",
+    repositorio: "aresta-climb/aresta_db",
+    runId: 777,
+  });
+  assertEquals(resStepsOk.sucesso, true);
+  assertEquals(resStepsOk.nomesStepsFalhos, ["[VALIDACAO_PR] Recusa"]);
+
+  githubFake.definirFalhaStepsWorkflowRun("erro temporario", 500);
+  githubFake.limpar();
+  const resAposLimpar = await githubFake.obterStepsFalhosWorkflowRun({
+    clientId: "client-id",
+    privateKey: "private-key",
+    installationId: "12345",
+    repositorio: "aresta-climb/aresta_db",
+    runId: 777,
+  });
+  assertEquals(resAposLimpar.sucesso, true);
+});
+
 Deno.test("ClienteGithubAppFake: fecha issues operacionais abertas por titulo com comentario de resolucao e simula falha", async () => {
   const githubFake = new ClienteGithubAppFake();
   await githubFake.criarIssueEmergencia({

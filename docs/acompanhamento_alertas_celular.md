@@ -61,7 +61,7 @@ Cada notificação enviada pelo `aresta-alertas-worker` já calibra automaticame
 
 | Prioridade `ntfy` | Comportamento no Celular | Quando é usada |
 |---|---|---|
-| **5 (Máxima / Urgente)** | Alarme forte, vibração longa e destaque persistente | `🚨 [PROD • FATAL]`, spikes de erro e falha crítica no `deploy.yml` / validadores de PR |
+| **5 (Máxima / Urgente)** | Alarme forte, vibração longa e destaque persistente | `🚨 [PROD • FATAL]`, spikes de erro e falha crítica no `deploy.yml`, `monitor-release-editor.yml` (`Monitor de Release do Editor` na `main`) ou erro interno em validadores de PR |
 | **4 (Alta)** | Som destacado e pop-up na tela | `🔴 [PROD • ERRO]` e demais falhas de CI/Deploy em `main` ou tags |
 | **3 (Padrão)** | Bip padrão de notificação | `🟠 [TESTE • FATAL]`, `🟡 [TESTE • ERRO]`, feedbacks de usuários e novos PRs |
 | **2 (Baixa / Silenciosa)** | **Apenas push visual** na barra de notificações (sem som nem vibração) | `⚪ [DEV • FATAL]`, `⚪ [DEV • ERRO]` e `🤖 [CAOS • ...]` |

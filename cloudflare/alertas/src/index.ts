@@ -1497,31 +1497,31 @@ function ehBranchProducaoOuRelease(branch: string): boolean {
   return branch === "main" || branch === "master" || branch.startsWith("v");
 }
 
-const STEPS_RECUSA_LEGITIMA_PR = new Set([
-  "Run Validator",
-  "Checagem de Qualidade de Código (Ruff)",
-  "Verificar Formatação e Linting (Ruff)",
-  "Run Pytest",
-  "Aguardar e Validar Checagens do Pull Request",
-  "Aguardar e Verificar Check do DCO",
-  "Validar Declaração no Corpo do Pull Request",
-]);
+const PREFIXO_STEP_VALIDACAO_PR = "[VALIDACAO_PR]";
 
-function ehWorkflowDeployArestaDb(
+function ehWorkflowCriticoArestaDb(
   repositorio: string,
   nomeWorkflow: string,
   caminhoWorkflow: string,
+  branch: string,
 ): boolean {
   if (repositorio !== "aresta-climb/aresta_db") {
     return false;
   }
   const caminhoNormalizado = caminhoWorkflow.toLowerCase();
-  return (
+  const ehDeploy =
     caminhoNormalizado.endsWith("/deploy.yml") ||
     caminhoNormalizado === "deploy.yml" ||
     nomeWorkflow === "Deploy para Cloudflare R2 e D1" ||
-    nomeWorkflow === "Compilar e Publicar Catálogo R2"
-  );
+    nomeWorkflow === "Compilar e Publicar Catálogo R2";
+  if (ehDeploy) {
+    return true;
+  }
+  const ehMonitorRelease =
+    caminhoNormalizado.endsWith("/monitor-release-editor.yml") ||
+    caminhoNormalizado === "monitor-release-editor.yml" ||
+    nomeWorkflow === "Monitor de Release do Editor";
+  return ehMonitorRelease && ehBranchProducaoOuRelease(branch);
 }
 
 function ehWorkflowPrArestaDb(
@@ -1612,16 +1612,22 @@ async function classificarWebhookGithub(
       return null;
     }
 
-    const ehDeployDb = ehWorkflowDeployArestaDb(repositorio, nomeWorkflow, caminhoWorkflow);
+    const ehCriticoDb = ehWorkflowCriticoArestaDb(
+      repositorio,
+      nomeWorkflow,
+      caminhoWorkflow,
+      branch,
+    );
     const ehPrDb = ehWorkflowPrArestaDb(repositorio, nomeWorkflow, caminhoWorkflow);
     const ehFalhaGeralBranchCritica =
       conclusao === "failure" && ehBranchProducaoOuRelease(branch);
 
-    if (!ehDeployDb && !ehPrDb && !ehFalhaGeralBranchCritica) {
+    if (!ehCriticoDb && !ehPrDb && !ehFalhaGeralBranchCritica) {
       return null;
     }
 
     let nomesStepsFalhos: string[] = [];
+    let erroConsultaSteps = "";
     const clienteGithub = obterClienteGithubApp(env);
     const runId = execucao?.id;
 
@@ -1635,25 +1641,66 @@ async function classificarWebhookGithub(
       });
       if (resSteps.sucesso) {
         nomesStepsFalhos = resSteps.nomesStepsFalhos;
+      } else {
+        erroConsultaSteps = resSteps.erro || `HTTP ${resSteps.statusHttp}`;
+        await relatarErroSentry(
+          new Error(
+            `Falha ao consultar steps falhos de workflow no GitHub (${repositorio})`,
+          ),
+          {
+            dsn: env.SENTRY_DSN,
+            servico: "aresta-alertas-worker",
+            nivel: "error",
+            tags: {
+              etapa: "obter_steps_workflow_run",
+              repositorio,
+              status_http: String(resSteps.statusHttp),
+            },
+            extras: { repositorio, runId, nomeWorkflow, branch, erro: erroConsultaSteps },
+          },
+          env.relatorSentry ?? relatorSentryPadrao,
+        );
       }
+    } else if (ehPrDb && runId !== undefined) {
+      erroConsultaSteps = "cliente GitHub App não configurado";
+      await relatarErroSentry(
+        new Error(
+          `Cliente GitHub App ausente ao consultar steps do workflow de PR '${nomeWorkflow}' em ${repositorio}`,
+        ),
+        {
+          dsn: env.SENTRY_DSN,
+          servico: "aresta-alertas-worker",
+          nivel: "error",
+          tags: {
+            etapa: "obter_steps_workflow_run",
+            repositorio,
+            status_http: "sem_cliente",
+          },
+          extras: { repositorio, runId, nomeWorkflow, branch },
+        },
+        env.relatorSentry ?? relatorSentryPadrao,
+      );
     }
 
     const resumoSteps = nomesStepsFalhos.length > 0
       ? nomesStepsFalhos.join(", ")
-      : conclusao;
+      : erroConsultaSteps
+        ? `${conclusao} (falha ao consultar steps: ${erroConsultaSteps})`
+        : conclusao;
 
     if (ehPrDb) {
       const apenasRecusaLegitima =
         conclusao !== "startup_failure" &&
+        conclusao !== "timed_out" &&
         nomesStepsFalhos.length > 0 &&
-        nomesStepsFalhos.every((nome) => STEPS_RECUSA_LEGITIMA_PR.has(nome));
+        nomesStepsFalhos.every((nome) => nome.startsWith(PREFIXO_STEP_VALIDACAO_PR));
       if (apenasRecusaLegitima) {
         return null;
       }
     }
 
-    const ehCriticoP0 = ehDeployDb || ehPrDb;
-    const prefixoTitulo = ehDeployDb
+    const ehCriticoP0 = ehCriticoDb || ehPrDb;
+    const prefixoTitulo = ehCriticoDb
       ? "🚨 [FALHA DE DEPLOY/CI]"
       : ehPrDb
         ? "🚨 [ERRO NO WORKFLOW DE PR]"
@@ -2604,7 +2651,7 @@ export async function processarRequisicaoAlertas(
           repositorioEvento &&
           nomeWorkflow &&
           (ehBranchProducaoOuRelease(branch) ||
-            ehWorkflowDeployArestaDb(repositorioEvento, nomeWorkflow, caminhoWorkflow))
+            ehWorkflowCriticoArestaDb(repositorioEvento, nomeWorkflow, caminhoWorkflow, branch))
         ) {
           titulosParaFechar = [
             `🔴 [FALHA DE CI/CD] ${nomeWorkflow} (${branch})`,

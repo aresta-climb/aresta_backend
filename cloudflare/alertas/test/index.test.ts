@@ -736,8 +736,8 @@ Deno.test("alertas-worker: roteia falhas de deploy.yml, erro interno de pr-*.yml
   assertEquals(ntfyFake.notificacoesEnviadas[0].topico, "incidentes-prod");
   assertEquals(ntfyFake.notificacoesEnviadas[0].prioridade, 5);
 
-  // 2. pr-db-validator.yml com apenas recusa legitima -> ignorado
-  githubFake.definirStepsFalhosWorkflowRun(1003, ["Run Validator"]);
+  // 2. pr-db-validator.yml com apenas recusa legitima ([VALIDACAO_PR]) -> ignorado
+  githubFake.definirStepsFalhosWorkflowRun(1003, ["[VALIDACAO_PR] Recusa na Validação do Database"]);
   const corpoRecusa = JSON.stringify({
     action: "completed",
     repository: { full_name: "aresta-climb/aresta_db" },
@@ -1591,9 +1591,9 @@ Deno.test("alertas-worker: ignora recusa legitima de governanca PEA em PR do are
     clienteGithubApp: githubFake,
   };
 
-  // 1. Falha exclusiva na etapa "Validar Declaração no Corpo do Pull Request" em PR do aresta_db deve ser ignorada (sem P0!)
+  // 1. Falha exclusiva na etapa "[VALIDACAO_PR] Validar Declaração no Corpo do Pull Request" em PR do aresta_db deve ser ignorada (sem P0!)
   githubFake.definirStepsFalhosWorkflowRun(49127695703, [
-    "Validar Declaração no Corpo do Pull Request",
+    "[VALIDACAO_PR] Validar Declaração no Corpo do Pull Request",
   ]);
   const rawPrPea = JSON.stringify({
     action: "completed",
@@ -2433,5 +2433,258 @@ Deno.test("alertas-worker: executarCronAlertas reporta erro ao Sentry, emite che
   assertEquals(
     relatorCronsFake.checkIns[1].checkInId,
     relatorCronsFake.checkIns[0].checkInId,
+  );
+});
+
+Deno.test("alertas-worker (PEA-0043): filtra recusas legitimas de PR estritamente pelo prefixo [VALIDACAO_PR] e dispara P0 em timed_out, startup_failure, steps mistos, legado ou falha de API", async () => {
+  const discordFake = new ClienteDiscordFake();
+  const ntfyFake = new ClienteNtfyFake();
+  const githubFake = new ClienteGithubAppFake();
+  const relatorSentryFake = new RelatorSentryFake();
+
+  const env: AmbienteAlertas = {
+    ...criarAmbientePadrao(),
+    SENTRY_DSN: "https://chave@o123.ingest.sentry.io/456",
+    DISCORD_WEBHOOK_EMERGENCIAS_URL: "https://discord.com/api/webhooks/1/emerg",
+    NTFY_BASE_URL: "https://ntfy.arestaclimb.com",
+    ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID: "Iv1.1",
+    ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY: "pk",
+    ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID: "1",
+    clienteDiscord: discordFake,
+    clienteNtfy: ntfyFake,
+    clienteGithubApp: githubFake,
+    relatorSentry: relatorSentryFake,
+  };
+
+  const enviarWorkflowRun = async (execucao: Record<string, unknown>) => {
+    const corpo = JSON.stringify({
+      action: "completed",
+      repository: { full_name: "aresta-climb/aresta_db" },
+      workflow_run: execucao,
+    });
+    const sig = await assinarHmacSha256Hex(env.GITHUB_WEBHOOK_SECRET, corpo);
+    const resp = await worker.fetch(
+      new Request("https://alertas.arestaclimb.com/webhook/github", {
+        method: "POST",
+        headers: { "x-github-event": "workflow_run", "x-hub-signature-256": `sha256=${sig}` },
+        body: corpo,
+      }),
+      env,
+    );
+    return await resp.json();
+  };
+
+  // 1. 100% steps [VALIDACAO_PR] nos 3 workflows de PR -> ignorado
+  for (const [idx, wf] of [
+    { name: "Validador do Database (PR)", path: ".github/workflows/pr-db-validator.yml" },
+    { name: "Validador de Código (Unit Tests)", path: ".github/workflows/pr-code-validator.yml" },
+    { name: "Integrador de Pull Requests", path: ".github/workflows/pr-integrator.yml" },
+  ].entries()) {
+    const runId = 5000 + idx;
+    githubFake.definirStepsFalhosWorkflowRun(runId, [
+      "[VALIDACAO_PR] Recusa legítima de validação",
+    ]);
+    const res = await enviarWorkflowRun({
+      id: runId,
+      name: wf.name,
+      path: wf.path,
+      head_branch: `edicao-teste-${idx}`,
+      conclusion: "failure",
+      html_url: `https://github.com/aresta-climb/aresta_db/actions/runs/${runId}`,
+    });
+    assertEquals(res.ignorado, true);
+  }
+  assertEquals(githubFake.issuesCriadas.length, 0);
+
+  // 2. Step legado sem prefixo ("Run Validator") -> P0 (corte limpo, sem fallback legado)
+  githubFake.definirStepsFalhosWorkflowRun(5010, ["Run Validator"]);
+  const resLegado = await enviarWorkflowRun({
+    id: 5010,
+    name: "Validador do Database (PR)",
+    path: ".github/workflows/pr-db-validator.yml",
+    head_branch: "edicao-legado",
+    conclusion: "failure",
+    html_url: "https://github.com/aresta-climb/aresta_db/actions/runs/5010",
+  });
+  assertEquals(resLegado.ignorado, undefined);
+  assertEquals(ntfyFake.notificacoesEnviadas.at(-1)?.prioridade, 5);
+  assertEquals(ntfyFake.notificacoesEnviadas.at(-1)?.topico, "incidentes-prod");
+
+  // 3. Steps mistos ([VALIDACAO_PR] + [ERRO_INTERNO_CI]) -> P0
+  githubFake.definirStepsFalhosWorkflowRun(5011, [
+    "[VALIDACAO_PR] Recusa",
+    "[ERRO_INTERNO_CI] Erro Interno",
+  ]);
+  await enviarWorkflowRun({
+    id: 5011,
+    name: "Validador do Database (PR)",
+    path: ".github/workflows/pr-db-validator.yml",
+    head_branch: "edicao-misto",
+    conclusion: "failure",
+    html_url: "https://github.com/aresta-climb/aresta_db/actions/runs/5011",
+  });
+  assertEquals(ntfyFake.notificacoesEnviadas.at(-1)?.prioridade, 5);
+
+  // 4. Lista vazia de steps -> P0
+  githubFake.definirStepsFalhosWorkflowRun(5012, []);
+  await enviarWorkflowRun({
+    id: 5012,
+    name: "Validador do Database (PR)",
+    path: ".github/workflows/pr-db-validator.yml",
+    head_branch: "edicao-vazio",
+    conclusion: "failure",
+    html_url: "https://github.com/aresta-climb/aresta_db/actions/runs/5012",
+  });
+  assertEquals(ntfyFake.notificacoesEnviadas.at(-1)?.prioridade, 5);
+
+  // 5. timed_out e startup_failure MESMO com todos os steps tendo [VALIDACAO_PR] -> P0
+  for (const [runId, conclusao] of [
+    [5013, "timed_out"],
+    [5014, "startup_failure"],
+  ] as const) {
+    githubFake.definirStepsFalhosWorkflowRun(runId, [
+      "[VALIDACAO_PR] Recusa na Validação do Database",
+    ]);
+    const res = await enviarWorkflowRun({
+      id: runId,
+      name: "Validador do Database (PR)",
+      path: ".github/workflows/pr-db-validator.yml",
+      head_branch: `edicao-${conclusao}`,
+      conclusion: conclusao,
+      html_url: `https://github.com/aresta-climb/aresta_db/actions/runs/${runId}`,
+    });
+    assertEquals(res.ignorado, undefined);
+    assertEquals(ntfyFake.notificacoesEnviadas.at(-1)?.prioridade, 5);
+  }
+
+  // 6. Falha na API de steps (sucesso: false) -> reporta ao Sentry + inclui diagnostico na Issue P0
+  githubFake.definirFalhaStepsWorkflowRun("HTTP 503 na API de jobs", 503);
+  await enviarWorkflowRun({
+    id: 5015,
+    name: "Validador do Database (PR)",
+    path: ".github/workflows/pr-db-validator.yml",
+    head_branch: "edicao-erro-api",
+    conclusion: "failure",
+    html_url: "https://github.com/aresta-climb/aresta_db/actions/runs/5015",
+  });
+  assertEquals(relatorSentryFake.eventos.length, 1);
+  assertEquals(relatorSentryFake.eventos[0].tags?.etapa, "obter_steps_workflow_run");
+  const ultimaIssue = githubFake.issuesCriadas.at(-1);
+  assertEquals(
+    ultimaIssue?.corpo.includes("falha ao consultar steps: HTTP 503 na API de jobs"),
+    true,
+  );
+
+  // 7. Cliente GitHub App ausente em workflow de PR -> reporta ao Sentry e inclui diagnostico no alerta P0
+  const envSemGithubApp: AmbienteAlertas = {
+    ...criarAmbientePadrao(),
+    SENTRY_DSN: "https://chave@o123.ingest.sentry.io/456",
+    DISCORD_WEBHOOK_EMERGENCIAS_URL: "https://discord.com/api/webhooks/1/emerg",
+    NTFY_BASE_URL: "https://ntfy.arestaclimb.com",
+    clienteDiscord: discordFake,
+    clienteNtfy: ntfyFake,
+    relatorSentry: relatorSentryFake,
+  };
+  const corpoSemGh = JSON.stringify({
+    action: "completed",
+    repository: { full_name: "aresta-climb/aresta_db" },
+    workflow_run: {
+      id: 5016,
+      name: "Validador do Database (PR)",
+      path: ".github/workflows/pr-db-validator.yml",
+      head_branch: "edicao-sem-gh",
+      conclusion: "failure",
+      html_url: "https://github.com/aresta-climb/aresta_db/actions/runs/5016",
+    },
+  });
+  const sigSemGh = await assinarHmacSha256Hex(envSemGithubApp.GITHUB_WEBHOOK_SECRET, corpoSemGh);
+  await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/github", {
+      method: "POST",
+      headers: { "x-github-event": "workflow_run", "x-hub-signature-256": `sha256=${sigSemGh}` },
+      body: corpoSemGh,
+    }),
+    envSemGithubApp,
+  );
+  assertEquals(relatorSentryFake.eventos.length, 2);
+  assertEquals(relatorSentryFake.eventos[1].tags?.status_http, "sem_cliente");
+  assertEquals(
+    discordFake.mensagensEnviadas.at(-1)?.texto.includes("cliente GitHub App não configurado"),
+    true,
+  );
+});
+
+Deno.test("alertas-worker (PEA-0043): Monitor de Release do Editor dispara P0 apenas em branch critica e fecha automaticamente no retorno ao verde", async () => {
+  const discordFake = new ClienteDiscordFake();
+  const ntfyFake = new ClienteNtfyFake();
+  const githubFake = new ClienteGithubAppFake();
+
+  const env: AmbienteAlertas = {
+    ...criarAmbientePadrao(),
+    DISCORD_WEBHOOK_EMERGENCIAS_URL: "https://discord.com/api/webhooks/1/emerg",
+    NTFY_BASE_URL: "https://ntfy.arestaclimb.com",
+    ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID: "Iv1.1",
+    ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY: "pk",
+    ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID: "1",
+    clienteDiscord: discordFake,
+    clienteNtfy: ntfyFake,
+    clienteGithubApp: githubFake,
+  };
+
+  const enviarMonitor = async (branch: string, conclusion: string, runId: number) => {
+    const corpo = JSON.stringify({
+      action: "completed",
+      repository: { full_name: "aresta-climb/aresta_db" },
+      workflow_run: {
+        id: runId,
+        name: "Monitor de Release do Editor",
+        path: ".github/workflows/monitor-release-editor.yml",
+        head_branch: branch,
+        conclusion,
+        html_url: `https://github.com/aresta-climb/aresta_db/actions/runs/${runId}`,
+      },
+    });
+    const sig = await assinarHmacSha256Hex(env.GITHUB_WEBHOOK_SECRET, corpo);
+    const resp = await worker.fetch(
+      new Request("https://alertas.arestaclimb.com/webhook/github", {
+        method: "POST",
+        headers: { "x-github-event": "workflow_run", "x-hub-signature-256": `sha256=${sig}` },
+        body: corpo,
+      }),
+      env,
+    );
+    return await resp.json();
+  };
+
+  // 1. Falha em branch de feature (workflow_dispatch manual de teste) -> ignorada (nao abre P0 orfao)
+  githubFake.definirStepsFalhosWorkflowRun(6001, ["Verificar Defasagem de Release"]);
+  const resFeat = await enviarMonitor("feat/teste-monitor", "failure", 6001);
+  assertEquals(resFeat.ignorado, true);
+  assertEquals(githubFake.issuesCriadas.length, 0);
+
+  // 2. Falha na main -> P0 prioridade 5 em incidentes-prod com titulo de deploy/CI
+  githubFake.definirStepsFalhosWorkflowRun(6002, ["Verificar Defasagem de Release"]);
+  await enviarMonitor("main", "failure", 6002);
+  assertEquals(ntfyFake.notificacoesEnviadas.length, 1);
+  assertEquals(ntfyFake.notificacoesEnviadas[0].topico, "incidentes-prod");
+  assertEquals(ntfyFake.notificacoesEnviadas[0].prioridade, 5);
+  assertEquals(githubFake.issuesCriadas.length, 1);
+  assertEquals(
+    githubFake.issuesCriadas[0].titulo,
+    "🚨 [FALHA DE DEPLOY/CI] Monitor de Release do Editor (main)",
+  );
+  assertEquals(githubFake.issuesCriadas[0].labels, [
+    "origem:producao",
+    "emergencia",
+    "prioridade:p0-critica",
+  ]);
+  assertEquals(githubFake.issuesCriadas[0].estado, "open");
+
+  // 3. Sucesso subsequente na main (push de version.py na release) -> fecha a Issue automaticamente
+  await enviarMonitor("main", "success", 6003);
+  assertEquals(githubFake.issuesCriadas[0].estado, "closed");
+  assertEquals(
+    githubFake.comentariosAdicionados.at(-1)?.corpo.includes("runs/6003"),
+    true,
   );
 });
