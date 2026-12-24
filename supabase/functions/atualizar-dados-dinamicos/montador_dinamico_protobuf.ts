@@ -13,6 +13,7 @@
  */
 
 import {
+  ROTA_OBTER_COMUNIDADE_PICO,
   ROTA_OBTER_PREVISAO_PICO,
   type SeriePrevisaoHistoricoR2,
 } from "../../../aresta_api/openapi/generated/ts/clima_dinamico.ts";
@@ -505,17 +506,27 @@ export function montarIndiceDinamicoCompleto(
       const series = estadoPico?.series_por_fonte ?? {};
       const alertas = estadoPico?.alertas_inmet ?? [];
       const checksumPrevisao = estadoPico?.checksum_sha256_previsao_publicado ?? "";
-      const arquivos: ArtefatoDinamicoPico[] = checksumPrevisao.length > 0
-        ? [
-          {
-            tipo: TipoArtefatoDinamico_Enum.PREVISAO,
-            caminho_relativo: ROTA_OBTER_PREVISAO_PICO
-              .replace(/^\/+/, "")
-              .replace("{pico_id}", pico.id),
-            checksum_sha256: checksumPrevisao,
-          },
-        ]
-        : [];
+      const checksumComunidade =
+        estadoPico?.checksum_sha256_comunidade_publicado ?? "";
+      const arquivos: ArtefatoDinamicoPico[] = [];
+      if (checksumPrevisao.length > 0) {
+        arquivos.push({
+          tipo: TipoArtefatoDinamico_Enum.PREVISAO,
+          caminho_relativo: ROTA_OBTER_PREVISAO_PICO
+            .replace(/^\/+/, "")
+            .replace("{pico_id}", pico.id),
+          checksum_sha256: checksumPrevisao,
+        });
+      }
+      if (checksumComunidade.length > 0) {
+        arquivos.push({
+          tipo: TipoArtefatoDinamico_Enum.COMUNIDADE,
+          caminho_relativo: ROTA_OBTER_COMUNIDADE_PICO
+            .replace(/^\/+/, "")
+            .replace("{pico_id}", pico.id),
+          checksum_sha256: checksumComunidade,
+        });
+      }
       return {
         pico_id: pico.id,
         atualizado_em: estadoPico?.atualizado_em ?? "",

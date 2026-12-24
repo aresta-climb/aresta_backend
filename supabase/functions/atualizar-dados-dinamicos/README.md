@@ -1,6 +1,6 @@
-# Edge Function `sincronizar-clima-picos` (`PEA-0015` + `PEA-0017` + `PEA-0035`)
+# Edge Function `atualizar-dados-dinamicos` (`PEA-0015` + `PEA-0017` + `PEA-0035` + `PEA-0037`)
 
-Orquestrador declarativo único do pipeline climático do ecossistema Aresta Climb, agendado a cada 10 minutos via `pg_cron` (`3-59/10 * * * *`).
+Orquestrador declarativo único dos dados dinâmicos (clima + camada comunitária aberta ODbL 1.0) do ecossistema Aresta Climb, agendado a cada 10 minutos via `pg_cron` (`3-59/10 * * * *`).
 
 ## Responsabilidades
 
@@ -16,8 +16,10 @@ Orquestrador declarativo único do pipeline climático do ecossistema Aresta Cli
    - `weathernext_3` (`PRIVADO_DATALAKE`, `PEA-0035`): Google DeepMind WeatherNext 3 (`0.1°`) via BigQuery REST API v2 com autenticação OAuth2 JWT `RS256` nativa, filtro local de *Restricted Countries*, coleta em 2 passos (ping 1 ponto `10 MB` → consulta `MULTIPOINT` de 21 métricas sem `JOIN`, `360 h` principais / `48 h` intermediárias), isolamento estrutural por lista de permissão (`0` dados meteorológicos no R2 público) e alerta mensal deduplicado em `>= 80%` de `1 TiB` no Sentry.
    - `inmet_avisos` (`28 min`): cruzamento geométrico GeoJSON (`Polygon`/`MultiPolygon` com furos internos) por pico.
 4. **Entrega em borda no Cloudflare R2 (`aresta-dinamico` / `dinamico.arestaclimb.com`)**:
-   - Publicação via S3 `PutObject` assinado com AWS SigV4 nativo (Web Crypto API com cache diário da chave derivada e `AbortSignal.timeout`, codificação RFC 3986).
-   - `v1/indice.binarypb` (`IndiceDinamico`) e espelho legível de depuração `v1/indice.yaml` (`text/yaml; charset=utf-8`) publicados em paralelo a cada tick com estado ao vivo e consenso diário de 5 dias (limiar `>= 1,0 mm/dia`, pesos iguais).
+   - Publicação via S3 `PutObject` e remoção idempotente via `DeleteObject` assinados com AWS SigV4 nativo (Web Crypto API com cache diário da chave derivada e `AbortSignal.timeout`, codificação RFC 3986).
+   - `LICENCA.txt` (`text/plain; charset=utf-8`): aviso legal na raiz do domínio declarando ODbL 1.0 para `v1/picos/*/comunidade.{binarypb,yaml}` e excluindo explicitamente `v1/picos/*/previsao.*` e `v1/indice.*` (atribuindo as 7 fontes meteorológicas originais).
+   - **Camada Comunitária Aberta ODbL 1.0 (`PEA-0037`, `publicador_comunidade_dinamico.ts`)**: executada no início do tick (até 50 picos pendentes por ciclo via `public.picos_comunidade_pendentes`), paginando `public.interacoes_comunidade` em páginas de 1000 linhas, hidratando `public.perfis` em lotes de 200 (filtrando autores em carência da `PEA-0036` e `+1`s sobre alertas exclusivos em carência), publicando `v1/picos/{pico_id}/comunidade.binarypb` (`ComunidadePico`) + `v1/picos/{pico_id}/comunidade.yaml` (`application/yaml; charset=utf-8`), removendo ambos quando o pico zera ou sai do catálogo oficial, e limpando `picos_comunidade_pendentes` (`marcado_em <= marcado_em_lido`) somente após commit confirmado do índice R2 e de `estado_orquestrador_clima`.
+   - `v1/indice.binarypb` (`IndiceDinamico`) e espelho legível de depuração `v1/indice.yaml` (`text/yaml; charset=utf-8`) publicados em paralelo a cada tick anunciando os artefatos `PREVISAO` e `COMUNIDADE` com SHA-256 exato.
    - `v1/picos/{pico_id}/previsao.binarypb` (`PrevisaoPicoDetalhada`, colunar UTC recortado estritamente em `120 h` / 5 dias e validado por lista de permissão `PUBLICO_DINAMICO`) e espelho `v1/picos/{pico_id}/previsao.yaml` publicados em paralelo (concorrência `6`) somente para picos alterados ou com publicação pendente cujo `SHA-256` mudou.
 5. **Data Lake histórico privado no Cloudflare R2 (`aresta-clima-historico`)**:
    - Acumulação diária em `buffer_historico_clima_diario` (horizontes máximos dos 8 modelos, confirmação transacional de ponteiros pós-acumulação e curto-circuito anti-TOAST na RPC SQL) e fechamento imutável em streaming `.json.gz` (`v1/previsoes/...` com `weathernext_completo` e `v1/observacoes/...` com `pardig_completo`, `versao_schema: 1`) a partir das `08:00 UTC` (quando PARDIG `23:45Z` e as 24 rodadas do WeatherNext 3 estiverem presentes, com pré-checagem pelos ponteiros) ou teto rígido das `12:00 UTC`, com retenção de até 7 dias em caso de falha do R2.
@@ -39,7 +41,7 @@ Orquestrador declarativo único do pipeline climático do ecossistema Aresta Cli
 | `R2_BUCKET_HISTORICO` | Não | `aresta-clima-historico` | Bucket privado do Data Lake `.json.gz` |
 | `SENTRY_DSN` | Recomendada | — | DSN para erros, saúde de fontes e Sentry Crons |
 | `SENTRY_ENVIRONMENT` | Não | `producao` | Ambiente reportado ao Sentry |
-| `SENTRY_CRONS_MONITOR_SLUG` | Não | `sincronizar-clima-picos` | Slug do monitor no Sentry Crons |
+| `SENTRY_CRONS_MONITOR_SLUG` | Não | `atualizar-dados-dinamicos` | Slug do monitor no Sentry Crons |
 | `NASA_FIRMS_MAP_KEY` | Não | — | Chave NASA FIRMS VIIRS (sem ela usa INPE diretamente) |
 | `OPEN_METEO_PROXY_URL` | Não | — | URL do proxy reverso dedicado na VM GCP (fallback direto ao `api.open-meteo.com` se falhar) |
 | `OPEN_METEO_PROXY_TOKEN` | Não | — | Token Bearer enviado ao proxy dedicado na VM GCP |

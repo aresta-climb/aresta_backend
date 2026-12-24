@@ -1,12 +1,17 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
 // SPDX-License-Identifier: MPL-2.0
 //
-// Smoke Test End-to-End (Presubmit Docker — PEA-0036)
+// Smoke Test End-to-End (Presubmit Docker — PEA-0036 + PEA-0037)
 // Executa contra uma instância efêmera do Supabase CLI (`supabase start`) com
 // PostgreSQL + PostgREST + GoTrue + Storage reais e 100% das migrations aplicadas,
 // acoplada a micro-servidores HTTP locais para o Worker Cloudflare R2 real e Resend.
 
 import { assert, assertEquals, assertStringIncludes } from "@std/assert";
+import {
+  ROTA_OBTER_COMUNIDADE_PICO,
+  ROTA_OBTER_COMUNIDADE_PICO_YAML,
+  ROTA_OBTER_LICENCA_DINAMICO,
+} from "../../aresta_api/openapi/generated/ts/clima_dinamico.ts";
 import {
   AUTOR_ID_SISTEMA_DESVINCULADO,
   AUTOR_NOME_SISTEMA_DESVINCULADO,
@@ -17,7 +22,9 @@ import {
   ROTA_REMOVER_MIDIA_PERFIL,
 } from "../../aresta_api/openapi/generated/ts/midia_perfil.ts";
 import { ROTA_LISTAR_CADENAS } from "../../aresta_api/openapi/generated/ts/caderneta.ts";
-import { ROTA_LISTAR_FILA_INTERACOES } from "../../aresta_api/openapi/generated/ts/interacoes_comunidade.ts";
+import {
+  ROTA_LISTAR_INTERACOES_COMUNIDADE,
+} from "../../aresta_api/openapi/generated/ts/interacoes_comunidade.ts";
 import {
   ROTA_AGENDAR_EXCLUSAO_MINHA_CONTA,
   ROTA_CANCELAR_EXCLUSAO_MINHA_CONTA,
@@ -25,11 +32,24 @@ import {
   ROTA_TROCAR_TOKEN_AUTH,
 } from "../../aresta_api/openapi/generated/ts/perfil.ts";
 import { ROTA_PROCESSAR_EXCLUSOES_AGENDADAS } from "../../aresta_api/openapi/generated/ts/perfil_admin.ts";
+import {
+  decodificarComunidadePico,
+} from "../../aresta_api/proto/generated/ts/dinamico.ts";
 
 /** Rota GoTrue Admin usada exclusivamente no setup de usuários de teste contra o container Docker. */
 const ROTA_TESTE_CRIAR_USUARIO_ADMIN_GOTRUE = "/auth/v1/admin/users";
 import { processarRequisicaoMidiaPerfil } from "../../cloudflare/app-links/src/servico_midia_perfil_r2.ts";
 import { BucketR2MidiaFake } from "../../cloudflare/app-links/test/bucket_r2_midia_fake.ts";
+import {
+  criarEstadoOrquestradorVazio,
+} from "../functions/atualizar-dados-dinamicos/cliente_estado_orquestrador.ts";
+import {
+  garantirLicencaDinamicoPublicada,
+  limparPicosComunidadeConfirmados,
+  publicarComunidadePicosPendentes,
+} from "../functions/atualizar-dados-dinamicos/publicador_comunidade_dinamico.ts";
+import { PublicadorR2Fake } from "../functions/atualizar-dados-dinamicos/publicador_r2_fake.ts";
+import { GuardaOrcamentoExecucao } from "../functions/atualizar-dados-dinamicos/registro_fontes_clima.ts";
 import { RelatorSentryFake } from "../functions/compartilhado/relator_sentry_fake.ts";
 import { RelatorSentryCronsFake } from "../functions/compartilhado/sentry_crons_fake.ts";
 import {
@@ -37,6 +57,8 @@ import {
   RESPONDER_PARA_EMAIL_ARESTA,
 } from "../functions/processar-exclusoes-agendadas/cliente_resend.ts";
 import { criarManipuladorProcessarExclusoes } from "../functions/processar-exclusoes-agendadas/index.ts";
+
+const PICO_ID_SMOKE = "br_mg_smoke_cipo";
 
 interface UsuarioTeste {
   id: string;
@@ -245,6 +267,23 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
     assert(resCron.sucesso, `Falha ao consultar cron.job: ${resCron.stderr}`);
     assertEquals(resCron.stdout, "15 4 * * *");
 
+    const resCronDinamico = await executarSqlPsql(
+      dbUrl,
+      "SELECT schedule FROM cron.job WHERE jobname = 'atualizar-dados-dinamicos-10m';",
+    );
+    assert(
+      resCronDinamico.sucesso,
+      `Falha ao consultar cron.job dinâmico: ${resCronDinamico.stderr}`,
+    );
+    assertEquals(resCronDinamico.stdout, "3-59/10 * * * *");
+
+    const resCronLegado = await executarSqlPsql(
+      dbUrl,
+      "SELECT COUNT(*) FROM cron.job WHERE jobname LIKE '%sincronizar-clima%';",
+    );
+    assert(resCronLegado.sucesso);
+    assertEquals(resCronLegado.stdout, "0");
+
     const resVaultSemSegredo = await executarSqlPsql(
       dbUrl,
       "SELECT interno.disparar_processar_exclusoes_agendadas();",
@@ -252,19 +291,29 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
     assertEquals(resVaultSemSegredo.sucesso, false);
     assertStringIncludes(resVaultSemSegredo.stderr, "Vault");
 
+    const resVaultDinamicoSemSegredo = await executarSqlPsql(
+      dbUrl,
+      "SELECT interno.disparar_atualizar_dados_dinamicos();",
+    );
+    assertEquals(resVaultDinamicoSemSegredo.sucesso, false);
+    assertStringIncludes(resVaultDinamicoSemSegredo.stderr, "Vault");
+
     for (const rpcProibida of [
       "/rest/v1/rpc/autor_em_carencia",
       "/rest/v1/rpc/alerta_exclusivo_de_autor_em_carencia",
+      "/rest/v1/rpc/alerta_criado_pelo_usuario",
       "/rest/v1/rpc/disparar_processar_exclusoes_agendadas",
+      "/rest/v1/rpc/disparar_atualizar_dados_dinamicos",
       "/rest/v1/rpc/excluir_minha_conta",
+      "/rest/v1/fila_interacoes",
     ]) {
       const resRpc = await fetch(`${supabaseUrl}${rpcProibida}`, {
-        method: "POST",
+        method: rpcProibida.includes("/rpc/") ? "POST" : "GET",
         headers: {
           apikey: anonKey,
           "Content-Type": "application/json",
         },
-        body: "{}",
+        body: rpcProibida.includes("/rpc/") ? "{}" : undefined,
       });
       await resRpc.body?.cancel();
       assertEquals(
@@ -273,6 +322,20 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
         `Esperava 404 para ${rpcProibida}, recebeu ${resRpc.status}`,
       );
     }
+
+    // Leitura anônima em interacoes_comunidade bloqueada (REVOKE ALL FROM anon — PEA-0037)
+    const resAnonInteracoes = await fetch(
+      `${supabaseUrl}${ROTA_LISTAR_INTERACOES_COMUNIDADE}?select=*`,
+      {
+        method: "GET",
+        headers: { apikey: anonKey, Accept: "application/json" },
+      },
+    );
+    await resAnonInteracoes.body?.cancel();
+    assert(
+      resAnonInteracoes.status === 401 || resAnonInteracoes.status === 403,
+      `Esperava 401/403 para anon em interacoes_comunidade, recebeu ${resAnonInteracoes.status}`,
+    );
 
     // -------------------------------------------------------------------------
     // 2. Criar usuários A, B e C no GoTrue real e validar constraints de public.perfis
@@ -429,20 +492,42 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
     assertEquals(resCadenaB.status, 201);
     await resCadenaB.body?.cancel();
 
+    // Inserção sem pico_id deve ser rejeitada (NOT NULL / CHECK — PEA-0037)
+    const resSemPicoId = await fetch(
+      `${supabaseUrl}${ROTA_LISTAR_INTERACOES_COMUNIDADE}`,
+      {
+        method: "POST",
+        headers: headersUsuario(usuarioB.accessToken),
+        body: JSON.stringify({
+          autor_id_publico: usuarioB.autorIdPublico,
+          autor_nome_publico: "Kenji B",
+          escalada_uid: "ESCALASMOKE001",
+          tipo: "VOTO_GRAU",
+          grau_sugerido: 7,
+        }),
+      },
+    );
+    await resSemPicoId.body?.cancel();
+    assertEquals(resSemPicoId.status, 400);
+
     const inserirInteracao = async (
       usuario: UsuarioTeste,
       nome: string,
       dados: Record<string, unknown>,
     ) => {
-      const res = await fetch(`${supabaseUrl}${ROTA_LISTAR_FILA_INTERACOES}`, {
-        method: "POST",
-        headers: headersUsuario(usuario.accessToken),
-        body: JSON.stringify({
-          autor_id_publico: usuario.autorIdPublico,
-          autor_nome_publico: nome,
-          ...dados,
-        }),
-      });
+      const res = await fetch(
+        `${supabaseUrl}${ROTA_LISTAR_INTERACOES_COMUNIDADE}`,
+        {
+          method: "POST",
+          headers: headersUsuario(usuario.accessToken),
+          body: JSON.stringify({
+            pico_id: PICO_ID_SMOKE,
+            autor_id_publico: usuario.autorIdPublico,
+            autor_nome_publico: nome,
+            ...dados,
+          }),
+        },
+      );
       assertEquals(
         res.status,
         201,
@@ -552,18 +637,22 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
     assertEquals(resAgendar2.status, 200);
     assertEquals(await resAgendar2.json(), corpoAgendar1);
 
-    // Bloqueio imediato de escrita em fila_interacoes, cadenas e perfis + leitura de cadenas vazia
-    const resBloqInteracao = await fetch(`${supabaseUrl}${ROTA_LISTAR_FILA_INTERACOES}`, {
-      method: "POST",
-      headers: headersUsuario(usuarioB.accessToken),
-      body: JSON.stringify({
-        autor_id_publico: usuarioB.autorIdPublico,
-        autor_nome_publico: "Kenji B",
-        escalada_uid: "ESCALASMOKE001",
-        tipo: "VOTO_GRAU",
-        grau_sugerido: 8,
-      }),
-    });
+    // Bloqueio imediato de escrita em interacoes_comunidade, cadenas e perfis + leitura de cadenas vazia
+    const resBloqInteracao = await fetch(
+      `${supabaseUrl}${ROTA_LISTAR_INTERACOES_COMUNIDADE}`,
+      {
+        method: "POST",
+        headers: headersUsuario(usuarioB.accessToken),
+        body: JSON.stringify({
+          pico_id: PICO_ID_SMOKE,
+          autor_id_publico: usuarioB.autorIdPublico,
+          autor_nome_publico: "Kenji B",
+          escalada_uid: "ESCALASMOKE001",
+          tipo: "VOTO_GRAU",
+          grau_sugerido: 8,
+        }),
+      },
+    );
     await resBloqInteracao.body?.cancel();
     assertEquals(resBloqInteracao.status, 403);
 
@@ -607,21 +696,22 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
     assertEquals(resDelBloqR2.status, 403);
     assertEquals((await resDelBloqR2.json()).erro, CODIGO_ERRO_CONTA_EXCLUSAO_AGENDADA);
 
-    // Leitura em fila_interacoes como anon e como A oculta contribuições de B e +1 no alerta exclusivo de B
-    const listarFila = async (jwt?: string) => {
-      const headers: Record<string, string> = {
-        apikey: anonKey,
-        Accept: "application/json",
-      };
-      if (jwt) {
-        headers.Authorization = `Bearer ${jwt}`;
-      }
-      const res = await fetch(`${supabaseUrl}${ROTA_LISTAR_FILA_INTERACOES}?select=*`, {
-        method: "GET",
-        headers,
-      });
+    // RLS Meus Alertas em interacoes_comunidade: apenas authenticated vê próprias linhas + confirmações em alertas próprios
+    const listarInteracoesAutenticadas = async (jwt: string) => {
+      const res = await fetch(
+        `${supabaseUrl}${ROTA_LISTAR_INTERACOES_COMUNIDADE}?select=*`,
+        {
+          method: "GET",
+          headers: {
+            apikey: anonKey,
+            Authorization: `Bearer ${jwt}`,
+            Accept: "application/json",
+          },
+        },
+      );
       assertEquals(res.status, 200);
       return (await res.json()) as Array<{
+        pico_id: string;
         autor_id_publico: string;
         autor_nome_publico: string;
         autor_avatar_url: string | null;
@@ -631,36 +721,95 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
       }>;
     };
 
-    for (const linhas of [
-      await listarFila(undefined),
-      await listarFila(usuarioA.accessToken),
-    ]) {
-      // Nenhuma contribuição de B exceto o encerramento alerta_ativo = false em ALERTADEA00002
-      const deB = linhas.filter((l) => l.autor_id_publico === usuarioB.autorIdPublico);
-      assertEquals(deB.length, 1);
-      assertEquals(deB[0].tipo, "CONFIRMACAO_ALERTA");
-      assertEquals(deB[0].alerta_alvo_uid, "ALERTADEA00002");
-      assertEquals(deB[0].alerta_ativo, false);
+    // Durante carência de B, A vê apenas encerramento de B em ALERTADEA00002, zero linhas sobre ALERTAEXCLUSB1 e +1 de C em ALERTACOMPART1
+    const linhasAEmCarencia = await listarInteracoesAutenticadas(
+      usuarioA.accessToken,
+    );
+    const deBEmA = linhasAEmCarencia.filter(
+      (l) => l.autor_id_publico === usuarioB.autorIdPublico,
+    );
+    assertEquals(deBEmA.length, 1);
+    assertEquals(deBEmA[0].tipo, "CONFIRMACAO_ALERTA");
+    assertEquals(deBEmA[0].alerta_alvo_uid, "ALERTADEA00002");
+    assertEquals(deBEmA[0].alerta_ativo, false);
+    assertEquals(
+      linhasAEmCarencia.some((l) => l.alerta_alvo_uid === "ALERTAEXCLUSB1"),
+      false,
+    );
+    assertEquals(
+      linhasAEmCarencia.some(
+        (l) =>
+          l.autor_id_publico === usuarioC.autorIdPublico &&
+          l.alerta_alvo_uid === "ALERTACOMPART1",
+      ),
+      true,
+    );
 
-      // +1 de A no alerta exclusivo de B foi ocultado
-      assertEquals(
-        linhas.some((l) => l.alerta_alvo_uid === "ALERTAEXCLUSB1"),
-        false,
-      );
+    // Publicador comunitário ODbL 1.0 (PEA-0037) contra o Postgres real durante carência de B
+    const r2DinamicoFake = new PublicadorR2Fake();
+    const estadoDinamico = criarEstadoOrquestradorVazio();
+    const bucketDinamico = "aresta-dinamico";
+    const chaveLicenca = ROTA_OBTER_LICENCA_DINAMICO.replace(/^\//, "");
+    const chaveComBin = ROTA_OBTER_COMUNIDADE_PICO
+      .replace("{pico_id}", PICO_ID_SMOKE)
+      .replace(/^\//, "");
+    const chaveComYaml = ROTA_OBTER_COMUNIDADE_PICO_YAML
+      .replace("{pico_id}", PICO_ID_SMOKE)
+      .replace(/^\//, "");
 
-      // +1 de C no alerta compartilhado permanece visível
-      assertEquals(
-        linhas.some(
-          (l) =>
-            l.autor_id_publico === usuarioC.autorIdPublico &&
-            l.alerta_alvo_uid === "ALERTACOMPART1",
-        ),
-        true,
-      );
-    }
+    const publicouLicenca = await garantirLicencaDinamicoPublicada({
+      bucketDinamico,
+      estadoOrq: estadoDinamico,
+      publicadorR2: r2DinamicoFake,
+    });
+    assertEquals(publicouLicenca, true);
+    assert(r2DinamicoFake.obterObjeto(bucketDinamico, chaveLicenca) !== undefined);
+
+    const resComCarencia = await publicarComunidadePicosPendentes({
+      supabaseUrl,
+      chaveServiceRole: serviceRoleKey,
+      bucketDinamico,
+      geradoEm: "2026-12-24T04:00:00.000Z",
+      picosOficiais: new Set([PICO_ID_SMOKE]),
+      estadoOrq: estadoDinamico,
+      publicadorR2: r2DinamicoFake,
+      guardaOrcamento: new GuardaOrcamentoExecucao(),
+    });
+    assertEquals(resComCarencia.picosPublicados, 1);
+    assertEquals(resComCarencia.falhas, 0);
+    await limparPicosComunidadeConfirmados({
+      supabaseUrl,
+      chaveServiceRole: serviceRoleKey,
+      picosConfirmados: resComCarencia.picosConfirmadosParaLimparFila,
+    });
+
+    const comCarenciaDec = decodificarComunidadePico(
+      r2DinamicoFake.obterObjeto(bucketDinamico, chaveComBin)!.corpo,
+    );
+    assert(r2DinamicoFake.obterObjeto(bucketDinamico, chaveComYaml) !== undefined);
+    const esc1Carencia = comCarenciaDec.escaladas.find(
+      (e) => e.escalada_uid === "ESCALASMOKE001",
+    )!;
+    assertEquals(esc1Carencia.votos_grau.length, 0);
+    assertEquals(esc1Carencia.comentarios.length, 0);
+    assertEquals(
+      esc1Carencia.alertas_ativos.map((a) => a.uid),
+      ["ALERTADEA00001"],
+    );
+    assertEquals(esc1Carencia.alertas_ativos[0].confirmadores_uids, [
+      usuarioA.autorIdPublico,
+    ]);
+    const esc2Carencia = comCarenciaDec.escaladas.find(
+      (e) => e.escalada_uid === "ESCALASMOKE002",
+    )!;
+    assertEquals(esc2Carencia.alertas_ativos[0].uid, "ALERTACOMPART1");
+    assertEquals(esc2Carencia.alertas_ativos[0].confirmadores_uids, [
+      usuarioA.autorIdPublico,
+      usuarioC.autorIdPublico,
+    ]);
 
     // -------------------------------------------------------------------------
-    // 5. B cancela exclusão -> tudo volta visível para anon e A
+    // 5. B cancela exclusão -> trigger marca picos_comunidade_pendentes e comunidade restaura B
     // -------------------------------------------------------------------------
     const resCancelar = await fetch(
       `${supabaseUrl}${ROTA_CANCELAR_EXCLUSAO_MINHA_CONTA}`,
@@ -673,23 +822,70 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
     assertEquals(resCancelar.status, 204);
     await resCancelar.body?.cancel();
 
-    for (const linhas of [
-      await listarFila(undefined),
-      await listarFila(usuarioA.accessToken),
-    ]) {
-      assertEquals(
-        linhas.filter((l) => l.autor_id_publico === usuarioB.autorIdPublico).length,
-        6,
-      );
-      assertEquals(
-        linhas.some(
-          (l) =>
-            l.autor_id_publico === usuarioA.autorIdPublico &&
-            l.alerta_alvo_uid === "ALERTAEXCLUSB1",
-        ),
-        true,
-      );
-    }
+    const linhasAAposCancelar = await listarInteracoesAutenticadas(
+      usuarioA.accessToken,
+    );
+    assertEquals(
+      linhasAAposCancelar.some(
+        (l) =>
+          l.autor_id_publico === usuarioA.autorIdPublico &&
+          l.alerta_alvo_uid === "ALERTAEXCLUSB1",
+      ),
+      true,
+    );
+    assertEquals(
+      linhasAAposCancelar.some(
+        (l) =>
+          l.autor_id_publico === usuarioB.autorIdPublico &&
+          l.alerta_alvo_uid === "ALERTADEA00001" &&
+          l.alerta_ativo === true,
+      ),
+      true,
+    );
+    // RLS Meus Alertas continua isolando voto/comentário/alerta próprio de B da leitura PostgREST de A
+    assertEquals(
+      linhasAAposCancelar.some(
+        (l) =>
+          l.autor_id_publico === usuarioB.autorIdPublico &&
+          (l.tipo === "VOTO_GRAU" || l.tipo === "COMENTARIO" || l.tipo === "ALERTA_SEGURANCA"),
+      ),
+      false,
+    );
+
+    const resComRestaurado = await publicarComunidadePicosPendentes({
+      supabaseUrl,
+      chaveServiceRole: serviceRoleKey,
+      bucketDinamico,
+      geradoEm: "2026-12-24T04:10:00.000Z",
+      picosOficiais: new Set([PICO_ID_SMOKE]),
+      estadoOrq: estadoDinamico,
+      publicadorR2: r2DinamicoFake,
+      guardaOrcamento: new GuardaOrcamentoExecucao(),
+    });
+    assertEquals(resComRestaurado.picosPublicados, 1);
+    await limparPicosComunidadeConfirmados({
+      supabaseUrl,
+      chaveServiceRole: serviceRoleKey,
+      picosConfirmados: resComRestaurado.picosConfirmadosParaLimparFila,
+    });
+    const comRestauradoDec = decodificarComunidadePico(
+      r2DinamicoFake.obterObjeto(bucketDinamico, chaveComBin)!.corpo,
+    );
+    const esc1Restaurado = comRestauradoDec.escaladas.find(
+      (e) => e.escalada_uid === "ESCALASMOKE001",
+    )!;
+    assertEquals(esc1Restaurado.votos_grau.length, 1);
+    assertEquals(esc1Restaurado.comentarios.length, 1);
+    assert(
+      esc1Restaurado.alertas_ativos.some((a) => a.uid === "ALERTAEXCLUSB1"),
+    );
+    const alertaA1Restaurado = esc1Restaurado.alertas_ativos.find(
+      (a) => a.uid === "ALERTADEA00001",
+    )!;
+    assertEquals(alertaA1Restaurado.confirmadores_uids, [
+      usuarioA.autorIdPublico,
+      usuarioB.autorIdPublico,
+    ]);
 
     // -------------------------------------------------------------------------
     // 6. Reagendar + vencer prazo + Edge Function (dry_run, erro R2 adia, purga final)
@@ -815,12 +1011,15 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
     );
     assertEquals(await resCadenasB.json(), []);
 
-    const resFilaFinal = await fetch(`${supabaseUrl}${ROTA_LISTAR_FILA_INTERACOES}?select=*`, {
-      headers: {
-        apikey: serviceRoleKey,
-        Authorization: `Bearer ${serviceRoleKey}`,
+    const resFilaFinal = await fetch(
+      `${supabaseUrl}${ROTA_LISTAR_INTERACOES_COMUNIDADE}?select=*`,
+      {
+        headers: {
+          apikey: serviceRoleKey,
+          Authorization: `Bearer ${serviceRoleKey}`,
+        },
       },
-    });
+    );
     const filaFinal = (await resFilaFinal.json()) as Array<{
       autor_id_publico: string;
       autor_nome_publico: string;
@@ -866,6 +1065,36 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
           l.alerta_alvo_uid === "ALERTACOMPART1",
       ),
       true,
+    );
+
+    // purgar_conta_agendada marcou picos_comunidade_pendentes; republicação remove 100% de B do R2
+    const resComPosPurga = await publicarComunidadePicosPendentes({
+      supabaseUrl,
+      chaveServiceRole: serviceRoleKey,
+      bucketDinamico,
+      geradoEm: "2026-12-24T04:20:00.000Z",
+      picosOficiais: new Set([PICO_ID_SMOKE]),
+      estadoOrq: estadoDinamico,
+      publicadorR2: r2DinamicoFake,
+      guardaOrcamento: new GuardaOrcamentoExecucao(),
+    });
+    assertEquals(resComPosPurga.picosPublicados, 1);
+    await limparPicosComunidadeConfirmados({
+      supabaseUrl,
+      chaveServiceRole: serviceRoleKey,
+      picosConfirmados: resComPosPurga.picosConfirmadosParaLimparFila,
+    });
+    const comPosPurgaDec = decodificarComunidadePico(
+      r2DinamicoFake.obterObjeto(bucketDinamico, chaveComBin)!.corpo,
+    );
+    const esc1PosPurga = comPosPurgaDec.escaladas.find(
+      (e) => e.escalada_uid === "ESCALASMOKE001",
+    )!;
+    assertEquals(esc1PosPurga.votos_grau.length, 0);
+    assertEquals(esc1PosPurga.comentarios.length, 0);
+    assertEquals(
+      esc1PosPurga.alertas_ativos.map((a) => a.uid),
+      ["ALERTADEA00001"],
     );
 
     // E-mail localizado recebido pelo servidor Resend com Idempotency-Key e zero PII no Sentry

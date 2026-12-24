@@ -23,7 +23,7 @@ export const URL_CEMADEN_LEITURAS_UF_BASE =
 export const TTL_CACHE_CADASTRO_CEMADEN_MS = 24 * 60 * 60 * 1000;
 const MARGEM_REGIAO_CADASTRO_GRAUS = 0.25;
 const RAIO_COBERTURA_REGIONAL_PICO_GRAUS = 2.65;
-const NOME_SERVICO_SENTRY = "supabase-sincronizar-clima-picos";
+const NOME_SERVICO_SENTRY = "supabase-atualizar-dados-dinamicos";
 
 /** Leitura física validada e recente (`<= 75 min`) de um pluviômetro telemétrico do CEMADEN. */
 export interface EstacaoPluviometricaCemaden {
@@ -443,7 +443,7 @@ export async function coletarPluviometrosCemadenAoVivo(
   } catch (erro) {
     saude?.registrarFalha("cemaden", erro);
     console.warn(
-      `[sincronizar-clima-picos] Pluviômetros CEMADEN indisponíveis (${erro}).`,
+      `[atualizar-dados-dinamicos] Pluviômetros CEMADEN indisponíveis (${erro}).`,
     );
     return { validas: [], cadastradas: null };
   }

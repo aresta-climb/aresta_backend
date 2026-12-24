@@ -4,18 +4,25 @@
 import type {
   InterfacePublicadorR2,
   RequisicaoPublicarObjetoR2,
+  RequisicaoRemoverObjetoR2,
   RespostaPublicarObjetoR2,
+  RespostaRemoverObjetoR2,
 } from "./publicador_r2_fake.ts";
 
 export type {
   InterfacePublicadorR2,
   RequisicaoPublicarObjetoR2,
+  RequisicaoRemoverObjetoR2,
   RespostaPublicarObjetoR2,
+  RespostaRemoverObjetoR2,
 };
 
 const ENCODER_UTF8 = new TextEncoder();
 const REGIAO_R2 = "auto";
 const SERVICO_S3 = "s3";
+/** Digest SHA-256 canônico de payload vazio exigido em `DeleteObject` AWS SigV4. */
+const SHA256_PAYLOAD_VAZIO =
+  "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 /** Timeout HTTP padrão para `PutObject` no R2 (folga para arquivos diários `.json.gz` do Data Lake). */
 export const TIMEOUT_R2_PADRAO_MS = 20_000;
 
@@ -156,25 +163,22 @@ export class PublicadorR2SigV4 implements InterfacePublicadorR2 {
     return chaveCrypto;
   }
 
-  public async publicarObjeto(
-    req: RequisicaoPublicarObjetoR2,
-  ): Promise<RespostaPublicarObjetoR2> {
-    const caminhoCanonico = codificarCaminhoRfc3986(req.bucket, req.chave);
-    const hashCorpo = await calcularSha256Hex(req.corpo);
+  private async assinarCabecalhosSigV4(entrada: {
+    metodo: "PUT" | "DELETE";
+    caminhoCanonico: string;
+    hashCorpo: string;
+    cabecalhosExtras?: ReadonlyArray<[string, string]>;
+  }): Promise<Record<string, string>> {
     const { amzDate, dataCurta } = formatarDataAmz(this.relogio());
 
     const cabecalhosAssinados: Array<[string, string]> = [
-      ["content-type", req.contentType],
       ["host", this.host],
-      ["x-amz-content-sha256", hashCorpo],
+      ["x-amz-content-sha256", entrada.hashCorpo],
       ["x-amz-date", amzDate],
+      ...(entrada.cabecalhosExtras ?? []).map((
+        [k, v],
+      ): [string, string] => [k.toLowerCase(), v]),
     ];
-    if (req.cacheControl) {
-      cabecalhosAssinados.push(["cache-control", req.cacheControl]);
-    }
-    if (req.contentEncoding) {
-      cabecalhosAssinados.push(["content-encoding", req.contentEncoding]);
-    }
     cabecalhosAssinados.sort((a, b) => a[0].localeCompare(b[0]));
 
     const linhasCabecalhos = cabecalhosAssinados
@@ -183,12 +187,12 @@ export class PublicadorR2SigV4 implements InterfacePublicadorR2 {
     const nomesCabecalhos = cabecalhosAssinados.map(([k]) => k).join(";");
 
     const requisicaoCanonica = [
-      "PUT",
-      caminhoCanonico,
+      entrada.metodo,
+      entrada.caminhoCanonico,
       "",
       linhasCabecalhos,
       nomesCabecalhos,
-      hashCorpo,
+      entrada.hashCorpo,
     ].join("\n");
 
     const hashRequisicaoCanonica = await calcularSha256Hex(
@@ -211,16 +215,36 @@ export class PublicadorR2SigV4 implements InterfacePublicadorR2 {
     const assinaturaHex = bytesParaHex(new Uint8Array(assinaturaBruta));
 
     const headersEnvio: Record<string, string> = {
-      "Content-Type": req.contentType,
-      "x-amz-content-sha256": hashCorpo,
+      "x-amz-content-sha256": entrada.hashCorpo,
       "x-amz-date": amzDate,
       Authorization:
         `AWS4-HMAC-SHA256 Credential=${this.accessKeyId}/${escopo}, SignedHeaders=${nomesCabecalhos}, Signature=${assinaturaHex}`,
     };
-    if (req.cacheControl) headersEnvio["Cache-Control"] = req.cacheControl;
-    if (req.contentEncoding) {
-      headersEnvio["Content-Encoding"] = req.contentEncoding;
+    for (const [nome, valor] of entrada.cabecalhosExtras ?? []) {
+      headersEnvio[nome] = valor;
     }
+    return headersEnvio;
+  }
+
+  public async publicarObjeto(
+    req: RequisicaoPublicarObjetoR2,
+  ): Promise<RespostaPublicarObjetoR2> {
+    const caminhoCanonico = codificarCaminhoRfc3986(req.bucket, req.chave);
+    const hashCorpo = await calcularSha256Hex(req.corpo);
+    const cabecalhosExtras: Array<[string, string]> = [
+      ["Content-Type", req.contentType],
+    ];
+    if (req.cacheControl) cabecalhosExtras.push(["Cache-Control", req.cacheControl]);
+    if (req.contentEncoding) {
+      cabecalhosExtras.push(["Content-Encoding", req.contentEncoding]);
+    }
+
+    const headersEnvio = await this.assinarCabecalhosSigV4({
+      metodo: "PUT",
+      caminhoCanonico,
+      hashCorpo,
+      cabecalhosExtras,
+    });
 
     const resp = await this.fetchFn(`${this.urlBase}${caminhoCanonico}`, {
       method: "PUT",
@@ -237,5 +261,31 @@ export class PublicadorR2SigV4 implements InterfacePublicadorR2 {
     const etag = resp.headers.get("etag") ?? undefined;
     await resp.body?.cancel();
     return { statusHttp: resp.status, etag };
+  }
+
+  /** Remove um objeto no Cloudflare R2 via `DELETE` assinado (aceita `204` e `404` de forma idempotente). */
+  public async removerObjeto(
+    req: RequisicaoRemoverObjetoR2,
+  ): Promise<RespostaRemoverObjetoR2> {
+    const caminhoCanonico = codificarCaminhoRfc3986(req.bucket, req.chave);
+    const headersEnvio = await this.assinarCabecalhosSigV4({
+      metodo: "DELETE",
+      caminhoCanonico,
+      hashCorpo: SHA256_PAYLOAD_VAZIO,
+    });
+
+    const resp = await this.fetchFn(`${this.urlBase}${caminhoCanonico}`, {
+      method: "DELETE",
+      headers: headersEnvio,
+      signal: AbortSignal.timeout(this.timeoutMs),
+    });
+    if (resp.status !== 204 && resp.status !== 404) {
+      const corpoErro = await resp.text();
+      throw new Error(
+        `DeleteObject R2 (${req.bucket}/${req.chave}) falhou: HTTP ${resp.status} ${corpoErro}`,
+      );
+    }
+    await resp.body?.cancel();
+    return { statusHttp: resp.status };
   }
 }

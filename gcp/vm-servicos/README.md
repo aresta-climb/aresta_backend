@@ -6,7 +6,7 @@ Infraestrutura declarativa da instância dedicada no Google Cloud (`Always Free`
 
 ```mermaid
 flowchart TD
-  SB["Supabase Edge Function\nsincronizar-clima-picos"] -->|"HTTPS + Bearer\nAccept-Encoding: br, gzip"| CF["Cloudflare Tunnel\nopen-meteo-proxy.arestaclimb.com"]
+  SB["Supabase Edge Function\natualizar-dados-dinamicos"] -->|"HTTPS + Bearer\nAccept-Encoding: br, gzip"| CF["Cloudflare Tunnel\nopen-meteo-proxy.arestaclimb.com"]
   WA["aresta-alertas-worker\n(Cloudflare Worker)"] -->|"Push / Mensagens"| CF
   CF --> CFD["cloudflared\n(64 MiB)"]
   CFD --> NTFY["ntfy\n(128 MiB)"]
@@ -84,7 +84,7 @@ curl -i --compressed -H "Authorization: Bearer $TOKEN_PROXY" \
 
 ### 3. Ativar o Proxy na Edge Function do Supabase
 
-Configure os dois segredos na Edge Function `sincronizar-clima-picos` (caso o proxy falhe por qualquer motivo, a função reporta o erro ao Sentry e aciona o escape hatch de fallback direto para `api.open-meteo.com`):
+Configure os dois segredos na Edge Function `atualizar-dados-dinamicos` (caso o proxy falhe por qualquer motivo, a função reporta o erro ao Sentry e aciona o escape hatch de fallback direto para `api.open-meteo.com`):
 
 ```bash
 supabase secrets set \

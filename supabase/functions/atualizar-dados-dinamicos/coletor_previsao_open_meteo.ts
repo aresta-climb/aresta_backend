@@ -22,7 +22,7 @@ import type { PicoCoordenada } from "./tipos_clima.ts";
 
 export const URL_BASE_OPEN_METEO = "https://api.open-meteo.com/v1/forecast";
 export const TAMANHO_LOTE_OPEN_METEO_PADRAO = 50;
-const NOME_SERVICO_SENTRY = "supabase-sincronizar-clima-picos";
+const NOME_SERVICO_SENTRY = "supabase-atualizar-dados-dinamicos";
 const VARIAVEIS_HORARIAS_BASE = [
   "temperature_2m",
   "dew_point_2m",

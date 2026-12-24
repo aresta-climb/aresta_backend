@@ -78,7 +78,7 @@ export async function coletarIncendiosFlorestaisContornos(
     } catch (erroNasa) {
       saude?.registrarFalha("nasa_firms", erroNasa);
       console.warn(
-        `[sincronizar-clima-picos] NASA FIRMS indisponível (${erroNasa}); usando INPE BDQueimadas (registrado em saude_fontes).`,
+        `[atualizar-dados-dinamicos] NASA FIRMS indisponível (${erroNasa}); usando INPE BDQueimadas (registrado em saude_fontes).`,
       );
     }
   }

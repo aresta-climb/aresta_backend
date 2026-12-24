@@ -71,7 +71,7 @@ const LIMITE_RODADA_POSTERIOR_MS = 2 * UMA_HORA_MS;
 const LIMITE_SALTO_ATRASO_LONGO_MS = 24 * UMA_HORA_MS;
 const LIMITE_ALERTA_HORIZONTE_CURTO_MS = UMA_HORA_MS;
 const ZERO_ABSOLUTO_C = 273.15;
-const NOME_SERVICO_SENTRY = "supabase-sincronizar-clima-picos";
+const NOME_SERVICO_SENTRY = "supabase-atualizar-dados-dinamicos";
 
 export interface EstadoCotaMensalBigQuery {
   mes?: string;

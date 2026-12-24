@@ -53,3 +53,42 @@ Deno.test("publicador_r2_fake: grava objetos em memória, expõe histórico e si
   assertEquals(fake.publicacoes.length, 0);
   assertEquals(fake.obterObjeto("aresta-dinamico", "v1/indice.binarypb"), undefined);
 });
+
+Deno.test("publicador_r2_fake: removerObjeto exclui chave existente (204), é idempotente em chave ausente (404) e respeita falhas seletivas", async () => {
+  const fake = new PublicadorR2Fake();
+  await fake.publicarObjeto({
+    bucket: "aresta-dinamico",
+    chave: "v1/picos/p1/comunidade.binarypb",
+    corpo: new Uint8Array([9, 8, 7]),
+    contentType: "application/x-protobuf",
+  });
+
+  const res204 = await fake.removerObjeto({
+    bucket: "aresta-dinamico",
+    chave: "v1/picos/p1/comunidade.binarypb",
+  });
+  assertEquals(res204.statusHttp, 204);
+  assertEquals(fake.obterObjeto("aresta-dinamico", "v1/picos/p1/comunidade.binarypb"), undefined);
+  assertEquals(fake.remocoes.length, 1);
+
+  const res404 = await fake.removerObjeto({
+    bucket: "aresta-dinamico",
+    chave: "v1/picos/p1/comunidade.binarypb",
+  });
+  assertEquals(res404.statusHttp, 404);
+  assertEquals(fake.remocoes.length, 2);
+
+  fake.falharNaChave("v1/picos/p1/comunidade.yaml", "Erro DELETE simulado");
+  await assertRejects(
+    () =>
+      fake.removerObjeto({
+        bucket: "aresta-dinamico",
+        chave: "v1/picos/p1/comunidade.yaml",
+      }),
+    Error,
+    "Erro DELETE simulado",
+  );
+
+  fake.limpar();
+  assertEquals(fake.remocoes.length, 0);
+});

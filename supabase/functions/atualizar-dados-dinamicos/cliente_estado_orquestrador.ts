@@ -96,11 +96,19 @@ export interface CacheEstadoTempoReal {
   ultimo_alerta_cota_bigquery_em?: string;
   /** Datas UTC já verificadas como incompletas entre 08:00 e 11:59 após os ponteiros passarem do fim do dia. */
   datas_buffer_incompletas_ate_teto?: string[];
+  /** Checksum SHA-256 publicado de `LICENCA.txt` na raiz de `dinamico.arestaclimb.com` (PEA-0037). */
+  checksum_sha256_licenca_dinamico?: string;
 }
 
-/** Estado persistido por pico das séries de previsão, alertas INMET e checksum confirmado no R2. */
+/** Estado persistido por pico das séries de previsão, alertas INMET e checksums confirmados no R2. */
 export interface EstadoPicoPersistido {
   checksum_sha256_previsao_publicado: string;
+  /** Checksum SHA-256 exato dos bytes `.binarypb` publicados em `v1/picos/{pico_id}/comunidade.binarypb`. */
+  checksum_sha256_comunidade_publicado?: string;
+  /** Checksum SHA-256 determinístico do conteúdo comunitário (com `gerado_em = ""`) para evitar escrita redundante. */
+  checksum_sha256_comunidade_conteudo?: string;
+  /** Timestamp ISO-8601 UTC da última publicação comunitária do pico (isolado de `atualizado_em` do clima). */
+  comunidade_atualizado_em?: string;
   atualizado_em: string;
   alertas_atualizados_em: string;
   series_por_fonte: Record<string, SeriePrevisaoHistoricoR2>;

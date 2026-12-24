@@ -18,7 +18,7 @@ export type {
   ParametrosRotacionarAltimetria,
   ParametrosRotacionarMalhaViaria,
   RastroPassadoJson,
-  RespostaSincronizarClimaPicos,
+  RespostaAtualizarDadosDinamicos,
   RodoviaMalhaViariaJson,
 } from "../../../aresta_api/openapi/generated/ts/clima.ts";
 

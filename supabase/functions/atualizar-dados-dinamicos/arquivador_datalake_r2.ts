@@ -236,7 +236,7 @@ export async function arquivarDiasPendentesDataLakeR2(
       ),
       {
         dsn: opcoes.dsnSentry,
-        servico: "supabase-sincronizar-clima-picos",
+        servico: "supabase-atualizar-dados-dinamicos",
         ambiente: opcoes.ambienteSentry,
         nivel: "error",
         fingerprint: ["datalake-r2-teto-7-dias"],
@@ -371,7 +371,7 @@ export async function arquivarDiasPendentesDataLakeR2(
         erro,
         {
           dsn: opcoes.dsnSentry,
-          servico: "supabase-sincronizar-clima-picos",
+          servico: "supabase-atualizar-dados-dinamicos",
           ambiente: opcoes.ambienteSentry,
           nivel: "error",
           fingerprint: ["datalake-r2-falha-upload"],

@@ -23,7 +23,7 @@ jobs:
           - app-feedback
           - git-proxy
           - create-pr
-          - sincronizar-clima-picos
+          - atualizar-dados-dinamicos
           - processar-exclusoes-agendadas
 
     steps:

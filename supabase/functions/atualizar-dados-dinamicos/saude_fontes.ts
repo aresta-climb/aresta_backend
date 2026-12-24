@@ -253,7 +253,7 @@ export async function reportarTransicoesSaudeSentry(
   const agora = opcoes.agora ?? new Date();
   const agoraIso = agora.toISOString();
   const agoraMs = agora.getTime();
-  const servico = opcoes.servico ?? "supabase-sincronizar-clima-picos";
+  const servico = opcoes.servico ?? "supabase-atualizar-dados-dinamicos";
   const dsn = obterDsnSentryPadrao(opcoes.dsn);
   const ciclosMinimosMapa = {
     ...CICLOS_MINIMOS_ALERTA_SENTRY_POR_FONTE,

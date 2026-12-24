@@ -171,6 +171,7 @@ Deno.test("ClienteExclusoesSupabaseHttp: verificarSaudeBanco aprova quando perfi
         new Response(
           JSON.stringify({
             paths: {
+              "/interacoes_comunidade": {},
               "/rpc/agendar_exclusao_minha_conta": {},
               "/rpc/cancelar_exclusao_minha_conta": {},
               "/rpc/purgar_conta_agendada": {},
@@ -221,7 +222,7 @@ Deno.test("ClienteExclusoesSupabaseHttp: verificarSaudeBanco falha quando OpenAP
   );
 });
 
-Deno.test("ClienteExclusoesSupabaseHttp: verificarSaudeBanco falha quando falta RPC obrigatória ou existe RPC legada", async () => {
+Deno.test("ClienteExclusoesSupabaseHttp: verificarSaudeBanco falha quando falta RPC/tabela obrigatória ou existe RPC/tabela legada", async () => {
   const criarComPaths = (paths: Record<string, unknown>) =>
     criarClienteComFetch((input) => {
       const url = new URL(String(input));
@@ -236,6 +237,7 @@ Deno.test("ClienteExclusoesSupabaseHttp: verificarSaudeBanco falha quando falta 
   await assertRejects(
     () =>
       criarComPaths({
+        "/interacoes_comunidade": {},
         "/rpc/agendar_exclusao_minha_conta": {},
         "/rpc/cancelar_exclusao_minha_conta": {},
       }).verificarSaudeBanco(),
@@ -249,10 +251,35 @@ Deno.test("ClienteExclusoesSupabaseHttp: verificarSaudeBanco falha quando falta 
         "/rpc/agendar_exclusao_minha_conta": {},
         "/rpc/cancelar_exclusao_minha_conta": {},
         "/rpc/purgar_conta_agendada": {},
+      }).verificarSaudeBanco(),
+    Error,
+    "interacoes_comunidade",
+  );
+
+  await assertRejects(
+    () =>
+      criarComPaths({
+        "/interacoes_comunidade": {},
+        "/rpc/agendar_exclusao_minha_conta": {},
+        "/rpc/cancelar_exclusao_minha_conta": {},
+        "/rpc/purgar_conta_agendada": {},
         "/rpc/excluir_minha_conta": {},
       }).verificarSaudeBanco(),
     Error,
     "excluir_minha_conta",
+  );
+
+  await assertRejects(
+    () =>
+      criarComPaths({
+        "/interacoes_comunidade": {},
+        "/fila_interacoes": {},
+        "/rpc/agendar_exclusao_minha_conta": {},
+        "/rpc/cancelar_exclusao_minha_conta": {},
+        "/rpc/purgar_conta_agendada": {},
+      }).verificarSaudeBanco(),
+    Error,
+    "fila_interacoes",
   );
 });
 
@@ -266,6 +293,7 @@ Deno.test("ClienteExclusoesSupabaseHttp: verificarSaudeBanco falha quando no-op 
       return new Response(
         JSON.stringify({
           paths: {
+            "/interacoes_comunidade": {},
             "/rpc/agendar_exclusao_minha_conta": {},
             "/rpc/cancelar_exclusao_minha_conta": {},
             "/rpc/purgar_conta_agendada": {},

@@ -173,7 +173,7 @@ Deno.test("validador_cabecalhos_spdx: escopo compartilhado em supabase/functions
   assertEquals(semSpdx, []);
 });
 
-for (const nomeFuncao of ["app-feedback", "git-proxy", "create-pr", "sincronizar-clima-picos", "processar-exclusoes-agendadas"]) {
+for (const nomeFuncao of ["app-feedback", "git-proxy", "create-pr", "atualizar-dados-dinamicos", "processar-exclusoes-agendadas"]) {
   Deno.test(`validador_cabecalhos_spdx: escopo function ${nomeFuncao} possui cabecalho SPDX MPL-2.0`, async () => {
     const semSpdx = await validarCabecalhosSpdxRepositorio(
       `${RAIZ_REPOSITORIO}/supabase/functions/${nomeFuncao}`,
@@ -258,13 +258,23 @@ Deno.test("validador_cabecalhos_spdx: workflow deploy-functions.yml testa migrac
     assertStringIncludes(conteudoWorkflow, `- ${worker}`);
   }
   assertStringIncludes(conteudoWorkflow, 'cloudflare/${{ matrix.worker }}/test/');
+  assertStringIncludes(conteudoWorkflow, "- atualizar-dados-dinamicos");
   assertStringIncludes(conteudoWorkflow, "- processar-exclusoes-agendadas");
+  assertStringIncludes(
+    conteudoWorkflow,
+    'supabase functions delete sincronizar-clima-picos --remote="$PROJECT_ID" --yes',
+  );
   assertStringIncludes(conteudoWorkflow, "smoke-pos-deploy-exclusao:");
   assertStringIncludes(conteudoWorkflow, '{"dry_run":true}');
 
-  // Deve manter supabase/config.toml sem chaves depreciadas no Supabase CLI v3+
+  // Deve manter supabase/config.toml sem chaves depreciadas no Supabase CLI v3+ e com atualizar-dados-dinamicos
   const conteudoConfigToml = await Deno.readTextFile(
     `${RAIZ_REPOSITORIO}/supabase/config.toml`,
+  );
+  assertStringIncludes(conteudoConfigToml, "[functions.atualizar-dados-dinamicos]");
+  assert(
+    !conteudoConfigToml.includes("[functions.sincronizar-clima-picos]"),
+    "supabase/config.toml não deve manter a função legada sincronizar-clima-picos.",
   );
   assert(
     !conteudoConfigToml.includes("# Allow/disallow new user signups via email to your project.\r\nenable_signup") &&

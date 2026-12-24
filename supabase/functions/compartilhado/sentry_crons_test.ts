@@ -39,7 +39,7 @@ Deno.test("sentry_crons: envia envelope HTTP type=check_in com monitor_config e 
 
     const semDsn = await relator.enviarCheckIn({
       dsn: "invalido",
-      monitorSlug: "sincronizar-clima-picos",
+      monitorSlug: "atualizar-dados-dinamicos",
       checkInId: id,
       status: "in_progress",
     });
@@ -47,7 +47,7 @@ Deno.test("sentry_crons: envia envelope HTTP type=check_in com monitor_config e 
 
     const enviadoInicio = await relator.enviarCheckIn({
       dsn: dsnLocal,
-      monitorSlug: "sincronizar-clima-picos",
+      monitorSlug: "atualizar-dados-dinamicos",
       checkInId: id,
       status: "in_progress",
       ambiente: "producao",
@@ -57,7 +57,7 @@ Deno.test("sentry_crons: envia envelope HTTP type=check_in com monitor_config e 
 
     const enviadoFim = await relator.enviarCheckIn({
       dsn: dsnLocal,
-      monitorSlug: "sincronizar-clima-picos",
+      monitorSlug: "atualizar-dados-dinamicos",
       checkInId: id,
       status: "ok",
       duracaoSegundos: 2.35,
@@ -76,7 +76,7 @@ Deno.test("sentry_crons: envia envelope HTTP type=check_in com monitor_config e 
     assertEquals(JSON.parse(linhas0[1]).type, "check_in");
     const payload0 = JSON.parse(linhas0[2]);
     assertEquals(payload0.check_in_id, id);
-    assertEquals(payload0.monitor_slug, "sincronizar-clima-picos");
+    assertEquals(payload0.monitor_slug, "atualizar-dados-dinamicos");
     assertEquals(payload0.status, "in_progress");
     assertEquals(payload0.environment, "producao");
     assertEquals(payload0.monitor_config.schedule.type, "crontab");
@@ -89,7 +89,7 @@ Deno.test("sentry_crons: envia envelope HTTP type=check_in com monitor_config e 
     statusResposta = 500;
     const erroHttp = await relator.enviarCheckIn({
       dsn: dsnLocal,
-      monitorSlug: "sincronizar-clima-picos",
+      monitorSlug: "atualizar-dados-dinamicos",
       checkInId: id,
       status: "error",
     });
@@ -98,7 +98,7 @@ Deno.test("sentry_crons: envia envelope HTTP type=check_in com monitor_config e 
     let sinalRecebido: AbortSignal | null | undefined;
     const erroRede = await relator.enviarCheckIn({
       dsn: dsnLocal,
-      monitorSlug: "sincronizar-clima-picos",
+      monitorSlug: "atualizar-dados-dinamicos",
       checkInId: id,
       status: "error",
       fetchFn: (_input, init) => {
@@ -113,7 +113,7 @@ Deno.test("sentry_crons: envia envelope HTTP type=check_in com monitor_config e 
     const viaHelper = await enviarCheckInSentryCrons(
       {
         dsn: dsnLocal,
-        monitorSlug: "sincronizar-clima-picos",
+        monitorSlug: "atualizar-dados-dinamicos",
         checkInId: id,
         status: "ok",
       },
