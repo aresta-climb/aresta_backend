@@ -14,11 +14,11 @@ O sistema SHALL adicionar `exclusao_agendada_em TIMESTAMPTZ` e `idioma_preferido
 - **THEN** o banco SHALL rejeitar via constraints CHECK; e quando grava `idioma_preferido = 'pt-BR'` ou `'ar'`, SHALL persistir normalmente
 
 ### Requirement: RPCs de agendamento e cancelamento em corte limpo (sem no-op silencioso)
-O sistema SHALL remover `public.excluir_minha_conta()` em corte limpo e expor exclusivamente `public.agendar_exclusao_minha_conta() RETURNS JSONB` (retornando `{"exclusao_agendada_em": "<ISO-8601 UTC>"}`, idempotente em `+7 dias`, `42501` sem sessão e `P0002` sem perfil) e `public.cancelar_exclusao_minha_conta() RETURNS VOID` (`42501` sem sessão e `P0002` se 0 linhas atualizadas).
+O sistema SHALL remover `public.excluir_minha_conta()` em corte limpo e expor exclusivamente `public.agendar_exclusao_minha_conta() RETURNS JSONB` (retornando `{"exclusao_agendada_em": "<ISO-8601 UTC>"}`, idempotente em `+7 dias`, `42501` sem sessão e `PT404` sem perfil) e `public.cancelar_exclusao_minha_conta() RETURNS VOID` (`42501` sem sessão e `PT404` se 0 linhas atualizadas).
 
-#### Scenario: Agendamento idempotente e cancelamento após purga concorrente falha com P0002
+#### Scenario: Agendamento idempotente e cancelamento após purga concorrente falha com PT404
 - **WHEN** o titular agenda duas vezes e recebe o mesmo JSONB `{"exclusao_agendada_em": "..."}`, ou chama `cancelar_exclusao_minha_conta()` depois que a purga já removeu a linha em `public.perfis`
-- **THEN** o agendamento duplicado SHALL preservar o prazo original; e o cancelamento sem linha em `public.perfis` SHALL lançar `ERRCODE = 'P0002'` (HTTP 404 no PostgREST)
+- **THEN** o agendamento duplicado SHALL preservar o prazo original; e o cancelamento sem linha em `public.perfis` SHALL lançar `ERRCODE = 'PT404'` (HTTP 404 no PostgREST)
 
 ### Requirement: Bloqueio de escrita e ocultação reversível via funções `SECURITY DEFINER` em schema não exposto
 O sistema SHALL criar `interno.autor_em_carencia` e `interno.alerta_exclusivo_de_autor_em_carencia` (`SECURITY DEFINER STABLE` no schema privado `interno`, fora do PostgREST), bloquear escritas durante carência em `perfis`, `cadenas` e `fila_interacoes` (e `SELECT` em `cadenas`) e ocultar no `SELECT` de `fila_interacoes` contribuições em carência e `+1`s em alertas exclusivos em carência, preservando `alerta_ativo = false`.

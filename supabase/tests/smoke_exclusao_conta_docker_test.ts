@@ -833,7 +833,7 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
       false,
     );
 
-    // Cancelar exclusão após purga definitiva falha com HTTP 404 (P0002)
+    // Cancelar exclusão após purga definitiva falha com HTTP 404 (PT404)
     const resCancelarPosPurga = await fetch(
       `${supabaseUrl}${ROTA_CANCELAR_EXCLUSAO_MINHA_CONTA}`,
       {
@@ -846,9 +846,9 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
     assertEquals(
       resCancelarPosPurga.status,
       404,
-      `Esperava 404 P0002 pós-purga, recebeu ${resCancelarPosPurga.status}: ${corpoPosPurga}`,
+      `Esperava 404 PT404 pós-purga, recebeu ${resCancelarPosPurga.status}: ${corpoPosPurga}`,
     );
-    assertStringIncludes(corpoPosPurga, "P0002");
+    assertStringIncludes(corpoPosPurga, "PT404");
   } finally {
     acWorker.abort();
     acResend.abort();

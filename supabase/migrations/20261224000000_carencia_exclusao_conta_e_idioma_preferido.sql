@@ -358,7 +358,7 @@ BEGIN
 
     IF NOT FOUND THEN
         RAISE EXCEPTION 'Perfil não encontrado para o usuário autenticado.'
-            USING ERRCODE = 'P0002';
+            USING ERRCODE = 'PT404';
     END IF;
 
     RETURN jsonb_build_object('exclusao_agendada_em', to_jsonb(v_exclusao_em));
@@ -391,13 +391,13 @@ BEGIN
 
     IF NOT FOUND THEN
         RAISE EXCEPTION 'Perfil não encontrado ou conta já excluída definitivamente.'
-            USING ERRCODE = 'P0002';
+            USING ERRCODE = 'PT404';
     END IF;
 END;
 $$;
 
 COMMENT ON FUNCTION public.cancelar_exclusao_minha_conta() IS
-    'Cancela o agendamento de exclusão de conta do titular autenticado limpando exclusao_agendada_em (falha com P0002 se perfil ausente/já purgado).';
+    'Cancela o agendamento de exclusão de conta do titular autenticado limpando exclusao_agendada_em (falha com PT404 / HTTP 404 se perfil ausente/já purgado).';
 
 REVOKE ALL ON FUNCTION public.cancelar_exclusao_minha_conta() FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.cancelar_exclusao_minha_conta() TO authenticated, service_role;
