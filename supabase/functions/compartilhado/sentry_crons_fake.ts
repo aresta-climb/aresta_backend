@@ -15,6 +15,9 @@ export interface OpcoesCheckInSentry {
   expressaoCron?: string;
   fetchFn?: typeof fetch;
   timeoutMs?: number;
+  maxTentativas?: number;
+  esperarMs?: (ms: number) => Promise<void>;
+  registrarDiagnostico?: (mensagem: string) => void;
 }
 
 /** Registro capturado em memória para validação determinística em testes. */
