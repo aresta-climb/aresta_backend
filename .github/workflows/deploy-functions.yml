@@ -176,19 +176,36 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
       PROJECT_ID: ${{ secrets.SUPABASE_PROJECT_ID }}
-      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
     steps:
       - name: Auditar saúde de processar-exclusoes-agendadas (dry_run)
         run: |
-          if [ -z "$PROJECT_ID" ] || [ -z "$SUPABASE_SERVICE_ROLE_KEY" ]; then
-            echo "::error::Secrets SUPABASE_PROJECT_ID ou SUPABASE_SERVICE_ROLE_KEY ausentes."
+          set -euo pipefail
+          if [ -z "$PROJECT_ID" ] || [ -z "$SUPABASE_ACCESS_TOKEN" ]; then
+            echo "::error::Secrets SUPABASE_PROJECT_ID ou SUPABASE_ACCESS_TOKEN ausentes."
             exit 1
           fi
+          CHAVES_ARQ=$(mktemp)
           CORPO=$(mktemp)
+          trap 'rm -f "$CHAVES_ARQ" "$CORPO"' EXIT
+          API_KEYS_STATUS=$(curl -sS -o "$CHAVES_ARQ" -w "%{http_code}" \
+            -H "Authorization: Bearer ${SUPABASE_ACCESS_TOKEN}" \
+            "https://api.supabase.com/v1/projects/${PROJECT_ID}/api-keys?reveal=true")
+          if [ "$API_KEYS_STATUS" -ne 200 ]; then
+            echo "::error::Falha ao consultar api-keys no Supabase Management API (HTTP ${API_KEYS_STATUS})."
+            exit 1
+          fi
+          CHAVE_SERVICE_ROLE=$(jq -r '.[] | select(.name == "service_role") | .api_key' "$CHAVES_ARQ" | head -n 1)
+          rm -f "$CHAVES_ARQ"
+          if [ -z "$CHAVE_SERVICE_ROLE" ] || [ "$CHAVE_SERVICE_ROLE" = "null" ]; then
+            echo "::error::Chave service_role ausente na resposta do Supabase Management API."
+            exit 1
+          fi
+          echo "::add-mask::${CHAVE_SERVICE_ROLE}"
           HTTP_STATUS=$(curl -sS -o "$CORPO" -w "%{http_code}" \
             -X POST "https://${PROJECT_ID}.supabase.co/functions/v1/processar-exclusoes-agendadas" \
-            -H "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}" \
+            -H "Authorization: Bearer ${CHAVE_SERVICE_ROLE}" \
             -H "Content-Type: application/json" \
             -d '{"dry_run":true}')
           echo "HTTP $HTTP_STATUS"

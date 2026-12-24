@@ -266,6 +266,15 @@ Deno.test("validador_cabecalhos_spdx: workflow deploy-functions.yml testa migrac
   );
   assertStringIncludes(conteudoWorkflow, "smoke-pos-deploy-exclusao:");
   assertStringIncludes(conteudoWorkflow, '{"dry_run":true}');
+  assert(
+    !conteudoWorkflow.includes("secrets.SUPABASE_SERVICE_ROLE_KEY"),
+    "smoke-pos-deploy-exclusao não deve exigir secret duplicada SUPABASE_SERVICE_ROLE_KEY; deve resolver service_role via Supabase Management API usando SUPABASE_ACCESS_TOKEN.",
+  );
+  assertStringIncludes(
+    conteudoWorkflow,
+    "https://api.supabase.com/v1/projects/${PROJECT_ID}/api-keys?reveal=true",
+  );
+  assertStringIncludes(conteudoWorkflow, '::add-mask::${CHAVE_SERVICE_ROLE}');
 
   // Deve manter supabase/config.toml sem chaves depreciadas no Supabase CLI v3+ e com atualizar-dados-dinamicos
   const conteudoConfigToml = await Deno.readTextFile(
