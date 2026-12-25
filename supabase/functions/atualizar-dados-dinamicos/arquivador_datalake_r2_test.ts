@@ -287,10 +287,12 @@ Deno.test("arquivador_datalake_r2: não arquiva antes das 08:00 UTC, quando dia 
   assertEquals(resSemOrcamento.datasArquivadas, []);
 });
 
-Deno.test("arquivador_datalake_r2: fecha forçado às 12:00 UTC com flags falsas, avança ponteiros e não rebaixa status falha", async () => {
+Deno.test("arquivador_datalake_r2: fecha forçado às 12:00 UTC com flags falsas, preserva saúde ao vivo das fontes, marca arquivamento parcial e envia alertas dedicados com diagnóstico ao Sentry", async () => {
   const r2Forcado = new PublicadorR2Fake();
+  const sentry = new RelatorSentryFake();
   const agora12 = new Date("2026-12-19T12:03:00.000Z");
   const saude12 = new RegistroSaudeFontes(() => agora12);
+  saude12.registrarSucesso("pardig", "coleta ao vivo D+1 ok");
   saude12.registrarFalha("weathernext_3", "BigQuery HTTP 503");
 
   const resForcado = await arquivarDiasPendentesDataLakeR2({
@@ -306,14 +308,62 @@ Deno.test("arquivador_datalake_r2: fecha forçado às 12:00 UTC com flags falsas
     publicadorR2: r2Forcado,
     guardaOrcamento: new GuardaOrcamentoExecucao(),
     saude: saude12,
+    relatorSentry: sentry,
+    dsnSentry: "https://pub@o1.ingest.sentry.io/1",
   });
 
   assertEquals(resForcado.datasArquivadas, ["2026-12-18"]);
   assertEquals(resForcado.ultimoQuadroPardigUtc, "2026-12-18T23:45:00.000Z");
   assertEquals(resForcado.ultimoInitWeatherNextUtc, "2026-12-18T23:00:00Z");
   assertEquals(resForcado.datasIncompletasAteTeto, []);
-  assertEquals(saude12.paraJson().pardig.status, "parcial");
+  // Saúde ao vivo das fontes de coleta permanece intacta (Opção B)
+  assertEquals(saude12.paraJson().pardig.status, "ok");
   assertEquals(saude12.paraJson().weathernext_3.status, "falha");
+  // Integridade do fechamento fica registrada em arquivamento_r2_historico
+  assertEquals(saude12.paraJson().arquivamento_r2_historico.status, "parcial");
+  assert(
+    saude12.paraJson().arquivamento_r2_historico.detalhe?.includes(
+      "0/96 quadros; último: nenhum",
+    ),
+  );
+  assert(
+    saude12.paraJson().arquivamento_r2_historico.detalhe?.includes(
+      "10/24 rodadas WeatherNext 3 (ausentes: 10Z-23Z",
+    ),
+  );
+
+  // Alertas dedicados no Sentry para ambas as incompletudes
+  assertEquals(sentry.eventos.length, 2);
+  const evPardig = sentry.eventos.find(
+    (e) => e.fingerprint?.[1] === "pardig",
+  )!;
+  assertEquals(evPardig.nivel, "warning");
+  assertEquals(evPardig.fingerprint, [
+    "datalake-r2-fechamento-incompleto",
+    "pardig",
+  ]);
+  assertEquals(evPardig.tags.fonte, "pardig");
+  assertEquals(evPardig.tags.origem, "arquivador_datalake_r2");
+  assertEquals(evPardig.tags.data_utc, "2026-12-18");
+  assertEquals(evPardig.extras?.quadros_presentes, 0);
+  assertEquals(evPardig.extras?.quadros_esperados, 96);
+  assertEquals(evPardig.extras?.ultimo_quadro_dia_utc, null);
+
+  const evWn = sentry.eventos.find(
+    (e) => e.fingerprint?.[1] === "weathernext_3",
+  )!;
+  assertEquals(evWn.nivel, "warning");
+  assertEquals(evWn.fingerprint, [
+    "datalake-r2-fechamento-incompleto",
+    "weathernext_3",
+  ]);
+  assertEquals(evWn.tags.fonte, "weathernext_3");
+  assertEquals(evWn.tags.origem, "arquivador_datalake_r2");
+  assertEquals(evWn.extras?.rodadas_presentes, 10);
+  assertEquals(evWn.extras?.rodadas_esperadas, 24);
+  assertEquals((evWn.extras?.horas_ausentes as string[]).length, 14);
+  assertEquals((evWn.extras?.horas_ausentes as string[])[0], "10Z");
+  assertEquals((evWn.extras?.horas_ausentes as string[])[13], "23Z");
 
   const prevForcado = await descomprimirJsonGzip<ArquivoDiarioPrevisoesR2>(
     r2Forcado.obterObjeto(
@@ -329,6 +379,105 @@ Deno.test("arquivador_datalake_r2: fecha forçado às 12:00 UTC com flags falsas
     )!.corpo,
   );
   assertEquals(obsForcado.pardig_completo, false);
+});
+
+Deno.test("arquivador_datalake_r2: compacta faixas mistas de horas ausentes do WeatherNext 3 e informa último quadro PARDIG presente", async () => {
+  const r2 = new PublicadorR2Fake();
+  const sentry = new RelatorSentryFake();
+  const agora12 = new Date("2026-12-19T12:03:00.000Z");
+  const saude = new RegistroSaudeFontes(() => agora12);
+  saude.registrarSucesso("pardig", "ok D+1");
+  saude.registrarSucesso("weathernext_3", "ok D+1");
+
+  // Omite 00Z-03Z (faixa), 06Z (avulsa) e 14Z-15Z (faixa) => 17/24 rodadas WeatherNext 3
+  // e inclui uma rodada de outro modelo (open_meteo_gfs) para garantir que não entra na contagem
+  const horasAusentes = new Set([0, 1, 2, 3, 6, 14, 15]);
+  const diaParcial = criarDiaBuffer("2026-12-18", false, 24);
+  diaParcial.rodadas = [
+    ...diaParcial.rodadas.filter((_, idx) => !horasAusentes.has(idx)),
+    {
+      coletado_em: "2026-12-18T06:03:00.000Z",
+      fonte_id: "open_meteo_gfs",
+      previsoes_por_pico: {
+        br_mg_cipo: {
+          fonte_id: "open_meteo_gfs",
+          nome_fonte: "NOAA GFS Seamless",
+          coletado_em: "2026-12-18T06:03:00.000Z",
+          rodada_modelo_utc: "2026-12-18T06:00:00Z",
+          inicio_utc: "2026-12-18T06:00:00Z",
+          passo_horas: 1,
+          horizonte_horas: 1,
+          resolucao_nativa_horas: 1,
+          temp_c: [24.0],
+        },
+      },
+    },
+  ];
+  diaParcial.quadros_pardig = [
+    {
+      quadro_utc: "2026-12-18T20:30:00.000Z",
+      coletado_em: "2026-12-18T23:59:00.000Z",
+      precipitacao_mm_por_pico: { br_mg_cipo: 0 },
+    },
+    {
+      quadro_utc: "2026-12-18T20:45:00.000Z",
+      coletado_em: "2026-12-18T23:59:00.000Z",
+      precipitacao_mm_por_pico: { br_mg_cipo: 0 },
+    },
+    {
+      quadro_utc: "2026-12-18T20:15:00.000Z",
+      coletado_em: "2026-12-18T23:59:00.000Z",
+      precipitacao_mm_por_pico: { br_mg_cipo: 0 },
+    },
+  ];
+
+  await arquivarDiasPendentesDataLakeR2({
+    agora: agora12,
+    bucketHistorico: "aresta-clima-historico",
+    ultimaDataArquivadaUtc: null,
+    ultimoQuadroPardigUtc: "2026-12-18T20:45:00.000Z",
+    ultimoInitWeatherNextUtc: "2026-12-18T23:00:00Z",
+    listarDatasPendentes: () => Promise.resolve(["2026-12-18"]),
+    carregarDia: () => Promise.resolve(diaParcial),
+    removerDatas: () => Promise.resolve(),
+    publicadorR2: r2,
+    guardaOrcamento: new GuardaOrcamentoExecucao(),
+    saude,
+    relatorSentry: sentry,
+    dsnSentry: "https://pub@o1.ingest.sentry.io/1",
+  });
+
+  assertEquals(saude.paraJson().pardig.status, "ok");
+  assertEquals(saude.paraJson().weathernext_3.status, "ok");
+  assertEquals(saude.paraJson().arquivamento_r2_historico.status, "parcial");
+
+  const evPardig = sentry.eventos.find(
+    (e) => e.fingerprint?.[1] === "pardig",
+  )!;
+  assert(
+    evPardig.mensagem.includes("3/96 quadros; último: 20:45Z"),
+    `Mensagem PARDIG inesperada: ${evPardig.mensagem}`,
+  );
+  assertEquals(evPardig.extras?.ultimo_quadro_dia_utc, "2026-12-18T20:45:00.000Z");
+
+  const evWn = sentry.eventos.find(
+    (e) => e.fingerprint?.[1] === "weathernext_3",
+  )!;
+  assert(
+    evWn.mensagem.includes(
+      "17/24 rodadas WeatherNext 3 (ausentes: 00Z-03Z, 06Z, 14Z-15Z; weathernext_completo=false)",
+    ),
+    `Mensagem WeatherNext inesperada: ${evWn.mensagem}`,
+  );
+  assertEquals(evWn.extras?.horas_ausentes, [
+    "00Z",
+    "01Z",
+    "02Z",
+    "03Z",
+    "06Z",
+    "14Z",
+    "15Z",
+  ]);
 });
 
 Deno.test("arquivador_datalake_r2: não purga quando R2 falha e purga excedente > 7 dias sem carregar payloads em RAM com erro crítico no Sentry", async () => {

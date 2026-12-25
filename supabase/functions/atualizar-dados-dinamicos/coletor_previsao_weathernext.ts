@@ -68,6 +68,7 @@ const JANELA_INTERMEDIARIA_MS = (7 * 60 + 10) * 60_000;
 const ATRASO_COLD_START_MS = 8 * UMA_HORA_MS;
 const LIMITE_LACUNA_PERMANENTE_MS = 12 * UMA_HORA_MS;
 const LIMITE_RODADA_POSTERIOR_MS = 2 * UMA_HORA_MS;
+const LIMITE_RODADA_POSTERIOR_PRINCIPAL_MS = 4 * UMA_HORA_MS;
 const LIMITE_SALTO_ATRASO_LONGO_MS = 24 * UMA_HORA_MS;
 const LIMITE_ALERTA_HORIZONTE_CURTO_MS = UMA_HORA_MS;
 const ZERO_ABSOLUTO_C = 273.15;
@@ -592,10 +593,14 @@ export async function coletarPrevisaoWeatherNext(
       const janelaPosterior = janelaMinimaMsParaRodada(new Date(primeiraPosterior.initMs));
       const estourou12h =
         agoraMs - (proximoMs + janelaMinimaMs) > LIMITE_LACUNA_PERMANENTE_MS;
-      const posteriorMadura2h =
-        agoraMs - (primeiraPosterior.initMs + janelaPosterior) > LIMITE_RODADA_POSTERIOR_MS;
+      const posteriorMadura =
+        agoraMs - (primeiraPosterior.initMs + janelaPosterior) >
+          LIMITE_RODADA_POSTERIOR_MS &&
+        (!ehRodadaPrincipalWeatherNext(proximoDate) ||
+          agoraMs - (proximoMs + janelaMinimaMs) >
+            LIMITE_RODADA_POSTERIOR_PRINCIPAL_MS);
 
-      if (!estourou12h && !posteriorMadura2h) {
+      if (!estourou12h && !posteriorMadura) {
         opcoes.saude?.registrarSucesso(
           "weathernext_3",
           `aguardando ${proximoIso} antes de ${primeiraPosterior.initIso}`,

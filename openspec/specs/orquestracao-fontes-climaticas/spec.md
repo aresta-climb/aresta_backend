@@ -7,7 +7,7 @@ Coordena declarativamente todas as fontes climáticas, observacionais e de alert
 ## Requirements
 
 ### Requirement: Registro declarativo de fontes por categoria, cache entre ciclos e escalonamento anti-drift
-O sistema SHALL manter o registro declarativo das 13 fontes climáticas em 4 categorias (`MEDICAO_TEMPO_REAL`, `MEDICAO_COM_ATRASO`, `PREVISAO`, `ALERTA_OFICIAL`) com `exposicao` (`PUBLICO_DINAMICO` ou `PRIVADO_DATALAKE`), ciclos anti-drift, `horizonteHoras` no Open-Meteo, `open_meteo_gem` no slot `5`, teto de `1` Open-Meteo por tick e backoff anti-drift (`9 -> 19 -> 39 -> 59 min`), sem que `weathernext_3` (`PRIVADO_DATALAKE`, `cicloMinutos: 0`) consuma slots públicos.
+O sistema SHALL manter o registro declarativo das 13 fontes climáticas com `exposicao` (`PUBLICO_DINAMICO` ou `PRIVADO_DATALAKE`), ciclos anti-drift, `horizonteHoras` no Open-Meteo, `open_meteo_gem` no slot `5`, teto de `1` Open-Meteo por tick, backoff anti-drift (`9 -> 19 -> 39 -> 59 min`) e limiar de ciclos consecutivos em `saude_fontes` (`3` para `cemaden`; `2` para `pardig`, `weathernext_3`, `arquivamento_r2_historico` e leituras estáticas Supabase).
 
 #### Scenario: Escalonamento de modelos de previsão entre slots sem colisão simultânea
 - **WHEN** o orquestrador executa em um tick de 10 minutos (inclusive em cold-start ou atraso severo)
@@ -16,6 +16,10 @@ O sistema SHALL manter o registro declarativo das 13 fontes climáticas em 4 cat
 #### Scenario: Backoff exponencial por fonte após erro externo
 - **WHEN** uma fonte falha durante a coleta (incluindo `HTTP 429`/`403` com aborto imediato e eventual cabeçalho `Retry-After`, ou falha isolada de credencial/BigQuery em `weathernext_3`)
 - **THEN** o sistema SHALL registrar o erro em `saude_fontes` sob a chave canônica da fonte, preservar os últimos dados válidos persistidos, agendar o próximo retry com backoff anti-drift (`9 -> 19 -> 39 -> 59 min`, respeitando `Retry-After` quando maior, limitado a `60 min`) em `backoff_por_fonte` e pular novas chamadas dessa fonte enquanto o backoff estiver vigente
+
+#### Scenario: Limiar de 2 ciclos consecutivos para alertas genéricos de saúde em weathernext_3 e arquivamento_r2_historico
+- **WHEN** `weathernext_3` ou `arquivamento_r2_historico` transita de `ok` para `parcial` ou `falha` em um único tick isolado (como fechamento incompleto já reportado diretamente pelo arquivador ou oscilação transitória de 1 tick)
+- **THEN** o reporte de transições de saúde SHALL registrar `[falhas_consecutivas=1]` sem emitir alerta genérico duplicado no 1º tick e SHALL disparar o alerta de transição ao Sentry se a degradação persistir no 2º ciclo consecutivo
 
 ### Requirement: Coleta individual por pico das fontes de previsão multimodelo
 O sistema SHALL coletar previsões individuais no horizonte máximo nativo de cada fonte aberta — 6 modelos Open-Meteo em lotes de até `50` picos (`360/360/384/180/168/240 h`, com proxy opcional e fallback direto ao Sentry) e MET Norway completo sem corte fixo em `120 h` — incluindo nuvens totais/baixas, radiação solar direta e pressão ao nível do mar, preservando `null` estrutural sem interpolação pelo pipeline.
@@ -85,7 +89,7 @@ O sistema SHALL manter cache de `24 h` em `public.cache_cadastro_cemaden` (RLS `
 - **THEN** o sistema SHALL suprimir o alerta ao Sentry nos `2` primeiros ciclos reais (mantendo o contador `[falhas_consecutivas=N]` sem inflá-lo em ticks propagados) e SHALL disparar o alerta `transicao: queda` no `3º` ciclo real consecutivo degradado (~`30 min` contínuos em falha total com backoff `9 -> 19 min`, ou ~`20 min` em falha parcial)
 
 ### Requirement: Coleta privada em 2 passos do WeatherNext 3 via BigQuery REST API
-O sistema SHALL coletar as 24 rodadas diárias (`00Z..23Z`) do WeatherNext 3 (`0.1°`) via BigQuery REST v2 (`useLegacySql: false`, `parameterMode: "NAMED"`, `location: "US"`), OAuth2 JWT `RS256` nativo (cache `exp - 60 s`), filtro local de *Restricted Countries*, Passo 1 (ping `useQueryCache: false` verificando `horizonte_h`) → Passo 2 (`MULTIPOINT`, paginação `pageToken`, verificação célula × rodada, `360 h`/`48 h`), lacunas, falha isolada e alerta de cota (`>= 80%` de `1 TiB`).
+O sistema SHALL coletar as 24 rodadas diárias (`00Z..23Z`) do WeatherNext 3 (`0.1°`) via BigQuery REST v2 (`location: "US"`), OAuth2 JWT `RS256` nativo, filtro local de *Restricted Countries*, ping Passo 1 (`useQueryCache: false`) → consulta Passo 2 (`MULTIPOINT`, `360 h`/`48 h`), proteção reforçada de `4 h` para lacunas de rodadas principais (`00/06/12/18Z`), falha isolada e alerta de cota (`>= 80%` de `1 TiB`).
 
 #### Scenario: Janela mínima ainda não atingida, rodada parcialmente ingerida ou Passo 1 vazio não dispara Passo 2 nem backoff
 - **WHEN** o instante atual é anterior a `proximoInit + janelaMinima` (`7h55` para `00/06/12/18Z`, `7h10` para demais horas), ou o Passo 1 (`useQueryCache: false`) retorna vazio ou com `horizonte_h` inferior ao esperado (`< 360` em principais ou `< 48` em intermediárias) dentro da janela de `12 h`
@@ -100,8 +104,8 @@ O sistema SHALL coletar as 24 rodadas diárias (`00Z..23Z`) do WeatherNext 3 (`0
 - **THEN** o sistema SHALL excluir picos em países restritos, agrupar até `2` rodadas do mesmo dia UTC em consulta `MULTIPOINT` sem `JOIN` (com `FORMAT_TIMESTAMP` canônico `YYYY-MM-DDTHH:00:00Z`, polling `jobComplete: false` e paginação completa via `pageToken`), posicionar cada passo em `f.hours - 1` com `inicio_utc = rodada + 1h`, converter e arredondar as 21 métricas tratando strings científicas/`"NaN"`/`"Infinity"` sem fabricar `0`, replicar por célula `0.1°`, e se faltar algum par célula × rodada registrar `parcial` e alertar o Sentry
 
 #### Scenario: Proteção contra lacuna permanente, datas já arquivadas e atraso superior a 24 h
-- **WHEN** `proximoInit` cairia em data `<= ultima_data_arquivada_utc`, permanece ausente `> 12 h` após sua janela oficial (ou `> 24 h` atrasado), ou o Passo 1 retorna rodada posterior completa publicada há `> 2 h` sem `proximoInit`
-- **THEN** o sistema SHALL nunca consultar datas `<= ultima_data_arquivada_utc`, saltar atrasos `> 24 h` em um único tick e avançar sobre lacunas permanentes registrando `weathernext_3` como `parcial` em `saude_fontes` e emitindo aviso deduplicado ao Sentry
+- **WHEN** `proximoInit` cairia em data `<= ultima_data_arquivada_utc`, permanece ausente `> 12 h` após sua janela oficial (ou `> 24 h` atrasado), ou o Passo 1 retorna rodada posterior completa publicada há `> 2 h` sem `proximoInit` — exigindo adicionalmente que rodadas principais (`00/06/12/18Z`) tenham ultrapassado `> 4 h` após sua janela oficial (`7h55`) antes de serem puladas
+- **THEN** o sistema SHALL nunca consultar datas `<= ultima_data_arquivada_utc`, aguardar rodadas principais até completar `4 h` após sua janela oficial mesmo quando a rodada intermediária posterior já superou `2 h`, saltar atrasos `> 24 h` em um único tick e avançar sobre lacunas permanentes registrando `weathernext_3` como `parcial` em `saude_fontes` e emitindo aviso deduplicado ao Sentry
 
 #### Scenario: Falha isolada de credencial, OAuth2 ou BigQuery e contabilização estrita de cota mensal em 80%
 - **WHEN** `GCP_WEATHERNEXT_SA_JSON` está ausente/malformado ou OAuth2/BigQuery falha (inclusive ausência simultânea de `totalBytesBilled` e `jobId` em resposta sem cache), ou quando a soma mensal de `totalBytesBilled` (incluindo fallback `GET /jobs/{jobId}`) atinge `>= 80%` de `1 TiB`

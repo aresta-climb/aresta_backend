@@ -26,6 +26,7 @@ import type { RegistroSaudeFontes } from "./saude_fontes.ts";
 export const VERSAO_SCHEMA_DATALAKE_R2 = 1;
 export const MAX_DIAS_PENDENTES_BUFFER_R2 = 7;
 export const RODADAS_DIARIAS_WEATHERNEXT_COMPLETAS = 24;
+export const QUADROS_DIARIOS_PARDIG_ESPERADOS = 96;
 const ENCODER_UTF8 = new TextEncoder();
 
 export interface OpcoesArquivarDataLakeR2 {
@@ -141,31 +142,79 @@ export async function comprimirArquivoDiarioGzipStreaming(
   return new Uint8Array(comprimido);
 }
 
-function possuiQuadroPardig2345(
+function diagnosticarQuadrosPardig(
   dia: LinhaBufferHistoricoDiario,
   dataUtc: string,
-): boolean {
+): { completo: boolean; presentes: number; ultimoQuadroUtc: string | null } {
   const alvo = `${dataUtc}T23:45:00`;
-  return dia.quadros_pardig.some((q) => q.quadro_utc.startsWith(alvo));
+  const quadrosDistintos = new Set<string>();
+  let ultimoQuadroUtc: string | null = null;
+  let completo = false;
+  for (const q of dia.quadros_pardig) {
+    if (q.quadro_utc.startsWith(alvo)) {
+      completo = true;
+    }
+    quadrosDistintos.add(q.quadro_utc);
+    if (!ultimoQuadroUtc || q.quadro_utc > ultimoQuadroUtc) {
+      ultimoQuadroUtc = q.quadro_utc;
+    }
+  }
+  return {
+    completo,
+    presentes: quadrosDistintos.size,
+    ultimoQuadroUtc,
+  };
 }
 
-function contarRodadasWeatherNextDistintas(
+function formatarFaixasHorasUtc(horasAusentes: ReadonlyArray<number>): string {
+  const faixas: string[] = [];
+  let inicio = horasAusentes[0];
+  let anterior = horasAusentes[0];
+  const rotular = (a: number, b: number): string => {
+    const fmt = (h: number) => `${String(h).padStart(2, "0")}Z`;
+    return a === b ? fmt(a) : `${fmt(a)}-${fmt(b)}`;
+  };
+  for (let i = 1; i < horasAusentes.length; i++) {
+    const atual = horasAusentes[i];
+    if (atual === anterior + 1) {
+      anterior = atual;
+    } else {
+      faixas.push(rotular(inicio, anterior));
+      inicio = atual;
+      anterior = atual;
+    }
+  }
+  faixas.push(rotular(inicio, anterior));
+  return faixas.join(", ");
+}
+
+function diagnosticarRodadasWeatherNext(
   dia: LinhaBufferHistoricoDiario,
   dataUtc: string,
-): number {
+): { presentes: number; ausentes: string[]; resumoAusentes: string } {
   const prefixoDia = `${dataUtc}T`;
-  const horasDistintas = new Set<string>();
+  const horasDistintas = new Set<number>();
   for (const rodada of dia.rodadas) {
     if (rodada.fonte_id !== "weathernext_3") continue;
     for (const serie of Object.values(rodada.previsoes_por_pico)) {
       const r = serie?.rodada_modelo_utc ?? "";
       if (r.startsWith(prefixoDia) && r.length >= 13) {
-        horasDistintas.add(r.slice(11, 13));
+        horasDistintas.add(Number(r.slice(11, 13)));
         break;
       }
     }
   }
-  return horasDistintas.size;
+  const horasAusentesNum: number[] = [];
+  for (let h = 0; h < RODADAS_DIARIAS_WEATHERNEXT_COMPLETAS; h++) {
+    if (!horasDistintas.has(h)) horasAusentesNum.push(h);
+  }
+  return {
+    presentes: horasDistintas.size,
+    ausentes: horasAusentesNum.map((h) => `${String(h).padStart(2, "0")}Z`),
+    resumoAusentes: horasAusentesNum.length > 0
+      ? formatarFaixasHorasUtc(horasAusentesNum)
+      : "",
+  };
 }
 
 function ponteiroCobreInstante(
@@ -201,6 +250,7 @@ export async function arquivarDiasPendentesDataLakeR2(
 
   const datasArquivadas: string[] = [];
   const datasDescartadasPorTeto7Dias: string[] = [];
+  const detalhesIncompletos: string[] = [];
   let houveFalhaR2 = false;
 
   const todasDatas = (await opcoes.listarDatasPendentes()).sort();
@@ -273,10 +323,11 @@ export async function arquivarDiasPendentesDataLakeR2(
     const dia = await opcoes.carregarDia(dataUtc);
     if (!dia) continue;
 
-    const pardigCompleto = possuiQuadroPardig2345(dia, dataUtc);
+    const diagPardig = diagnosticarQuadrosPardig(dia, dataUtc);
+    const diagWn = diagnosticarRodadasWeatherNext(dia, dataUtc);
+    const pardigCompleto = diagPardig.completo;
     const weathernextCompleto =
-      contarRodadasWeatherNextDistintas(dia, dataUtc) >=
-        RODADAS_DIARIAS_WEATHERNEXT_COMPLETAS;
+      diagWn.presentes >= RODADAS_DIARIAS_WEATHERNEXT_COMPLETAS;
 
     if ((!pardigCompleto || !weathernextCompleto) && antesTeto12) {
       // Ambos os ponteiros já ultrapassaram D, portanto lacuna impede completude -> memoiza até 12:00 UTC
@@ -338,9 +389,34 @@ export async function arquivarDiasPendentesDataLakeR2(
       }
 
       if (!pardigCompleto) {
-        opcoes.saude?.registrarParcial(
-          "pardig",
-          `Dia ${dataUtc} fechado às 12:00 UTC sem quadro 23:45Z (pardig_completo=false)`,
+        const ultimoLabel = diagPardig.ultimoQuadroUtc
+          ? `${diagPardig.ultimoQuadroUtc.slice(11, 16)}Z`
+          : "nenhum";
+        const msgPardig =
+          `Dia ${dataUtc} fechado às 12:00 UTC sem quadro PARDIG 23:45Z (${diagPardig.presentes}/${QUADROS_DIARIOS_PARDIG_ESPERADOS} quadros; último: ${ultimoLabel}; pardig_completo=false)`;
+        detalhesIncompletos.push(msgPardig);
+        await relatarErroSentry(
+          new Error(msgPardig),
+          {
+            dsn: opcoes.dsnSentry,
+            servico: "supabase-atualizar-dados-dinamicos",
+            ambiente: opcoes.ambienteSentry,
+            nivel: "warning",
+            fingerprint: ["datalake-r2-fechamento-incompleto", "pardig"],
+            tags: {
+              fonte: "pardig",
+              origem: "arquivador_datalake_r2",
+              data_utc: dataUtc,
+            },
+            extras: {
+              data_utc: dataUtc,
+              quadros_presentes: diagPardig.presentes,
+              quadros_esperados: QUADROS_DIARIOS_PARDIG_ESPERADOS,
+              ultimo_quadro_dia_utc: diagPardig.ultimoQuadroUtc,
+              ultimo_quadro_pardig_utc: opcoes.ultimoQuadroPardigUtc,
+            },
+          },
+          opcoes.relatorSentry,
         );
         const pisoPardig = `${dataUtc}T23:45:00.000Z`;
         if (
@@ -352,9 +428,31 @@ export async function arquivarDiasPendentesDataLakeR2(
       }
 
       if (!weathernextCompleto) {
-        opcoes.saude?.registrarParcial(
-          "weathernext_3",
-          `Dia ${dataUtc} fechado às 12:00 UTC sem 24 rodadas WeatherNext 3 (weathernext_completo=false)`,
+        const msgWn =
+          `Dia ${dataUtc} fechado às 12:00 UTC com ${diagWn.presentes}/${RODADAS_DIARIAS_WEATHERNEXT_COMPLETAS} rodadas WeatherNext 3 (ausentes: ${diagWn.resumoAusentes}; weathernext_completo=false)`;
+        detalhesIncompletos.push(msgWn);
+        await relatarErroSentry(
+          new Error(msgWn),
+          {
+            dsn: opcoes.dsnSentry,
+            servico: "supabase-atualizar-dados-dinamicos",
+            ambiente: opcoes.ambienteSentry,
+            nivel: "warning",
+            fingerprint: ["datalake-r2-fechamento-incompleto", "weathernext_3"],
+            tags: {
+              fonte: "weathernext_3",
+              origem: "arquivador_datalake_r2",
+              data_utc: dataUtc,
+            },
+            extras: {
+              data_utc: dataUtc,
+              rodadas_presentes: diagWn.presentes,
+              rodadas_esperadas: RODADAS_DIARIAS_WEATHERNEXT_COMPLETAS,
+              horas_ausentes: diagWn.ausentes,
+              ultimo_init_weathernext_utc: opcoes.ultimoInitWeatherNextUtc,
+            },
+          },
+          opcoes.relatorSentry,
         );
         const pisoWn = `${dataUtc}T23:00:00Z`;
         if (
@@ -391,12 +489,19 @@ export async function arquivarDiasPendentesDataLakeR2(
   }
 
   if (!houveFalhaR2) {
-    opcoes.saude?.registrarSucesso(
-      "arquivamento_r2_historico",
-      datasArquivadas.length > 0
-        ? `arquivados: ${datasArquivadas.join(", ")}`
-        : "nenhum dia elegível para fechamento",
-    );
+    if (detalhesIncompletos.length > 0) {
+      opcoes.saude?.registrarParcial(
+        "arquivamento_r2_historico",
+        detalhesIncompletos.join(" | "),
+      );
+    } else {
+      opcoes.saude?.registrarSucesso(
+        "arquivamento_r2_historico",
+        datasArquivadas.length > 0
+          ? `arquivados: ${datasArquivadas.join(", ")}`
+          : "nenhum dia elegível para fechamento",
+      );
+    }
   }
 
   return {
