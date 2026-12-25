@@ -310,6 +310,51 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
     assertEquals(resVaultDinamicoSemSegredo.sucesso, false);
     assertStringIncludes(resVaultDinamicoSemSegredo.stderr, "Vault");
 
+    // Auditar RPC `auditar_saude_infra_clima` (corte limpo 2 args: pg_net >= 400 e cron.job_run_details failed)
+    const resAuditoriaAnon = await fetch(
+      `${supabaseUrl}/rest/v1/rpc/auditar_saude_infra_clima`,
+      {
+        method: "POST",
+        headers: { apikey: chavePublicavel, "Content-Type": "application/json" },
+        body: JSON.stringify({ p_ultimo_id_auditado: 0, p_ultimo_runid_cron: 0 }),
+      },
+    );
+    await resAuditoriaAnon.body?.cancel();
+    assert(
+      resAuditoriaAnon.status === 401 || resAuditoriaAnon.status === 403,
+      `Esperava 401/403 para anon em auditar_saude_infra_clima, recebeu ${resAuditoriaAnon.status}`,
+    );
+
+    const resAuditoriaInfra = await fetch(
+      `${supabaseUrl}/rest/v1/rpc/auditar_saude_infra_clima`,
+      {
+        method: "POST",
+        headers: {
+          apikey: chaveSecreta,
+          Authorization: `Bearer ${chaveSecreta}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ p_ultimo_id_auditado: 0, p_ultimo_runid_cron: null }),
+      },
+    );
+    assertEquals(
+      resAuditoriaInfra.status,
+      200,
+      `RPC auditar_saude_infra_clima falhou: ${await resAuditoriaInfra.clone().text()}`,
+    );
+    const corpoAuditoriaInfra = (await resAuditoriaInfra.json()) as {
+      tamanho_banco_bytes: number;
+      maior_id_http_response: number;
+      falhas_http: unknown[];
+      maior_runid_cron: number;
+      falhas_cron: unknown[];
+    };
+    assert(corpoAuditoriaInfra.tamanho_banco_bytes > 0);
+    assertEquals(Array.isArray(corpoAuditoriaInfra.falhas_http), true);
+    assertEquals(Array.isArray(corpoAuditoriaInfra.falhas_cron), true);
+    assertEquals(corpoAuditoriaInfra.falhas_cron, []);
+    assertEquals(typeof corpoAuditoriaInfra.maior_runid_cron, "number");
+
     for (const rpcProibida of [
       "/rest/v1/rpc/autor_em_carencia",
       "/rest/v1/rpc/alerta_exclusivo_de_autor_em_carencia",

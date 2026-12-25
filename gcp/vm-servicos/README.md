@@ -14,6 +14,7 @@ flowchart TD
   CFD --> CADDY["open-meteo-proxy\nCaddy 2 + Zstd/Gzip (64 MiB)"]
   CADDY -->|"IP dedicado GCP\nAccept-Encoding: identity"| OM["api.open-meteo.com"]
   MON["monitor-saude\nDeno 2.1 (96 MiB)"] -->|"Leitura /proc, df\ne /var/run/docker.sock"| HOST["Host Linux + Docker"]
+  MON -->|"HEAD 5 min (frescor <= 30 min)"| CDN["CDN Dinâmica\ndinamico.arestaclimb.com"]
   MON -->|"Check-ins 5 min + Alertas\npor transição / 6h"| SENTRY["Sentry + Sentry Crons"]
 ```
 
@@ -23,7 +24,7 @@ flowchart TD
 | --- | --- | --- | --- |
 | `waha` | `devlikeapro/waha:noweb` | `384 MiB` | Ponte opcional WhatsApp |
 | `ntfy` | `binwiederhier/ntfy:latest` | `128 MiB` | Servidor próprio de push mobile (`ntfy.arestaclimb.com`) |
-| `monitor-saude` | `Dockerfile.monitor` (`denoland/deno:alpine-2.1.4`) | `96 MiB` | Monitor de RAM, disco, load e contêineres com Sentry Crons (`vm-servicos-saude`) |
+| `monitor-saude` | `Dockerfile.monitor` (`denoland/deno:alpine-2.1.4`) | `96 MiB` | Monitor de RAM, disco, load, contêineres e sentinela externo do índice dinâmico (`HEAD dinamico.arestaclimb.com/v1/indice.binarypb`) com Sentry Crons (`vm-servicos-saude`) |
 | `open-meteo-proxy` | `caddy:2-alpine` | `64 MiB` | Proxy reverso autenticado (`/v1/forecast`) com compressão Zstd (`zstd`) e fallback `gzip` |
 | `cloudflared` | `cloudflare/cloudflared:latest` | `64 MiB` | Túnel Cloudflare Zero Trust (sem portas públicas na VM) |
 

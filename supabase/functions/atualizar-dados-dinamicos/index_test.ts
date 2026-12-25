@@ -291,7 +291,13 @@ test(
       tamanho_banco_bytes: 50 * 1024 * 1024,
       maior_id_http_response: 10,
       falhas_http: [],
+      maior_runid_cron: 20,
+      falhas_cron: [],
     };
+    const cursoresAuditoriaRecebidos: Array<{
+      p_ultimo_id_auditado: number;
+      p_ultimo_runid_cron: number | null;
+    }> = [];
     const bufferDiario = new Map<string, Record<string, unknown>>();
     let leituraCemaden = "16/12/26 02:55";
     let alertaInmetAtivo = true;
@@ -373,6 +379,11 @@ test(
         return;
       }
       if (u.pathname === ROTA_RPC_AUDITAR_SAUDE_INFRA_CLIMA) {
+        const p = JSON.parse(await lerCorpo(req)) as {
+          p_ultimo_id_auditado: number;
+          p_ultimo_runid_cron: number | null;
+        };
+        cursoresAuditoriaRecebidos.push(p);
         json(auditoriaInfraResposta);
         return;
       }
@@ -745,13 +756,13 @@ test(
       ).estado_picos.br_mg_serra_do_cipo.checksum_sha256_previsao_publicado;
       assert.notEqual(checksumAposRetry, checksumAntesFalha);
 
-      // Ciclo 5: guarda de orçamento estourada por CPU + auditoria de infra (HTTP 546 e banco > 400 MB) alertam Sentry
+      // Ciclo 5: guarda de orçamento estourada por CPU + auditoria de infra (HTTP 546, HTTP 401, falha pg_cron e banco > 400 MB) alertam Sentry
       const eventosAntesGuarda = sentryFake.eventos.length;
       limiteOrcamento = 90_000;
       limiteCpu = 0;
       auditoriaInfraResposta = {
         tamanho_banco_bytes: 430 * 1024 * 1024,
-        maior_id_http_response: 55,
+        maior_id_http_response: 56,
         falhas_http: [
           {
             id: 55,
@@ -760,6 +771,25 @@ test(
             error_msg: "",
             content: '{"code":"WORKER_LIMIT","message":"CPUTime"}',
             created: "2026-12-17T19:33:00.000Z",
+          },
+          {
+            id: 56,
+            status_code: 401,
+            timed_out: false,
+            error_msg: "",
+            content: '{"erro":"Não autorizado."}',
+            created: "2026-12-17T19:43:00.000Z",
+          },
+        ],
+        maior_runid_cron: 77,
+        falhas_cron: [
+          {
+            runid: 77,
+            jobid: 7,
+            jobname: "processar-exclusoes-agendadas-diario",
+            status: "failed",
+            return_message: "ERROR: Segredo obrigatório supabase_url ausente no Supabase Vault.",
+            start_time: "2026-12-17T04:15:00.000Z",
           },
         ],
       };
@@ -775,7 +805,46 @@ test(
         sentryFake.eventos.some((e) => e.tags.origem === "pg_net_auditoria" && e.tags.status_code === "546"),
       );
       assert.ok(
+        sentryFake.eventos.some((e) => e.tags.origem === "pg_net_auditoria" && e.tags.status_code === "401"),
+      );
+      assert.ok(
+        sentryFake.eventos.some((e) =>
+          e.tags.origem === "pg_cron_auditoria" &&
+          e.tags.jobname === "processar-exclusoes-agendadas-diario" &&
+          e.fingerprint?.[0] === "supabase-infra-pg-cron-falha" &&
+          e.mensagem.includes("supabase_url ausente")
+        ),
+      );
+      assert.ok(
         sentryFake.eventos.some((e) => e.fingerprint?.[0] === "supabase-infra-banco-capacidade"),
+      );
+      // Simula upgrade de banco já operacional (ultimo_http_response_auditado_id > 0 sem ultimo_cron_run_auditado_id): envia null para bootstrap
+      const cacheUpgrade = (
+        estadoOrquestrador as unknown as {
+          cache_estado_tempo_real: Record<string, unknown>;
+        }
+      ).cache_estado_tempo_real;
+      assert.equal(cacheUpgrade.ultimo_cron_run_auditado_id, 77);
+      delete cacheUpgrade.ultimo_cron_run_auditado_id;
+      auditoriaInfraResposta = {
+        tamanho_banco_bytes: 50 * 1024 * 1024,
+        maior_id_http_response: 56,
+        falhas_http: [],
+        maior_runid_cron: 88,
+        falhas_cron: [],
+      };
+      relogioAtual = new Date("2026-12-17T19:55:00.000Z");
+      leituraCemaden = "17/12/26 19:50";
+      const resp6Bootstrap = await sincronizar();
+      assert.equal(resp6Bootstrap.status, 200);
+      assert.equal(cursoresAuditoriaRecebidos.at(-1)?.p_ultimo_runid_cron, null);
+      assert.equal(
+        (
+          estadoOrquestrador as unknown as {
+            cache_estado_tempo_real: Record<string, unknown>;
+          }
+        ).cache_estado_tempo_real.ultimo_cron_run_auditado_id,
+        88,
       );
     } finally {
       servidor.close();

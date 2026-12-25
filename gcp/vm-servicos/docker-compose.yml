@@ -81,6 +81,8 @@ services:
       - MONITOR_LIMITE_DISCO_PCT=${MONITOR_LIMITE_DISCO_PCT:-85}
       - MONITOR_LIMITE_LOAD=${MONITOR_LIMITE_LOAD:-2.0}
       - MONITOR_CONTAINERS_ESPERADOS=${MONITOR_CONTAINERS_ESPERADOS:-ntfy,waha,cloudflared,open-meteo-proxy}
+      - MONITOR_URL_INDICE_DINAMICO=${MONITOR_URL_INDICE_DINAMICO:-https://dinamico.arestaclimb.com/v1/indice.binarypb}
+      - MONITOR_LIMITE_IDADE_INDICE_MIN=${MONITOR_LIMITE_IDADE_INDICE_MIN:-30}
     volumes:
       - /proc:/host/proc:ro
       - /:/host/root:ro
