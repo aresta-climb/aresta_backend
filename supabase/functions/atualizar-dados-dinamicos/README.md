@@ -5,7 +5,7 @@ Orquestrador declarativo único dos dados dinâmicos (clima + camada comunitári
 ## Responsabilidades
 
 1. **Medições em tempo real (`MEDICAO_TEMPO_REAL`)**:
-   - `cemaden` (`9 min`): pluviômetros telemétricos em solo com cache privado de 24 h do cadastro `311_24.json` (`public.cache_cadastro_cemaden`, cobrindo automaticamente todas as 27 UFs por `hash_picos` e reutilizando o cache anterior em falha de renovação) e fechamento diário de chuva observada em `historico_chuva_picos` (`PEA-0015`, estritamente livre de modelos de previsão).
+   - `cemaden` (`9 min`): pluviômetros telemétricos em solo com cache privado de 24 h do cadastro `311_24.json` (`public.cache_cadastro_cemaden`, cobrindo automaticamente todas as 27 UFs por `hash_picos` e reutilizando o cache anterior em falha de renovação), coleta em lotes de concorrência limitada (`3` UFs) com *jitter* e *circuit-breaker* intra-tick, alerta ao Sentry exigindo `3` ciclos consecutivos degradados (~`30 min` em falha total / ~`20 min` em parcial) e fechamento diário de chuva observada em `historico_chuva_picos` (`PEA-0015`, estritamente livre de modelos de previsão).
    - `rainviewer` (`9 min`): mosaico Doppler `z=7` + máscara de cobertura `z=5` e vetor de deslocamento medido entre quadros (saúde unificada sob `"rainviewer"`).
    - `nasa_firms_inpe` (`58 min`): focos de incêndio orbitais com cache persistido entre slots.
 2. **Medição com atraso (`MEDICAO_COM_ATRASO`)**:
@@ -24,7 +24,7 @@ Orquestrador declarativo único dos dados dinâmicos (clima + camada comunitári
 5. **Data Lake histórico privado no Cloudflare R2 (`aresta-clima-historico`)**:
    - Acumulação diária em `buffer_historico_clima_diario` (horizontes máximos dos 8 modelos, confirmação transacional de ponteiros pós-acumulação e curto-circuito anti-TOAST na RPC SQL) e fechamento imutável em streaming `.json.gz` (`v1/previsoes/...` com `weathernext_completo` e `v1/observacoes/...` com `pardig_completo`, `versao_schema: 1`) a partir das `08:00 UTC` (quando PARDIG `23:45Z` e as 24 rodadas do WeatherNext 3 estiverem presentes, com pré-checagem pelos ponteiros) ou teto rígido das `12:00 UTC`, com retenção de até 7 dias em caso de falha do R2.
 6. **Observabilidade e Snapshots Estáticos**:
-   - Snapshots quase estáticos do Supabase (`snapshots_altimetria_picos` e `snapshots_malha_viaria_picos`) são verificados uma vez a cada `24 h`, imediatamente ao detectar mudança no catálogo de picos (`hashCatalogoPicos`) ou no tick seguinte após falha, com `1` retry curto em falhas transitórias PostgREST (timeout/rede/429/5xx) e alerta ao Sentry exigindo `2` falhas consecutivas (como `cemaden`).
+   - Snapshots quase estáticos do Supabase (`snapshots_altimetria_picos` e `snapshots_malha_viaria_picos`) são verificados uma vez a cada `24 h`, imediatamente ao detectar mudança no catálogo de picos (`hashCatalogoPicos`) ou no tick seguinte após falha, com `1` retry curto em falhas transitórias PostgREST (timeout/rede/429/5xx) e alerta ao Sentry exigindo `2` falhas consecutivas.
    - Check-ins de Sentry Crons (`in_progress` → `ok`/`error`), alertas deduplicados por transição de saúde (`reportarTransicoesSaudeSentry`, ignorando ticks pulados por backoff), guarda preventiva de wall-clock e CPU (`Deno.cpuUsage()` em `1.400 ms`), listener `beforeunload` e auditoria leve de infraestrutura (`auditar_saude_infra_clima` para `net._http_response` 5xx/546/timeout e `pg_database_size >= 400 MB`).
 
 ## Variáveis de Ambiente
