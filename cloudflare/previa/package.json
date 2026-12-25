@@ -21,9 +21,9 @@
   "author": "Aresta Contributors",
   "license": "MPL-2.0",
   "devDependencies": {
-    "wrangler": "^4.147.0"
+    "wrangler": "^4.177.0"
   },
   "dependencies": {
-    "@sentry/cloudflare": "^11.9.0"
+    "@sentry/cloudflare": "^11.29.0"
   }
 }
