@@ -9,7 +9,7 @@
     "test": "deno test -A"
   },
   "devDependencies": {
-    "wrangler": "^4.147.0"
+    "wrangler": "^4.177.0"
   },
   "dependencies": {
     "@sentry/cloudflare": "^11.9.0"
