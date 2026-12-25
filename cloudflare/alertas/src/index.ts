@@ -153,6 +153,8 @@ export interface AmbienteAlertas {
   relatorSentryCrons?: InterfaceRelatorSentryCrons;
 }
 
+const ROTA_INTERNA_REPROCESSAR_ISSUE_SENTRY = "/interno/reprocessar-issue-sentry";
+
 const CABECALHOS_PADRAO: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
@@ -2300,18 +2302,33 @@ export async function processarFilaRetentativas(env: AmbienteAlertas): Promise<v
       let categoriaConfirmacao: CategoriaCanalAlerta = "incidentes_prod";
 
       if (item.dadosIssue.classificacaoSentry) {
-        const resUpsert = await clienteGithub.registrarOuPromoverIssueSentry({
-          clientId: env.ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID || "",
-          privateKey: env.ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY || "",
-          installationId: env.ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID || "",
-          classificacao: item.dadosIssue.classificacaoSentry,
-          repositorioIssuesCoordenador: env.repositorioIssuesCoordenador,
-        });
+        const clsRetry = item.dadosIssue.classificacaoSentry;
+        let resUpsert: ResultadoRegistrarOuPromoverIssueSentry;
+        if (env.COORDENADOR_ALERTAS_DO && clsRetry.idIssueSentry) {
+          const idDo = env.COORDENADOR_ALERTAS_DO.idFromName(`sentry:${clsRetry.idIssueSentry}`);
+          const stub = env.COORDENADOR_ALERTAS_DO.get(idDo);
+          const respDo = await stub.fetch(
+            new Request(`https://coordenador.interno${ROTA_INTERNA_REPROCESSAR_ISSUE_SENTRY}`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ classificacao: clsRetry }),
+            }),
+          );
+          resUpsert = (await respDo.json()) as ResultadoRegistrarOuPromoverIssueSentry;
+        } else {
+          resUpsert = await clienteGithub.registrarOuPromoverIssueSentry({
+            clientId: env.ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID || "",
+            privateKey: env.ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY || "",
+            installationId: env.ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID || "",
+            classificacao: clsRetry,
+            repositorioIssuesCoordenador: env.repositorioIssuesCoordenador,
+            janelaSupressaoDuplicataMs: env.JANELA_SUPRESSAO_DUPLICATA_SENTRY_MS ?? 120_000,
+          });
+        }
         if (resUpsert.sucesso && resUpsert.urlIssue) {
           urlIssueCriada = resUpsert.urlIssue;
           numeroIssueCriada = resUpsert.numeroIssue;
-          categoriaConfirmacao = resUpsert.canalAlertaEfetivo ??
-            item.dadosIssue.classificacaoSentry.canalDestino;
+          categoriaConfirmacao = resUpsert.canalAlertaEfetivo ?? clsRetry.canalDestino;
         }
       } else {
         const resIssue = await clienteGithub.criarIssueEmergencia({
@@ -2949,6 +2966,27 @@ export async function processarRequisicaoAlertas(
     }
 
     return await despacharNotificacaoComFallback(notificacao, env);
+  }
+
+  // Rota estritamente interna invocada pelo Cron via CoordenadorAlertasDurableObject
+  // (env.repositorioIssuesCoordenador jamais está presente no tráfego HTTP público da borda).
+  if (caminho === ROTA_INTERNA_REPROCESSAR_ISSUE_SENTRY && env.repositorioIssuesCoordenador) {
+    const clienteGithub = obterClienteGithubApp(env);
+    const { classificacao } = (await requisicao.json()) as {
+      classificacao: ClassificacaoSentryCompleta;
+    };
+    const resUpsert = await clienteGithub!.registrarOuPromoverIssueSentry({
+      clientId: env.ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID || "",
+      privateKey: env.ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY || "",
+      installationId: env.ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID || "",
+      classificacao,
+      repositorioIssuesCoordenador: env.repositorioIssuesCoordenador,
+      janelaSupressaoDuplicataMs: env.JANELA_SUPRESSAO_DUPLICATA_SENTRY_MS ?? 120_000,
+    });
+    return new Response(JSON.stringify(resUpsert), {
+      status: 200,
+      headers: { ...CABECALHOS_PADRAO, "Content-Type": "application/json" },
+    });
   }
 
   return new Response(

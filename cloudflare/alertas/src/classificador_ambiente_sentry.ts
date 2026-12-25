@@ -116,6 +116,8 @@ export interface ClassificacaoSentryCompleta {
   build: string;
   versao: string;
   ambienteBruto: string;
+  commitSha?: string;
+  commitData?: string;
   ordemCritica: 1 | 2 | 3 | 4 | 5 | 6;
   tituloIssue: string;
   labels: string[];
@@ -346,6 +348,61 @@ function extrairReleaseComoTexto(valorBruto: unknown): string {
   return "";
 }
 
+function extrairMetadadosCommit(
+  evento: Record<string, any> | undefined,
+  tags: Map<string, string>,
+  repositorio: string,
+): {
+  commitSha: string;
+  commitData: string;
+  linhaIssueCommit: string;
+  rotuloAlertaCommit: string;
+} {
+  const commitSha = (
+    tags.get("git_sha") ||
+    tags.get("commit") ||
+    tags.get("git_commit") ||
+    String(evento?.contexts?.app?.git_sha ?? "")
+  ).trim();
+  const commitData = (
+    tags.get("git_commit_data") ||
+    String(evento?.contexts?.app?.git_commit_data ?? "")
+  ).trim();
+
+  if (!commitSha) {
+    return {
+      commitSha: "",
+      commitData,
+      linhaIssueCommit: "",
+      rotuloAlertaCommit: "",
+    };
+  }
+
+  const commitSujo = /-dirty$/i.test(commitSha);
+  const shaLimpo = commitSha.replace(/-dirty$/i, "").trim();
+  const ehHexValido = /^[0-9a-f]{7,40}$/i.test(shaLimpo);
+  const sufixoData = commitData ? ` *(${commitData})*` : "";
+
+  if (ehHexValido) {
+    const shaCurto = shaLimpo.slice(0, 8);
+    const sufixoSujo = commitSujo ? " *(working tree sujo / `-dirty`)*" : "";
+    return {
+      commitSha,
+      commitData,
+      linhaIssueCommit:
+        `- **Commit:** [\`${shaCurto}\`](https://github.com/${repositorio}/commit/${shaLimpo})${sufixoSujo}${sufixoData}`,
+      rotuloAlertaCommit: commitSujo ? `${shaCurto}-dirty` : shaCurto,
+    };
+  }
+
+  return {
+    commitSha,
+    commitData,
+    linhaIssueCommit: `- **Commit:** \`${commitSha}\`${sufixoData}`,
+    rotuloAlertaCommit: commitSha,
+  };
+}
+
 function extrairPacoteVersaoBuild(
   release: string,
   distDireto: string,
@@ -519,6 +576,11 @@ export async function classificarOcorrenciaSentry(
 
   const ordemCritica = calcularOrdemCritica(origem, severidade);
   const visual = montarApresentacaoVisual(origem, severidade, ehRoboCaotico, tituloBase);
+  const { commitSha, commitData, linhaIssueCommit, rotuloAlertaCommit } = extrairMetadadosCommit(
+    evento,
+    tags,
+    repositorio,
+  );
 
   const linhasMetadados = [
     `- **Projeto Sentry:** \`${projetoSlug}\``,
@@ -527,6 +589,9 @@ export async function classificarOcorrenciaSentry(
   ];
   if (release) {
     linhasMetadados.push(`- **Release:** \`${release}\``);
+  }
+  if (linhaIssueCommit) {
+    linhasMetadados.push(linhaIssueCommit);
   }
   if (ambienteBruto) {
     linhasMetadados.push(`- **Ambiente Sentry:** \`${ambienteBruto}\``);
@@ -540,10 +605,16 @@ export async function classificarOcorrenciaSentry(
     ...linhasMetadados,
   ].join("\n");
 
+  const linhasReleaseCommitAlerta = release
+    ? [
+      `• *Release:* \`${release}\`${rotuloAlertaCommit ? ` (\`${rotuloAlertaCommit}\`)` : ""}${ehSimuladorOuAutomacao ? " *(Simulador/Robô)*" : ""}`,
+    ]
+    : (rotuloAlertaCommit ? [`• *Commit:* \`${rotuloAlertaCommit}\``] : []);
+
   const resumoAlertaTexto = [
     `*${visual.tituloIssue}*`,
     `• *Projeto:* \`${projetoSlug}\` (\`${repositorio}\`)`,
-    ...(release ? [`• *Release:* \`${release}\`${ehSimuladorOuAutomacao ? " *(Simulador/Robô)*" : ""}`] : []),
+    ...linhasReleaseCommitAlerta,
     `• *Investigação Sentry:* ${urlIssueSentry}`,
   ].join("\n");
 
@@ -561,6 +632,8 @@ export async function classificarOcorrenciaSentry(
     build,
     versao,
     ambienteBruto,
+    commitSha,
+    commitData,
     ordemCritica,
     tituloIssue: visual.tituloIssue,
     labels: visual.labels,
