@@ -3209,3 +3209,151 @@ Deno.test("alertas-worker: clientes HTTP externos aplicam AbortSignal.timeout e 
   assertEquals(relatorCronsFake.checkIns.map((c) => c.status), ["in_progress", "ok"]);
   assertEquals((await filaFake.listarPendentes()).length, 1);
 });
+
+Deno.test("alertas-worker: processarFilaRetentativas coordena retry Sentry via Durable Object, grava SQLite e rejeita acesso externo a rota interna", async () => {
+  let tempoFakeMs = 8_000_000;
+  const discordFake = new ClienteDiscordFake();
+  const ntfyFake = new ClienteNtfyFake();
+  const githubFake = new ClienteGithubAppFake(() => tempoFakeMs);
+  const filaFake = new FilaRetentativasFake();
+
+  const envBase: AmbienteAlertas = {
+    ...criarAmbientePadrao(undefined, new ClienteResendFake(), discordFake),
+    CANAL_ALERTAS_ATIVO: "discord",
+    SENTRY_API_TOKEN: "sntrys_token",
+    ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID: "app-id",
+    ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY: "key",
+    ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID: "123",
+    clienteNtfy: ntfyFake,
+    clienteGithubApp: githubFake,
+    filaRetentativas: filaFake,
+  };
+  const nsDo = new NamespaceCoordenadorAlertasFake(
+    (estado) => new CoordenadorAlertasDurableObject(estado, envBase),
+  );
+  const envComDo: AmbienteAlertas = { ...envBase, COORDENADOR_ALERTAS_DO: nsDo };
+
+  // 1. Requisicao externa para a rota interna deve responder HTTP 404 sem acionar o Durable Object
+  const respExterna = await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/interno/reprocessar-issue-sentry", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ classificacao: { idIssueSentry: "7917202276" } }),
+    }),
+    envComDo,
+  );
+  assertEquals(respExterna.status, 404);
+  assertEquals(nsDo.listarChavesInstanciadas().length, 0);
+  assertEquals(githubFake.issuesCriadas.length, 0);
+
+  // 2. Enfileira retry de issue Sentry e executa processarFilaRetentativas concorrentemente com event_alert
+  const { classificarOcorrenciaSentry } = await import("../src/classificador_ambiente_sentry.ts");
+  const cls = await classificarOcorrenciaSentry({
+    issue: {
+      id: "7917202276",
+      title: "HttpException: Erro HTTP 404 ao consultar /rest/v1/estado_clima_picos",
+      level: "fatal",
+      project: { slug: "aresta-app" },
+    },
+    evento: {
+      release: "app.escalada.croquis@0.7.4-dev+115",
+      environment: "development",
+      tags: [["git_sha", "636793c9"]],
+    },
+  });
+
+  await filaFake.enfileirar({
+    id: "retry-sentry-7917202276",
+    tipo: "criar_issue_emergencia",
+    criadoEmIso: "2026-12-25T09:00:00Z",
+    tentativas: 1,
+    dadosIssue: {
+      repositorio: cls.repositorio,
+      titulo: cls.tituloIssue,
+      corpo: cls.corpoIssueMarkdown,
+      labels: cls.labels,
+      textoAlertaBase: cls.resumoAlertaTexto,
+      classificacaoSentry: cls,
+    },
+  });
+
+  const corpoWebhookConcorrente = JSON.stringify({
+    action: "triggered",
+    data: {
+      event: {
+        issue_id: "7917202276",
+        project: 4512313345966080,
+        title: "HttpException: Erro HTTP 404 ao consultar /rest/v1/estado_clima_picos",
+        level: "fatal",
+        release: "app.escalada.croquis@0.7.4-dev+115",
+        environment: "development",
+        tags: [["git_sha", "636793c9"]],
+      },
+    },
+  });
+  const sigConcorrente = await assinarHmacSha256Hex(
+    envComDo.SENTRY_WEBHOOK_SECRET,
+    corpoWebhookConcorrente,
+  );
+
+  await Promise.all([
+    processarFilaRetentativas(envComDo),
+    worker.fetch(
+      new Request("https://alertas.arestaclimb.com/webhook/sentry", {
+        method: "POST",
+        headers: {
+          "sentry-hook-signature": sigConcorrente,
+          "sentry-hook-resource": "event_alert",
+        },
+        body: corpoWebhookConcorrente,
+      }),
+      envComDo,
+    ),
+  ]);
+
+  // Apenas 1 issue criada, fila drenada, confirmacao enviada e ponteiro salvo no SQLite do DO
+  assertEquals(githubFake.issuesCriadas.length, 1);
+  assertEquals((await filaFake.listarPendentes()).length, 0);
+  assertEquals(nsDo.listarChavesInstanciadas(), ["sentry:7917202276"]);
+
+  const estadoDo = nsDo.obterEstadoInstancia("sentry:7917202276")!;
+  const repoSql = new RepositorioIssuesCoordenadorSql(estadoDo.storage.sql);
+  assertEquals(repoSql.obter("sentry:aresta-climb/aresta_app:7917202276")?.numeroIssue, 1);
+  assertEquals(repoSql.obter("sentry:7917202276")?.numeroIssue, 1);
+  assertEquals(
+    discordFake.mensagensEnviadas.some((m) => m.texto.includes("ISSUE SINCRONIZADA")),
+    true,
+  );
+
+  // 3. Falha do GitHub durante retry via DO preserva o item na fila sem descarte
+  githubFake.deveFalhar = true;
+  const clsFalha = await classificarOcorrenciaSentry({
+    issue: {
+      id: "7917209999",
+      title: "Erro persistente GitHub",
+      level: "error",
+      project: { slug: "aresta-app" },
+    },
+    evento: {
+      release: "app.escalada.croquis@0.7.4-dev+115",
+      environment: "development",
+    },
+  });
+  await filaFake.enfileirar({
+    id: "retry-falha-gh",
+    tipo: "criar_issue_emergencia",
+    criadoEmIso: "2026-12-25T09:05:00Z",
+    tentativas: 1,
+    dadosIssue: {
+      repositorio: clsFalha.repositorio,
+      titulo: clsFalha.tituloIssue,
+      corpo: clsFalha.corpoIssueMarkdown,
+      labels: clsFalha.labels,
+      textoAlertaBase: clsFalha.resumoAlertaTexto,
+      classificacaoSentry: clsFalha,
+    },
+  });
+
+  await processarFilaRetentativas(envComDo);
+  assertEquals((await filaFake.listarPendentes()).length, 1);
+});

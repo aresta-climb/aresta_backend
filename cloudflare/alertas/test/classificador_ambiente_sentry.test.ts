@@ -496,3 +496,137 @@ Deno.test("classificador_ambiente_sentry: resolve projeto em event_alert real vi
     })
   );
 });
+
+Deno.test("classificador_ambiente_sentry: propaga git_sha, data e estado dirty para a Issue GitHub e resumo de alertas", async () => {
+  // 1. Tag git_sha hexadecimal curto + git_commit_data com release presente
+  const comCommitLimpo = await classificarOcorrenciaSentry({
+    issue: {
+      id: "9101",
+      title: "HttpException: 404 estado_clima_picos",
+      level: "fatal",
+      project: { slug: "aresta-app" },
+    },
+    evento: {
+      release: "app.escalada.croquis@0.7.4-dev+115",
+      environment: "development",
+      tags: [
+        ["git_sha", "636793c9"],
+        ["git_commit_data", "2026-12-24"],
+      ],
+    },
+  });
+  assertEquals(comCommitLimpo.commitSha, "636793c9");
+  assertEquals(comCommitLimpo.commitData, "2026-12-24");
+  assertStringIncludes(
+    comCommitLimpo.corpoIssueMarkdown,
+    "- **Commit:** [`636793c9`](https://github.com/aresta-climb/aresta_app/commit/636793c9) *(2026-12-24)*",
+  );
+  assertStringIncludes(
+    comCommitLimpo.resumoAlertaTexto,
+    "• *Release:* `app.escalada.croquis@0.7.4-dev+115` (`636793c9`)",
+  );
+
+  // 2. Hash completo (40 chars) com sufixo -dirty preserva link para o commit base e destaca working tree sujo
+  const shaCompleto = "636793c9abcdef1234567890abcdef1234567890";
+  const comCommitSujo = await classificarOcorrenciaSentry({
+    issue: {
+      id: "9102",
+      title: "StateError: teste local",
+      level: "error",
+      project: { slug: "aresta-app" },
+    },
+    evento: {
+      release: "app.escalada.croquis@0.7.4-dev+115",
+      environment: "development",
+      tags: [{ key: "git_sha", value: `${shaCompleto}-dirty` }],
+    },
+  });
+  assertEquals(comCommitSujo.commitSha, `${shaCompleto}-dirty`);
+  assertStringIncludes(
+    comCommitSujo.corpoIssueMarkdown,
+    `- **Commit:** [\`636793c9\`](https://github.com/aresta-climb/aresta_app/commit/${shaCompleto}) *(working tree sujo / \`-dirty\`)*`,
+  );
+  assertStringIncludes(
+    comCommitSujo.resumoAlertaTexto,
+    "• *Release:* `app.escalada.croquis@0.7.4-dev+115` (`636793c9-dirty`)",
+  );
+
+  // 3. Fallback por tag commit / contexts.app.git_sha sem release exibe linha propria de Commit no alerta
+  const semReleaseComCommit = await classificarOcorrenciaSentry({
+    issue: {
+      id: "9103",
+      title: "TypeError: erro backend",
+      level: "error",
+      project: { slug: "aresta-backend" },
+    },
+    evento: {
+      environment: "production",
+      contexts: {
+        app: {
+          git_sha: "a1b2c3d4",
+          git_commit_data: "2026-12-25",
+        },
+      },
+    },
+  });
+  assertEquals(semReleaseComCommit.commitSha, "a1b2c3d4");
+  assertEquals(semReleaseComCommit.commitData, "2026-12-25");
+  assertStringIncludes(
+    semReleaseComCommit.corpoIssueMarkdown,
+    "- **Commit:** [`a1b2c3d4`](https://github.com/aresta-climb/aresta_backend/commit/a1b2c3d4) *(2026-12-25)*",
+  );
+  assertStringIncludes(semReleaseComCommit.resumoAlertaTexto, "• *Commit:* `a1b2c3d4`");
+
+  // 4. Tag commit nao-hexadecimal exibe identificador literal sem link quebrado
+  const commitNaoHex = await classificarOcorrenciaSentry({
+    issue: {
+      id: "9104",
+      title: "Erro local",
+      level: "error",
+      project: { slug: "aresta-editor" },
+    },
+    evento: {
+      release: "aresta-editor@0.7.0-dev",
+      environment: "dev",
+      tags: [["commit", "build-local-manual"]],
+    },
+  });
+  assertStringIncludes(commitNaoHex.corpoIssueMarkdown, "- **Commit:** `build-local-manual`");
+  assertEquals(commitNaoHex.corpoIssueMarkdown.includes("/commit/build-local-manual"), false);
+  assertStringIncludes(
+    commitNaoHex.resumoAlertaTexto,
+    "• *Release:* `aresta-editor@0.7.0-dev` (`build-local-manual`)",
+  );
+
+  // 5. Evento sem metadados de commit omite linha e sufixo sem placeholders vazios
+  const semCommit = await classificarOcorrenciaSentry({
+    issue: {
+      id: "9105",
+      title: "Erro sem commit",
+      level: "error",
+      project: { slug: "aresta-app" },
+    },
+    evento: {
+      release: "app.escalada.croquis@0.7.3+114",
+      environment: "development",
+    },
+  });
+  assertEquals(semCommit.commitSha, "");
+  assertEquals(semCommit.commitData, "");
+  assertEquals(semCommit.corpoIssueMarkdown.includes("**Commit:**"), false);
+  assertEquals(semCommit.resumoAlertaTexto.includes("• *Commit:*"), false);
+
+  // 6. Comentario de nova ocorrencia / promocao herda a linha Commit automaticamente
+  const promocao = avaliarPromocaoMonotonicaIssue(
+    {
+      tituloAtual: "⚪ [DEV • ERRO] HttpException: 404 estado_clima_picos",
+      labelsAtuais: ["origem:dev", "bug", "prioridade:p3-baixa"],
+    },
+    comCommitLimpo,
+  );
+  assertEquals(promocao.houvePromocao, true);
+  assertStringIncludes(
+    promocao.comentarioMarkdown,
+    "- **Commit:** [`636793c9`](https://github.com/aresta-climb/aresta_app/commit/636793c9) *(2026-12-24)*",
+  );
+});
