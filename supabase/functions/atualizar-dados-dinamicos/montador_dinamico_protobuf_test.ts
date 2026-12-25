@@ -17,10 +17,12 @@ import {
   calcularResumoDiasPrevisao,
   HORIZONTE_PUBLICO_MAX_HORAS,
   montarIndiceDinamicoBinario,
+  montarIndiceDinamicoCompleto,
   montarPrevisaoPicoDetalhadaBinario,
   recortarSerieParaPublicacaoPublica,
   resolverFusoHorarioPico,
 } from "./montador_dinamico_protobuf.ts";
+import { AcumuladorAnomaliasFisicas } from "./sanitizador_fisico_previsao.ts";
 
 Deno.test("montador_dinamico_protobuf: resolve fuso horário IANA pelo prefixo UF do pico", () => {
   assertEquals(resolverFusoHorarioPico("br_mg_serra_do_cipo"), "America/Sao_Paulo");
@@ -207,7 +209,7 @@ Deno.test("montador_dinamico_protobuf: monta IndiceDinamico com consenso D+0..D+
     },
     estadoPicos: {
       br_mg_cipo: {
-        checksum_sha256_previsao_publicado: "abc123sha",
+        checksum_sha256_previsao_publicado: "a".repeat(64),
         atualizado_em: "2026-12-19T15:03:00.000Z",
         alertas_atualizados_em: "",
         series_por_fonte: {
@@ -247,7 +249,7 @@ Deno.test("montador_dinamico_protobuf: monta IndiceDinamico com consenso D+0..D+
     {
       tipo: TipoArtefatoDinamico_Enum.PREVISAO,
       caminho_relativo: "v1/picos/br_mg_cipo/previsao.binarypb",
-      checksum_sha256: "abc123sha",
+      checksum_sha256: "a".repeat(64),
     },
   ]);
   const resumoSemPrev = dec.resumos_picos.find((r) => r.pico_id === "br_rj_sem_estacao")!;
@@ -475,4 +477,124 @@ Deno.test("montador_dinamico_protobuf: anuncia TipoArtefatoDinamico.COMUNIDADE e
       checksum_sha256: "c".repeat(64),
     },
   ]);
+});
+
+Deno.test("montador_dinamico_protobuf: sanitiza ruído negativo (-0.02×6 do AIFS) e anomalias grosseiras na fronteira pública sem mutar série do Data Lake", async () => {
+  const agora = new Date("2026-12-25T14:03:00.000Z");
+  const acumulador = new AcumuladorAnomaliasFisicas();
+  const serieAifs: SeriePrevisaoHistoricoR2 = {
+    fonte_id: "open_meteo_ecmwf_aifs",
+    nome_fonte: "ECMWF AIFS 0.25°",
+    coletado_em: "2026-12-25T10:13:01.484Z",
+    rodada_modelo_utc: "",
+    inicio_utc: "2026-12-25T14:00:00Z",
+    passo_horas: 1,
+    horizonte_horas: 8,
+    resolucao_nativa_horas: 6,
+    temp_c: [25, 26, 27, 28, 29, 30, 22, 21],
+    chuva_mm: [-0.02, -0.02, -0.02, -0.02, -0.02, -0.02, -999, 0],
+    umidade_pct: [50, 101.2, 150, 60, 60, 60, 60, 60],
+    vento_dir_graus: [360, -15, 9999, 90, 90, 90, 90, 90],
+    codigo_wmo: [1, 1, 250, 0, 0, 0, 0, 0],
+  };
+
+  // recortarSerieParaPublicacaoPublica sanitiza cópia pública mantendo original intacta
+  const recortada = recortarSerieParaPublicacaoPublica(serieAifs, {
+    acumulador,
+    picoId: "br_mg_araxa_bocaina_boulders",
+  });
+  assertEquals(serieAifs.chuva_mm, [-0.02, -0.02, -0.02, -0.02, -0.02, -0.02, -999, 0]);
+  assertEquals(recortada.chuva_mm, [0, 0, 0, 0, 0, 0, null, 0]);
+  assertEquals(recortada.umidade_pct, [50, 100, null, 60, 60, 60, 60, 60]);
+  assertEquals(recortada.vento_dir_graus, [360, 345, null, 90, 90, 90, 90, 90]);
+  assertEquals(recortada.codigo_wmo, [1, 1, null, 0, 0, 0, 0, 0]);
+
+  // Autocura imediata mesmo recebendo série antiga com -0.02 persistida em estado_picos
+  const acumuladorMontagem = new AcumuladorAnomaliasFisicas();
+  const prev = await montarPrevisaoPicoDetalhadaBinario({
+    picoId: "br_mg_araxa_bocaina_boulders",
+    seriesPorFonte: { open_meteo_ecmwf_aifs: serieAifs },
+    alertasInmet: [],
+    alertasAtualizadosEm: "",
+    acumuladorAnomalias: acumuladorMontagem,
+  });
+  const decPrev = decodificarPrevisaoPicoDetalhada(prev.bytes);
+  assertEquals(decPrev.series[0].chuva_mm.slice(0, 6), [0, 0, 0, 0, 0, 0]);
+  assert(Number.isNaN(decPrev.series[0].chuva_mm[6]));
+  assertEquals(decPrev.series[0].chuva_mm[7], 0);
+  assertEquals(decPrev.series[0].codigo_wmo[2], -1);
+
+  const indice = montarIndiceDinamicoCompleto({
+    geradoEm: agora.toISOString(),
+    agora,
+    picos: [
+      { id: "br_mg_araxa_bocaina_boulders", latitude: -19.59, longitude: -46.94 },
+    ],
+    bolhasChuva: [],
+    bolhasIncendio: [],
+    chuva24hPorPico: {},
+    picosSobRadar: [],
+    saudeFontes: {},
+    ultimaAtualizacaoPorFonte: {},
+    estadoPicos: {
+      br_mg_araxa_bocaina_boulders: {
+        checksum_sha256_previsao_publicado: prev.checksumSha256,
+        atualizado_em: prev.mensagem.gerado_em,
+        alertas_atualizados_em: "",
+        series_por_fonte: { open_meteo_ecmwf_aifs: serieAifs },
+        alertas_inmet: [],
+      },
+    },
+    acumuladorAnomalias: acumuladorMontagem,
+  });
+  const decIdx = decodificarIndiceDinamico(indice.bytes);
+  const d0 = decIdx.resumos_picos[0].dias_previsao[0];
+  assertEquals(d0.chuva_min_mm, 0);
+  assertEquals(d0.chuva_mediana_mm, 0);
+  assertEquals(d0.chuva_max_mm, 0);
+  assertEquals(d0.total_modelos, 1);
+
+  assert(
+    acumuladorMontagem
+      .listarResumos()
+      .some((r) => r.fonteId === "open_meteo_ecmwf_aifs" && r.variavel === "chuva_mm"),
+  );
+});
+
+Deno.test("montador_dinamico_protobuf: guarda pré-publicação bloqueia IndiceDinamico ou PrevisaoPicoDetalhada com invariante violada", async () => {
+  const agora = new Date("2026-12-25T14:03:00.000Z");
+
+  // Checksum corrompido no estado persistido bloqueia montagem do IndiceDinamico antes do PutObject
+  assertThrows(() =>
+    montarIndiceDinamicoCompleto({
+      geradoEm: agora.toISOString(),
+      agora,
+      picos: [{ id: "br_mg_cipo", latitude: -19.34, longitude: -43.62 }],
+      bolhasChuva: [],
+      bolhasIncendio: [],
+      chuva24hPorPico: {},
+      picosSobRadar: [],
+      saudeFontes: {},
+      ultimaAtualizacaoPorFonte: {},
+      estadoPicos: {
+        br_mg_cipo: {
+          checksum_sha256_previsao_publicado: "sha-invalido",
+          atualizado_em: "2026-12-25T14:00:00Z",
+          alertas_atualizados_em: "",
+          series_por_fonte: {},
+          alertas_inmet: [],
+        },
+      },
+    })
+  );
+
+  // PrevisaoPicoDetalhada sem gerado_em válido bloqueia antes do PutObject
+  await assertRejects(() =>
+    montarPrevisaoPicoDetalhadaBinario({
+      picoId: "br_mg_cipo",
+      seriesPorFonte: {},
+      alertasInmet: [],
+      alertasAtualizadosEm: "",
+    })
+  );
 });
