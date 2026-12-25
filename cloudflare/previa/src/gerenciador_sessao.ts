@@ -4,6 +4,7 @@
 import { SessaoAtiva, MetadadosEditor, RespostaProxy } from "./tipos.ts";
 
 const CARACTERES_BASE36 = "0123456789abcdefghijklmnopqrstuvwxyz";
+const PADRAO_CODIGO_SESSAO_VALIDO = /^[0-9a-z]{4,32}$/;
 const PADRAO_IPV4_PRIVADO_RFC1918 =
   /^(?:10(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}|172\.(?:1[6-9]|2[0-9]|3[0-1])(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){2}|192\.168(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){2})$/;
 const PADRAO_URL_LOCAL_LIMPA = /^http:\/\/([0-9.]+):([0-9]+)\/?$/;
@@ -71,6 +72,90 @@ export class GerenciadorSessao {
 
   public normalizarCodigo(codigo: string): string {
     return codigo.replace(/[\s\-]+/g, "").toLowerCase();
+  }
+
+  /**
+   * Valida se o código de sessão ou Pull Request informado na URL contém exclusivamente
+   * caracteres alfanuméricos permitidos (`4..32` caracteres após remover hífens), impedindo
+   * instanciar Durable Objects com chaves arbitrárias ou injetar HTML/JS na página de prévia.
+   */
+  public ehCodigoSessaoValido(codigo: string): boolean {
+    if (!codigo || codigo.length > 48) return false;
+    const limpo = codigo.trim();
+    if (!/^[0-9a-zA-Z-]+$/.test(limpo)) return false;
+    return PADRAO_CODIGO_SESSAO_VALIDO.test(this.normalizarCodigo(limpo));
+  }
+
+  private async calcularHashTicketSha256(ticket: string): Promise<string> {
+    const buf = await crypto.subtle.digest(
+      "SHA-256",
+      new TextEncoder().encode(ticket),
+    );
+    return Array.from(new Uint8Array(buf))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+  }
+
+  private static compararHexTempoConstante(a: string, b: string): boolean {
+    if (a.length !== b.length || a.length === 0) return false;
+    let diff = 0;
+    for (let i = 0; i < a.length; i++) {
+      diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+    }
+    return diff === 0;
+  }
+
+  /**
+   * Emite um ticket criptográfico opaco de uso único e curta duração (padrão 120s)
+   * associado à sessão para autenticação do handshake WebSocket (`/ws`) sem expor
+   * o JWT do Supabase na query string.
+   */
+  public async emitirTicketWs(
+    codigo: string,
+    ttlMs = 120_000,
+  ): Promise<string | null> {
+    const sessao = this.obterSessao(codigo);
+    if (!sessao) return null;
+    const bytes = new Uint8Array(32);
+    crypto.getRandomValues(bytes);
+    let bin = "";
+    for (const b of bytes) bin += String.fromCharCode(b);
+    const ticket = btoa(bin)
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/, "");
+    sessao.ticketWsHash = await this.calcularHashTicketSha256(ticket);
+    sessao.ticketWsExpiraEm = Date.now() + Math.max(1000, ttlMs);
+    return ticket;
+  }
+
+  /**
+   * Valida e consome imediatamente um ticket WebSocket de uso único.
+   * Retorna `true` apenas se o ticket corresponder ao hash armazenado e não tiver expirado.
+   */
+  public async consumirTicketWs(
+    codigo: string,
+    ticket: string,
+  ): Promise<boolean> {
+    const sessao = this.obterSessao(codigo);
+    if (!sessao || !sessao.ticketWsHash || !sessao.ticketWsExpiraEm) {
+      return false;
+    }
+    const expiraEm = sessao.ticketWsExpiraEm;
+    const hashEsperado = sessao.ticketWsHash;
+    if (Date.now() > expiraEm) {
+      sessao.ticketWsHash = undefined;
+      sessao.ticketWsExpiraEm = undefined;
+      return false;
+    }
+    const hashRecebido = await this.calcularHashTicketSha256(ticket.trim());
+    if (!GerenciadorSessao.compararHexTempoConstante(hashRecebido, hashEsperado)) {
+      return false;
+    }
+    // Uso único: invalida o ticket imediatamente após consumo bem-sucedido
+    sessao.ticketWsHash = undefined;
+    sessao.ticketWsExpiraEm = undefined;
+    return true;
   }
 
   public formatarCodigo(codigo: string): string {

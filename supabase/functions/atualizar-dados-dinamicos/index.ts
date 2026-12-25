@@ -171,6 +171,8 @@ export interface OpcoesManipuladorAtualizarDadosDinamicos {
   urlBaseOpenMeteo?: string;
   urlProxyOpenMeteo?: string;
   tokenProxyOpenMeteo?: string;
+  cfAccessClientIdProxyOpenMeteo?: string;
+  cfAccessClientSecretProxyOpenMeteo?: string;
   urlBaseMetNorway?: string;
   urlAlertasInmet?: string;
   urlBasePardig?: string;
@@ -245,6 +247,25 @@ function maiorTimestampConteudoPico(ep: EstadoPicoPersistido): string {
   return maior;
 }
 
+async function compararSegredoTempoConstante(
+  a: string,
+  b: string,
+): Promise<boolean> {
+  if (!a || !b) return false;
+  const encoder = new TextEncoder();
+  const [hashA, hashB] = await Promise.all([
+    crypto.subtle.digest("SHA-256", encoder.encode(a)),
+    crypto.subtle.digest("SHA-256", encoder.encode(b)),
+  ]);
+  const bytesA = new Uint8Array(hashA);
+  const bytesB = new Uint8Array(hashB);
+  let diff = 0;
+  for (let i = 0; i < bytesA.length; i++) {
+    diff |= bytesA[i] ^ bytesB[i];
+  }
+  return diff === 0;
+}
+
 /**
  * Cria o manipulador HTTP da Edge Function `atualizar-dados-dinamicos`, permitindo injeção
  * determinística de relógio, servidor HTTP local e Fakes testados na suíte de fronteira.
@@ -274,9 +295,13 @@ export function criarManipuladorAtualizarDadosDinamicos(
 
     const cabecalhoAuth = req.headers.get("authorization") ?? "";
     const tokenRecebido = cabecalhoAuth.replace(/^Bearer\s+/i, "").trim();
-    const autorizado =
-      tokenRecebido === chaveServiceRole ||
-      (segredoCron.length > 0 && tokenRecebido === segredoCron);
+    const [bateServiceRole, bateCron] = await Promise.all([
+      compararSegredoTempoConstante(tokenRecebido, chaveServiceRole),
+      segredoCron.length > 0
+        ? compararSegredoTempoConstante(tokenRecebido, segredoCron)
+        : Promise.resolve(false),
+    ]);
+    const autorizado = bateServiceRole || bateCron;
 
     if (!autorizado) {
       return respostaJson({ erro: "Não autorizado." }, 401);
@@ -637,6 +662,14 @@ export function criarManipuladorAtualizarDadosDinamicos(
       const tokenProxyOpenMeteo =
         opcoes.tokenProxyOpenMeteo ??
         ((obterEnv("OPEN_METEO_PROXY_TOKEN") ?? "").trim() || undefined);
+      const cfAccessClientIdProxyOpenMeteo =
+        opcoes.cfAccessClientIdProxyOpenMeteo ??
+        ((obterEnv("OPEN_METEO_PROXY_CF_ACCESS_CLIENT_ID") ?? "").trim() ||
+          undefined);
+      const cfAccessClientSecretProxyOpenMeteo =
+        opcoes.cfAccessClientSecretProxyOpenMeteo ??
+        ((obterEnv("OPEN_METEO_PROXY_CF_ACCESS_CLIENT_SECRET") ?? "").trim() ||
+          undefined);
       const observacoesRadarPorPico: Record<string, ObservacaoRadarPicoR2> = {};
 
       // 3a. Tempo real: CEMADEN (com cache de 24 h de 311_24.json) e RainViewer
@@ -1051,6 +1084,8 @@ export function criarManipuladorAtualizarDadosDinamicos(
           urlBase: opcoes.urlBaseOpenMeteo,
           urlProxy: urlProxyOpenMeteo,
           tokenProxy: tokenProxyOpenMeteo,
+          cfAccessClientId: cfAccessClientIdProxyOpenMeteo,
+          cfAccessClientSecret: cfAccessClientSecretProxyOpenMeteo,
           saude,
           relatorSentry: opcoes.relatorSentry,
           dsnSentry,

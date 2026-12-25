@@ -101,6 +101,11 @@ export interface AmbienteFixalog {
   AI?: WorkersAiFixalog;
   SELF?: ServicoWorkerFixalog;
   ALERTA_URL?: string;
+  ALERTAS_INTERNAL_TOKEN?: string;
+  FIXALOG_INTERNAL_HMAC_SECRET?: string;
+  FIREBASE_PROJECT_ID?: string;
+  SUPABASE_URL?: string;
+  SUPABASE_PUBLISHABLE_KEY?: string;
   SENTRY_DSN?: string;
   cacheBorda?: CacheBordaFixalog;
   fetchExterno?: (url: string, init?: RequestInit) => Promise<Response>;
@@ -534,6 +539,285 @@ export class CacheBordaFixalogFake implements CacheBordaFixalog {
 }
 
 /**
+ * Par de chaves RSA-2048 efêmero em memória para assinar e validar JWTs RS256 (JWKS) em testes.
+ */
+interface ParChavesJwksTeste {
+  kid: string;
+  privateKey: CryptoKey;
+  jwkPublico: Record<string, unknown>;
+}
+
+interface ConjuntoJwksTesteFixalog {
+  google: ParChavesJwksTeste;
+  apple: ParChavesJwksTeste;
+  appCheck: ParChavesJwksTeste;
+}
+
+let cacheConjuntoJwksTeste: Promise<ConjuntoJwksTesteFixalog> | null = null;
+
+function codificarBase64UrlBytes(bytes: Uint8Array): string {
+  let binario = "";
+  for (const b of bytes) {
+    binario += String.fromCharCode(b);
+  }
+  return btoa(binario).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function codificarBase64PadraoBytes(bytes: Uint8Array): string {
+  let binario = "";
+  for (const b of bytes) {
+    binario += String.fromCharCode(b);
+  }
+  return btoa(binario);
+}
+
+async function calcularSha256HexTeste(entrada: string | Uint8Array): Promise<string> {
+  const bytes = typeof entrada === "string" ? new TextEncoder().encode(entrada) : entrada;
+  const buf = await crypto.subtle.digest("SHA-256", bytes as unknown as BufferSource);
+  return Array.from(new Uint8Array(buf))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+async function gerarParRsaJwksTeste(kid: string): Promise<ParChavesJwksTeste> {
+  const par = await crypto.subtle.generateKey(
+    {
+      name: "RSASSA-PKCS1-v1_5",
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: "SHA-256",
+    },
+    true,
+    ["sign", "verify"],
+  );
+  const jwk = (await crypto.subtle.exportKey("jwk", par.publicKey)) as Record<string, unknown>;
+  return {
+    kid,
+    privateKey: par.privateKey,
+    jwkPublico: {
+      kty: jwk.kty,
+      n: jwk.n,
+      e: jwk.e,
+      alg: "RS256",
+      use: "sig",
+      kid,
+    },
+  };
+}
+
+/**
+ * Retorna o conjunto cacheado de chaves RSA-2048 (Google OIDC, Apple OIDC e Firebase App Check)
+ * usado pelo `AmbienteFixalogFake` para servir endpoints JWKS reais em testes determinísticos.
+ */
+export function obterConjuntoJwksTesteFixalog(): Promise<ConjuntoJwksTesteFixalog> {
+  if (!cacheConjuntoJwksTeste) {
+    cacheConjuntoJwksTeste = Promise.all([
+      gerarParRsaJwksTeste("google-oidc-kid-teste-1"),
+      gerarParRsaJwksTeste("apple-oidc-kid-teste-1"),
+      gerarParRsaJwksTeste("firebase-appcheck-kid-teste-1"),
+    ]).then(([google, apple, appCheck]) => ({ google, apple, appCheck }));
+  }
+  return cacheConjuntoJwksTeste;
+}
+
+/**
+ * Assina um JWT RS256 real usando uma chave privada RSA de teste.
+ */
+export async function assinarJwtRs256Teste(
+  par: ParChavesJwksTeste,
+  payload: Record<string, unknown>,
+  headerExtra?: Record<string, unknown>,
+): Promise<string> {
+  const encoder = new TextEncoder();
+  const headerB64 = codificarBase64UrlBytes(
+    encoder.encode(
+      JSON.stringify({
+        alg: "RS256",
+        typ: "JWT",
+        kid: par.kid,
+        ...(headerExtra ?? {}),
+      }),
+    ),
+  );
+  const payloadB64 = codificarBase64UrlBytes(encoder.encode(JSON.stringify(payload)));
+  const entrada = `${headerB64}.${payloadB64}`;
+  const sigBuf = await crypto.subtle.sign(
+    "RSASSA-PKCS1-v1_5",
+    par.privateKey,
+    encoder.encode(entrada),
+  );
+  return `${entrada}.${codificarBase64UrlBytes(new Uint8Array(sigBuf))}`;
+}
+
+/**
+ * Converte assinatura ECDSA P-256 em formato IEEE P1363 (64 bytes `r || s`) para ASN.1 DER
+ * (`SEQUENCE { INTEGER r, INTEGER s }`), idêntico ao formato emitido pelo app Flutter (`basic_utils`).
+ */
+export function converterP1363ParaAsn1DerTeste(assinaturaP1363: Uint8Array): Uint8Array {
+  if (assinaturaP1363.byteLength !== 64) {
+    throw new Error("Assinatura ECDSA P-256 P1363 deve conter exatamente 64 bytes.");
+  }
+  const codificarInteiroAsn1 = (parte: Uint8Array): Uint8Array => {
+    let inicio = 0;
+    while (inicio < parte.length - 1 && parte[inicio] === 0x00) {
+      inicio++;
+    }
+    const semZeros = parte.slice(inicio);
+    const precisaPrefixoZero = (semZeros[0] & 0x80) !== 0;
+    const corpo = precisaPrefixoZero
+      ? new Uint8Array([0x00, ...semZeros])
+      : semZeros;
+    return new Uint8Array([0x02, corpo.length, ...corpo]);
+  };
+
+  const rDer = codificarInteiroAsn1(assinaturaP1363.slice(0, 32));
+  const sDer = codificarInteiroAsn1(assinaturaP1363.slice(32, 64));
+  const tamanhoSeq = rDer.length + sDer.length;
+  return new Uint8Array([0x30, tamanhoSeq, ...rDer, ...sDer]);
+}
+
+/**
+ * Identidade criptográfica completa gerada com Web Crypto real (ECDSA P-256 + OIDC RS256 + App Check RS256)
+ * para testes comportamentais do Fixalog Worker.
+ */
+export interface TokensAssinadosTesteFixalog {
+  userId: string;
+  email: string;
+  nome: string;
+  jwtSupabase: string;
+  tokenAppCheck: string;
+  atestadoOidcJwt: string;
+  chavePublicaPem: string;
+  certificadoX509Base64: string;
+  certificadoX509Pem: string;
+  fingerprintSha256: string;
+  chavePrivadaEcdsa: CryptoKey;
+  assinarSignedInfoXml(signedInfoXml: string, formato?: "der" | "p1363"): Promise<string>;
+}
+
+/**
+ * Utilitário `test-only` para construir tokens JWT reais (App Check RS256, OIDC OpenPubkey RS256),
+ * par de chaves ECDSA P-256 real e assinador XML-DSig compatível com o aplicativo Fixalog.
+ */
+export async function construirTokensAssinadosTeste(opcoes?: {
+  userId?: string;
+  email?: string;
+  nome?: string;
+  provedor?: "google" | "apple";
+  audienceOidc?: string;
+  parChavesEcdsa?: CryptoKeyPair;
+  expAppCheckSegundos?: number;
+  audienceAppCheck?: string[];
+  env?: AmbienteFixalogFake;
+}): Promise<TokensAssinadosTesteFixalog> {
+  const userId = opcoes?.userId ?? "usr_teste_1";
+  const email = opcoes?.email ?? "renato@arestaclimb.com";
+  const nome = opcoes?.nome ?? "Renato Ferreira";
+  const provedor = opcoes?.provedor ?? "google";
+
+  const parEcdsa =
+    opcoes?.parChavesEcdsa ??
+    (await crypto.subtle.generateKey(
+      { name: "ECDSA", namedCurve: "P-256" },
+      true,
+      ["sign", "verify"],
+    ));
+
+  const spkiBytes = new Uint8Array(
+    await crypto.subtle.exportKey("spki", parEcdsa.publicKey),
+  );
+  const spkiB64 = codificarBase64PadraoBytes(spkiBytes);
+  const linhasSpki = spkiB64.match(/.{1,64}/g) ?? [spkiB64];
+  const chavePublicaPem = `-----BEGIN PUBLIC KEY-----\n${linhasSpki.join("\n")}\n-----END PUBLIC KEY-----`;
+
+  // Monta bloco DER contendo cabeçalho X.509 sintético + SPKI P-256 (91 bytes) real + sufixo
+  const certDer = new Uint8Array(40 + spkiBytes.byteLength + 64);
+  certDer.set([0x30, 0x82, 0x01, 0x20], 0);
+  certDer.set(spkiBytes, 40);
+  certDer.set([0x03, 0x40, 0x00], 40 + spkiBytes.byteLength);
+  const certificadoX509Base64 = codificarBase64PadraoBytes(certDer);
+  const certificadoX509Pem = `-----BEGIN CERTIFICATE-----\n${certificadoX509Base64}\n-----END CERTIFICATE-----`;
+
+  const fingerprintSha256 = await calcularSha256HexTeste(chavePublicaPem.trim());
+  const hashNonce = await calcularSha256HexTeste(fingerprintSha256);
+
+  const jwks = await obterConjuntoJwksTesteFixalog();
+  const agoraSegundos = Math.floor(Date.now() / 1000);
+
+  const issOidc =
+    provedor === "apple"
+      ? "https://appleid.apple.com"
+      : "https://accounts.google.com";
+  const audOidc =
+    opcoes?.audienceOidc ??
+    (provedor === "apple"
+      ? "com.arestaclimb.fixalog"
+      : "1025411452942-l2dbk6vrt52di1ql7lm4u65i0ndvodes.apps.googleusercontent.com");
+
+  const atestadoOidcJwt = await assinarJwtRs256Teste(
+    provedor === "apple" ? jwks.apple : jwks.google,
+    {
+      iss: issOidc,
+      aud: audOidc,
+      sub: `oidc_${userId}`,
+      email,
+      name: nome,
+      nonce: hashNonce,
+      iat: agoraSegundos - 60,
+      exp: agoraSegundos + 3600,
+    },
+  );
+
+  const tokenAppCheck = await assinarJwtRs256Teste(jwks.appCheck, {
+    iss: "https://firebaseappcheck.googleapis.com/1025411452942",
+    aud: opcoes?.audienceAppCheck ?? ["projects/1025411452942", "projects/fixalog"],
+    sub: "1:1025411452942:android:3161d968aec1b093d92c5f",
+    iat: agoraSegundos - 30,
+    exp: opcoes?.expAppCheckSegundos ?? agoraSegundos + 3600,
+  });
+
+  const jwtSupabase = await assinarJwtRs256Teste(jwks.google, {
+    sub: userId,
+    email,
+    role: "authenticated",
+    iat: agoraSegundos - 30,
+    exp: agoraSegundos + 3600,
+  });
+
+  if (opcoes?.env) {
+    opcoes.env.registrarUsuarioSupabase(jwtSupabase, { id: userId, email });
+  }
+
+  return {
+    userId,
+    email,
+    nome,
+    jwtSupabase,
+    tokenAppCheck,
+    atestadoOidcJwt,
+    chavePublicaPem,
+    certificadoX509Base64,
+    certificadoX509Pem,
+    fingerprintSha256,
+    chavePrivadaEcdsa: parEcdsa.privateKey,
+    async assinarSignedInfoXml(
+      signedInfoXml: string,
+      formato: "der" | "p1363" = "der",
+    ): Promise<string> {
+      const p1363Buf = await crypto.subtle.sign(
+        { name: "ECDSA", hash: "SHA-256" },
+        parEcdsa.privateKey,
+        new TextEncoder().encode(signedInfoXml),
+      );
+      const p1363 = new Uint8Array(p1363Buf);
+      const bytesFinal =
+        formato === "der" ? converterP1363ParaAsn1DerTeste(p1363) : p1363;
+      return codificarBase64PadraoBytes(bytesFinal);
+    },
+  };
+}
+
+/**
  * Construtor utilitário de ambiente Fake completo para testes do Worker `fixalog`.
  */
 export class AmbienteFixalogFake implements AmbienteFixalog {
@@ -542,11 +826,27 @@ export class AmbienteFixalogFake implements AmbienteFixalog {
   readonly AI = new WorkersAiFixalogFake();
   readonly cacheBorda = new CacheBordaFixalogFake();
   readonly ALERTA_URL = "https://alertas.arestaclimb.com/api/v1/alertas";
+  ALERTAS_INTERNAL_TOKEN?: string = "token_interno_alertas_fixalog_teste_32b";
+  FIXALOG_INTERNAL_HMAC_SECRET?: string = "segredo_hmac_interno_fixalog_teste_32b";
+  FIREBASE_PROJECT_ID?: string = "fixalog";
+  SUPABASE_URL?: string = "https://yzkhiaoqtxvvcyyuwmqg.supabase.co";
+  SUPABASE_PUBLISHABLE_KEY?: string = "sb_publishable_teste_fixalog";
   SENTRY_DSN?: string = "https://chave_publica_fake@o1.ingest.us.sentry.io/4512313384239104";
   SELF?: ServicoWorkerFixalog;
   readonly requisicoesExternas: Array<{ url: string; init?: RequestInit }> = [];
   readonly promessasBackground: Promise<unknown>[] = [];
+  readonly usuariosSupabase = new Map<
+    string,
+    { id: string; email?: string; banned_until?: string | null }
+  >();
   statusSubrequisicaoCsam = 200;
+
+  registrarUsuarioSupabase(
+    jwt: string,
+    usuario: { id: string; email?: string; banned_until?: string | null },
+  ): void {
+    this.usuariosSupabase.set(jwt, usuario);
+  }
 
   readonly fetchExterno = async (
     url: string,
@@ -558,6 +858,45 @@ export class AmbienteFixalogFake implements AmbienteFixalog {
         this.statusSubrequisicaoCsam === 451 ? "CSAM Blocked" : "OK",
         { status: this.statusSubrequisicaoCsam },
       );
+    }
+    if (url === "https://firebaseappcheck.googleapis.com/v1/jwks") {
+      const jwks = await obterConjuntoJwksTesteFixalog();
+      return new Response(
+        JSON.stringify({ keys: [jwks.appCheck.jwkPublico] }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (url === "https://www.googleapis.com/oauth2/v3/certs") {
+      const jwks = await obterConjuntoJwksTesteFixalog();
+      return new Response(
+        JSON.stringify({ keys: [jwks.google.jwkPublico] }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (url === "https://appleid.apple.com/auth/keys") {
+      const jwks = await obterConjuntoJwksTesteFixalog();
+      return new Response(
+        JSON.stringify({ keys: [jwks.apple.jwkPublico] }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (url.endsWith("/auth/v1/user")) {
+      const headers = new Headers(init?.headers);
+      const apikey = headers.get("apikey") ?? "";
+      const auth = headers.get("Authorization") ?? "";
+      const match = auth.match(/^Bearer\s+(.+)$/i);
+      const token = match ? match[1].trim() : "";
+      const usuario = apikey && token ? this.usuariosSupabase.get(token) : undefined;
+      if (!usuario) {
+        return new Response(JSON.stringify({ error: "invalid_jwt" }), {
+          status: 401,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify(usuario), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
     }
     return new Response(JSON.stringify({ recebido: true }), { status: 200 });
   };

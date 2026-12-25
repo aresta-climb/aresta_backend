@@ -28,6 +28,18 @@ Deno.test("ClienteWahaFake: registra mensagens enviadas com sessao default e per
   assertEquals(wahaFake.mensagensEnviadas[0].sessao, "default");
   assertEquals(wahaFake.mensagensEnviadas[0].chatId, "120363000001@g.us");
 
+  const resComAccess = await wahaFake.enviarMensagemGrupo({
+    urlBase: "https://waha.arestaclimb.com",
+    chaveApi: "chave-secreta",
+    chatId: "120363000001@g.us",
+    texto: "🚨 Alerta Zero Trust",
+    cfAccessClientId: "cf-id-teste.access",
+    cfAccessClientSecret: "cf-secret-teste",
+  });
+  assertEquals(resComAccess.sucesso, true);
+  assertEquals(wahaFake.mensagensEnviadas[1].cfAccessClientId, "cf-id-teste.access");
+  assertEquals(wahaFake.mensagensEnviadas[1].cfAccessClientSecret, "cf-secret-teste");
+
   wahaFake.limpar();
   assertEquals(wahaFake.mensagensEnviadas.length, 0);
 });

@@ -9,4 +9,4 @@ COPY cliente_sentry_vm_fake.ts cliente_sentry_vm.ts monitor_saude.ts ./
 
 RUN deno cache monitor_saude.ts
 
-CMD ["run", "--allow-env", "--allow-net", "--allow-read=/host/proc,/host/root,/var/run/docker.sock", "--allow-write=/var/run/docker.sock", "--allow-run=df", "monitor_saude.ts"]
+CMD ["run", "--allow-env", "--allow-net", "--allow-read=/host/proc,/host/root", "--allow-run=df", "monitor_saude.ts"]

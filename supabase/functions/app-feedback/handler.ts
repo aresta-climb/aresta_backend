@@ -44,6 +44,39 @@ export interface OpcoesAppFeedback {
   relatorSentry?: InterfaceRelatorSentry;
 }
 
+const REGEX_UUID_FEEDBACK =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const LIMITE_BYTES_SCREENSHOT = 10 * 1024 * 1024;
+const LIMITE_BYTES_BINARYPB = 25 * 1024 * 1024;
+const TIMEOUT_GITHUB_FEEDBACK_MS = 15_000;
+
+function ehAssinaturaImagemValida(bytes: Uint8Array): boolean {
+  if (bytes.byteLength < 4) return false;
+  // PNG: 89 50 4E 47
+  if (
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47
+  ) {
+    return true;
+  }
+  // WebP / RIFF: 52 49 46 46
+  if (
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46
+  ) {
+    return true;
+  }
+  // JPEG: FF D8 FF
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return true;
+  }
+  return false;
+}
+
 export const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-firebase-appcheck',
@@ -329,7 +362,70 @@ export const handleRequest = async (
       metadataObj = JSON.parse(metadataStr);
     } catch (_) {}
 
-    const feedbackId = metadataObj?.feedbackId || crypto.randomUUID();
+    const feedbackIdBruto = metadataObj?.feedbackId;
+    if (
+      feedbackIdBruto !== undefined &&
+      feedbackIdBruto !== null &&
+      String(feedbackIdBruto).trim() !== "" &&
+      !REGEX_UUID_FEEDBACK.test(String(feedbackIdBruto).trim())
+    ) {
+      return new Response(
+        JSON.stringify({
+          error: "Parâmetro feedbackId inválido: esperado formato UUID.",
+        }),
+        {
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+          status: 400,
+        },
+      );
+    }
+    const feedbackId =
+      feedbackIdBruto && String(feedbackIdBruto).trim() !== ""
+        ? String(feedbackIdBruto).trim().toLowerCase()
+        : crypto.randomUUID();
+
+    // Validação antecipada de tamanho e assinatura binária de anexos (antes de gravar idempotência ou chamar GitHub)
+    let screenshotBytesValidados: Uint8Array | null = null;
+    if (screenshot && screenshot.size > 0) {
+      if (screenshot.size > LIMITE_BYTES_SCREENSHOT) {
+        return new Response(
+          JSON.stringify({
+            error: "Captura de tela excede o limite máximo de 10 MB.",
+          }),
+          {
+            headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+            status: 413,
+          },
+        );
+      }
+      screenshotBytesValidados = new Uint8Array(await screenshot.arrayBuffer());
+      if (!ehAssinaturaImagemValida(screenshotBytesValidados)) {
+        return new Response(
+          JSON.stringify({
+            error: "Formato de captura de tela inválido: apenas PNG, WebP ou JPEG são permitidos.",
+          }),
+          {
+            headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+            status: 400,
+          },
+        );
+      }
+    }
+    if (
+      (indiceFile && indiceFile.size > LIMITE_BYTES_BINARYPB) ||
+      (croquiFile && croquiFile.size > LIMITE_BYTES_BINARYPB)
+    ) {
+      return new Response(
+        JSON.stringify({
+          error: "Arquivo binário de auditoria excede o limite máximo de 25 MB.",
+        }),
+        {
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+          status: 413,
+        },
+      );
+    }
+
     const origemApp = metadataObj?.app === 'fixalog' ? 'fixalog' : 'arestaclimb';
     const categoriaFixalog = String(metadataObj?.categoria || 'aplicativo').toLowerCase();
     const tipoFeedback = metadataObj?.tipo_feedback === 'croqui' ? 'croqui' : 'app';
@@ -371,6 +467,15 @@ export const handleRequest = async (
             },
             opcoes?.relatorSentry,
           );
+          return new Response(
+            JSON.stringify({
+              error: 'Falha ao validar idempotência no banco de dados.',
+            }),
+            {
+              headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+              status: 503,
+            },
+          );
         }
       }
     }
@@ -385,22 +490,16 @@ export const handleRequest = async (
       const BUCKET_NAME = 'feedback_anexos';
 
       const uploadArquivoStorage = async (
-        file: File,
+        conteudo: Uint8Array,
         caminho: string,
-        contentTypePadrao: string
+        contentTypeEstrito: string
       ): Promise<string | null> => {
         try {
-          const buffer = new Uint8Array(await file.arrayBuffer());
-          const contentType = (file.type && file.type !== 'application/octet-stream')
-            ? file.type
-            : (caminho.endsWith('.webp')
-              ? 'image/webp'
-              : (caminho.endsWith('.png') ? 'image/png' : contentTypePadrao));
           const { error } = await supabase.storage
             .from(BUCKET_NAME)
-            .upload(caminho, buffer, {
-              contentType,
-              upsert: true,
+            .upload(caminho, conteudo, {
+              contentType: contentTypeEstrito,
+              upsert: false,
             });
 
           if (error) {
@@ -413,9 +512,9 @@ export const handleRequest = async (
               await supabase.storage.createBucket(BUCKET_NAME, { public: true }).catch(() => {});
               const retryRes = await supabase.storage
                 .from(BUCKET_NAME)
-                .upload(caminho, buffer, {
-                  contentType,
-                  upsert: true,
+                .upload(caminho, conteudo, {
+                  contentType: contentTypeEstrito,
+                  upsert: false,
                 });
               if (retryRes.error) {
                 console.error(`Falha na retentativa de upload de ${caminho}:`, retryRes.error);
@@ -434,14 +533,23 @@ export const handleRequest = async (
         }
       };
 
-      if (screenshot && screenshot.size > 0) {
-        const isWebp = (screenshot.name && screenshot.name.toLowerCase().endsWith('.webp')) ||
-                       screenshot.type === 'image/webp';
-        screenshotExtensao = isWebp ? 'webp' : 'png';
-        const screenshotMime = isWebp ? 'image/webp' : 'image/png';
+      if (screenshot && screenshotBytesValidados && screenshotBytesValidados.byteLength > 0) {
+        const ehRiffWebp =
+          screenshotBytesValidados[0] === 0x52 &&
+          screenshotBytesValidados[1] === 0x49 &&
+          screenshotBytesValidados[2] === 0x46 &&
+          screenshotBytesValidados[3] === 0x46;
+        const ehJpeg =
+          screenshotBytesValidados[0] === 0xff &&
+          screenshotBytesValidados[1] === 0xd8 &&
+          screenshotBytesValidados[2] === 0xff;
+        screenshotExtensao = ehRiffWebp ? 'webp' : (ehJpeg ? 'jpg' : 'png');
+        const screenshotMime = ehRiffWebp
+          ? 'image/webp'
+          : (ehJpeg ? 'image/jpeg' : 'image/png');
 
         screenshotUrl = await uploadArquivoStorage(
-          screenshot,
+          screenshotBytesValidados,
           `${feedbackId}/screenshot.${screenshotExtensao}`,
           screenshotMime
         );
@@ -449,7 +557,7 @@ export const handleRequest = async (
 
       if (indiceFile && indiceFile.size > 0) {
         indiceUrl = await uploadArquivoStorage(
-          indiceFile,
+          new Uint8Array(await indiceFile.arrayBuffer()),
           `${feedbackId}/indice.binarypb`,
           'application/octet-stream'
         );
@@ -457,7 +565,7 @@ export const handleRequest = async (
 
       if (croquiFile && croquiFile.size > 0) {
         croquiUrl = await uploadArquivoStorage(
-          croquiFile,
+          new Uint8Array(await croquiFile.arrayBuffer()),
           `${feedbackId}/compilado.binarypb`,
           'application/octet-stream'
         );
@@ -642,6 +750,7 @@ export const handleRequest = async (
       method: 'POST',
       headers: githubHeaders,
       body: JSON.stringify(githubPayload),
+      signal: AbortSignal.timeout(TIMEOUT_GITHUB_FEEDBACK_MS),
     });
 
     if (ghResponse.status === 429) {
@@ -662,6 +771,7 @@ export const handleRequest = async (
         method: 'POST',
         headers: githubHeaders,
         body: JSON.stringify(githubPayload),
+        signal: AbortSignal.timeout(TIMEOUT_GITHUB_FEEDBACK_MS),
       });
     }
 
@@ -679,6 +789,7 @@ export const handleRequest = async (
         method: 'POST',
         headers: githubHeaders,
         body: JSON.stringify(payloadSemLabels),
+        signal: AbortSignal.timeout(TIMEOUT_GITHUB_FEEDBACK_MS),
       });
     }
 

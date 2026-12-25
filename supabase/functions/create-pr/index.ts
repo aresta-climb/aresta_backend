@@ -179,6 +179,42 @@ async function executarFluxoCreatePr(
   }
 
   const nomeSimplesBranch = validacaoBranch.nomeBranch;
+
+  // Verifica posse da branch em sugestoes_branches ANTES de qualquer operação no GitHub (fail-closed)
+  const funcaoObterRegistro =
+    contexto?.obterRegistroBranch ||
+    (async (b: string) => await obterRegistroBranch(b));
+  const registroExistente = await funcaoObterRegistro(nomeSimplesBranch);
+
+  if (!registroExistente) {
+    return new Response(
+      JSON.stringify({
+        erro: "Acesso negado: branch de sugestão não registrada ou sem vínculo de autoria.",
+      }),
+      {
+        status: 403,
+        headers: { ...CABECALHOS_CORS, "Content-Type": "application/json" },
+      },
+    );
+  }
+
+  const pertenceAoAutor =
+    (Boolean(registroExistente.author_id) &&
+      registroExistente.author_id === usuario.idUsuario) ||
+    (Boolean(registroExistente.author_email) &&
+      registroExistente.author_email.toLowerCase() === usuario.email.toLowerCase());
+  if (!pertenceAoAutor) {
+    return new Response(
+      JSON.stringify({
+        erro: "Acesso negado: apenas o autor original da branch pode abrir ou atualizar este Pull Request.",
+      }),
+      {
+        status: 403,
+        headers: { ...CABECALHOS_CORS, "Content-Type": "application/json" },
+      },
+    );
+  }
+
   const funcaoObterArquivos = contexto?.obterArquivosModificadosBranch || obterArquivosModificadosBranch;
   const funcaoExcluirBranch = contexto?.excluirBranchRemota || excluirBranchRemota;
 
@@ -228,18 +264,7 @@ async function executarFluxoCreatePr(
     );
   }
 
-  const funcaoObterRegistro =
-    contexto?.obterRegistroBranch ||
-    (async (b: string) => {
-      try {
-        return await obterRegistroBranch(b);
-      } catch {
-        return null;
-      }
-    });
-  const registroExistente = await funcaoObterRegistro(nomeSimplesBranch);
-
-  if (registroExistente && registroExistente.pr_number && registroExistente.pr_url) {
+  if (registroExistente.pr_number && registroExistente.pr_url) {
     const respostaExistente: RespostaCriarPullRequest = {
       numero_pr: registroExistente.pr_number,
       url_pr: registroExistente.pr_url,

@@ -197,21 +197,40 @@ async function executarFluxoGitProxy(
 
         branchesParaRegistrar.push(nomeSimplesBranch);
       } else {
-        // Atualização de branch existente
-        const registro = await funcaoObterRegistro(nomeSimplesBranch);
+        // Atualização de branch existente: exige registro de autoria (fail-closed)
         if (contexto?.obterAutorOriginalBranch) {
           const autorMock = await contexto.obterAutorOriginalBranch(nomeSimplesBranch);
-          if (autorMock && autorMock.emailAutor !== usuario.email) {
+          if (
+            !autorMock ||
+            autorMock.emailAutor.toLowerCase() !== usuario.email.toLowerCase()
+          ) {
             return new Response("Acesso negado: esta sugestão pertence a outro autor.", {
               status: 403,
               headers: CABECALHOS_CORS,
             });
           }
-        } else if (registro && registro.author_email !== usuario.email) {
-          return new Response("Acesso negado: esta sugestão pertence a outro autor.", {
-            status: 403,
-            headers: CABECALHOS_CORS,
-          });
+        } else {
+          const registro = await funcaoObterRegistro(nomeSimplesBranch);
+          if (!registro) {
+            return new Response(
+              "Acesso negado: branch não registrada ou sem vínculo de autoria.",
+              {
+                status: 403,
+                headers: CABECALHOS_CORS,
+              },
+            );
+          }
+          const pertenceAoAutor =
+            (Boolean(registro.author_id) &&
+              registro.author_id === usuario.idUsuario) ||
+            (Boolean(registro.author_email) &&
+              registro.author_email.toLowerCase() === usuario.email.toLowerCase());
+          if (!pertenceAoAutor) {
+            return new Response("Acesso negado: esta sugestão pertence a outro autor.", {
+              status: 403,
+              headers: CABECALHOS_CORS,
+            });
+          }
         }
       }
     }

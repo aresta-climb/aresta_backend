@@ -3357,3 +3357,111 @@ Deno.test("alertas-worker: processarFilaRetentativas coordena retry Sentry via D
   await processarFilaRetentativas(envComDo);
   assertEquals((await filaFake.listarPendentes()).length, 1);
 });
+
+Deno.test("alertas-worker: POST /api/v1/alertas exige ALERTAS_INTERNAL_TOKEN valido e encaminha alertas de seguranca do Fixalog para incidentes_prod", async () => {
+  const discordFake = new ClienteDiscordFake();
+  const ntfyFake = new ClienteNtfyFake();
+  const env: AmbienteAlertas = {
+    ...criarAmbientePadrao(undefined, new ClienteResendFake(), discordFake),
+    CANAL_ALERTAS_ATIVO: "discord",
+    ALERTAS_INTERNAL_TOKEN: "token-secreto-interno-alertas-32bytes",
+    clienteNtfy: ntfyFake,
+  };
+
+  // 1. Sem token -> 401
+  const resSemToken = await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/api/v1/alertas", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        origem: "fixalog-worker",
+        tipo_evento: "DENUNCIA_LAUDO",
+        motivo: "Spam",
+      }),
+    }),
+    env,
+  );
+  assertEquals(resSemToken.status, 401);
+
+  // 2. Token incorreto -> 401
+  const resTokenErrado = await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/api/v1/alertas", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer token-invalido-00000000000000000000",
+      },
+      body: JSON.stringify({
+        origem: "fixalog-worker",
+        tipo_evento: "DENUNCIA_LAUDO",
+        motivo: "Spam",
+      }),
+    }),
+    env,
+  );
+  assertEquals(resTokenErrado.status, 401);
+
+  // 3. Payload invalido (sem campos obrigatorios) -> 400
+  const resInvalido = await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/api/v1/alertas", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${env.ALERTAS_INTERNAL_TOKEN}`,
+      },
+      body: JSON.stringify({ origem: "fixalog-worker" }),
+    }),
+    env,
+  );
+  assertEquals(resInvalido.status, 400);
+
+  // 4. Alerta autenticado valido -> despacha para Discord + ntfy (incidentes_prod, prio 5 em CSAM/fatal)
+  const resOk = await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/api/v1/alertas", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${env.ALERTAS_INTERNAL_TOKEN}`,
+      },
+      body: JSON.stringify({
+        origem: "fixalog-worker",
+        tipo_evento: "BLOQUEIO_CSAM_NSFW",
+        nivel: "error",
+        id_sessao: "sessao_alerta_1",
+        versao: 2,
+        user_id: "usr_autor",
+        motivo: "WORKERS_AI_S12_NSFW",
+        detalhes: "Mídia bloqueada: foto_1.webp",
+      }),
+    }),
+    env,
+  );
+  assertEquals(resOk.status, 200);
+  assertEquals(discordFake.mensagensEnviadas.length, 1);
+  assertStringIncludes(discordFake.mensagensEnviadas[0].texto, "BLOQUEIO_CSAM_NSFW");
+  assertStringIncludes(discordFake.mensagensEnviadas[0].texto, "https://fixalog.app/v/sessao_alerta_1");
+  assertEquals(ntfyFake.notificacoesEnviadas.length, 1);
+  assertEquals(ntfyFake.notificacoesEnviadas[0].topico, "incidentes-prod");
+  assertEquals(ntfyFake.notificacoesEnviadas[0].prioridade, 5);
+});
+
+Deno.test("alertas-worker: ClienteWahaHttp envia cabecalhos CF-Access-Client-Id e CF-Access-Client-Secret quando configurados", async () => {
+  const cabecalhosCapturados: Headers[] = [];
+  const fetchSpy: typeof fetch = (_input, init) => {
+    cabecalhosCapturados.push(new Headers(init?.headers));
+    return Promise.resolve(new Response(JSON.stringify({ id: "ok" }), { status: 201 }));
+  };
+  const cliente = new ClienteWahaHttp(fetchSpy);
+  const res = await cliente.enviarMensagemGrupo({
+    urlBase: "https://waha.arestaclimb.com",
+    chaveApi: "waha-key",
+    chatId: "123@g.us",
+    texto: "Teste Zero Trust",
+    cfAccessClientId: "client-id-abc.access",
+    cfAccessClientSecret: "client-secret-xyz",
+  });
+  assertEquals(res.sucesso, true);
+  assertEquals(cabecalhosCapturados[0].get("CF-Access-Client-Id"), "client-id-abc.access");
+  assertEquals(cabecalhosCapturados[0].get("CF-Access-Client-Secret"), "client-secret-xyz");
+  assertEquals(cabecalhosCapturados[0].get("X-Api-Key"), "waha-key");
+});

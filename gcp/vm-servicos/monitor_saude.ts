@@ -28,7 +28,10 @@ export const CONTAINERS_ESPERADOS_PADRAO = [
   "waha",
   "cloudflared",
   "open-meteo-proxy",
+  "docker-socket-proxy",
 ] as const;
+export const URL_DOCKER_API_PADRAO = "http://docker-socket-proxy:2375";
+export const TIMEOUT_DOCKER_API_PADRAO_MS = 5_000;
 export const MONITOR_SLUG_PADRAO = "vm-servicos-saude";
 export const SERVICO_SENTRY_PADRAO = "gcp-vm-servicos-monitor";
 export const URL_INDICE_DINAMICO_PADRAO =
@@ -124,6 +127,7 @@ export interface ConfiguracaoMonitorVm {
   intervaloSegundos: number;
   caminhoProc: string;
   caminhoRaizDisco: string;
+  dockerApiUrl?: string;
   socketDocker: string;
   containersEsperados: string[];
   urlIndiceDinamico: string;
@@ -279,6 +283,31 @@ export function analisarRespostaHttpBruta(
   const corpo = ehChunked ? decodificarCorpoChunked(corpoBruto) : corpoBruto;
 
   return { status, corpo };
+}
+
+/**
+ * Consulta `GET /containers/json?all=1` via HTTP somente leitura no `docker-socket-proxy`
+ * (ex.: `http://docker-socket-proxy:2375`), eliminando o mount direto de `/var/run/docker.sock`.
+ */
+export async function consultarContainersViaHttp(
+  urlBaseDockerApi: string,
+  opcoes?: { fetchFn?: typeof fetch; timeoutMs?: number },
+): Promise<ResumoContainerDocker[]> {
+  const fetchFn = opcoes?.fetchFn ?? fetch;
+  const timeoutMs = opcoes?.timeoutMs ?? TIMEOUT_DOCKER_API_PADRAO_MS;
+  const url = `${urlBaseDockerApi.replace(/\/+$/, "")}/containers/json?all=1`;
+  const resp = await fetchFn(url, {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!resp.ok) {
+    await resp.body?.cancel();
+    throw new Error(
+      `Docker Socket Proxy respondeu HTTP ${resp.status} ao listar contêineres.`,
+    );
+  }
+  return (await resp.json()) as ResumoContainerDocker[];
 }
 
 /**
@@ -740,6 +769,12 @@ export function carregarConfiguracaoMonitorEnv(
     ? listaBruta.split(",").map((s) => s.trim()).filter(Boolean)
     : [...CONTAINERS_ESPERADOS_PADRAO];
 
+  const dockerApiUrlBruta = obterEnv("MONITOR_DOCKER_API_URL");
+  const dockerApiUrl =
+    dockerApiUrlBruta === undefined
+      ? URL_DOCKER_API_PADRAO
+      : (dockerApiUrlBruta.trim() || undefined);
+
   return {
     dsnSentry,
     ambiente: obterEnv("SENTRY_ENVIRONMENT")?.trim() || "producao",
@@ -749,6 +784,7 @@ export function carregarConfiguracaoMonitorEnv(
     ),
     caminhoProc: obterEnv("MONITOR_CAMINHO_PROC")?.trim() || "/host/proc",
     caminhoRaizDisco: obterEnv("MONITOR_CAMINHO_RAIZ_DISCO")?.trim() || "/host/root",
+    dockerApiUrl,
     socketDocker: obterEnv("MONITOR_SOCKET_DOCKER")?.trim() || "/var/run/docker.sock",
     containersEsperados,
     urlIndiceDinamico: obterEnv("MONITOR_URL_INDICE_DINAMICO")?.trim() ||
@@ -794,6 +830,7 @@ export async function coletarMetricasHostVm(
     ConfiguracaoMonitorVm,
     | "caminhoProc"
     | "caminhoRaizDisco"
+    | "dockerApiUrl"
     | "socketDocker"
     | "containersEsperados"
     | "urlIndiceDinamico"
@@ -801,6 +838,7 @@ export async function coletarMetricasHostVm(
   adaptadores?: {
     executarDf?: (caminhoRaiz: string) => Promise<string>;
     conectarDocker?: (caminhoSocket: string) => Promise<Deno.Conn>;
+    fetchDockerApi?: typeof fetch;
     fetchPipeline?: typeof fetch;
     agoraMs?: () => number;
   },
@@ -815,15 +853,23 @@ export async function coletarMetricasHostVm(
     return new TextDecoder().decode(saida.stdout);
   });
 
-  const abrirConexaoDocker = adaptadores?.conectarDocker ?? ((caminhoSocket: string) =>
-    Deno.connect({ transport: "unix", path: caminhoSocket }));
+  const listarContainers = (): Promise<ResumoContainerDocker[]> => {
+    if (cfg.dockerApiUrl && !adaptadores?.conectarDocker) {
+      return consultarContainersViaHttp(cfg.dockerApiUrl, {
+        fetchFn: adaptadores?.fetchDockerApi,
+      });
+    }
+    const abrirConexaoDocker = adaptadores?.conectarDocker ?? ((caminhoSocket: string) =>
+      Deno.connect({ transport: "unix", path: caminhoSocket }));
+    return abrirConexaoDocker(cfg.socketDocker).then(consultarContainersViaConexao);
+  };
 
   const [meminfoTexto, loadavgTexto, saidaDf, listaContainers, pipelineDinamico] =
     await Promise.all([
       Deno.readTextFile(`${cfg.caminhoProc}/meminfo`),
       Deno.readTextFile(`${cfg.caminhoProc}/loadavg`),
       lerDf(cfg.caminhoRaizDisco),
-      abrirConexaoDocker(cfg.socketDocker).then(consultarContainersViaConexao),
+      listarContainers(),
       coletarSaudePipelineDinamico(cfg.urlIndiceDinamico, {
         fetchFn: adaptadores?.fetchPipeline,
         agoraMs: adaptadores?.agoraMs,

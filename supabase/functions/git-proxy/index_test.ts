@@ -518,3 +518,36 @@ Deno.test("git-proxy: nao registra branch e reporta ao Sentry quando git-receive
     "ng refs/heads/edicao-lapinha-bf4b154e missing necessary objects",
   );
 });
+
+Deno.test("git-proxy: falha fechado (403) ao tentar atualizar branch existente sem registro em sugestoes_branches", async () => {
+  let encaminhouGithub = false;
+  const linhaComando =
+    "7c2d1e0000000000000000000000000000000000 8a3f5b0000000000000000000000000000000000 refs/heads/sugestao-sem-registro\0report-status\n";
+  const payload = criarPayloadPktLine(linhaComando);
+
+  const requisicao = new Request("http://localhost/git-proxy/git-receive-pack", {
+    method: "POST",
+    headers: {
+      "Authorization": "Bearer token-jwt-valido",
+      "Content-Type": "application/x-git-receive-pack-request",
+    },
+    body: payload as unknown as BodyInit,
+  });
+
+  const resposta = await processarRequisicaoGitProxy(requisicao, {
+    validarJwt: async () => ({
+      idUsuario: "user-123",
+      email: "invasor@teste.com",
+      nomeCompleto: "Invasor",
+    }),
+    obterRegistroBranch: async () => null,
+    executarFetchGithub: async () => {
+      encaminhouGithub = true;
+      return new Response("ok", { status: 200 });
+    },
+    tokenBot: "bot-token",
+  });
+
+  assertEquals(resposta.status, 403);
+  assertEquals(encaminhouGithub, false);
+});

@@ -18,6 +18,7 @@ binding = "AI"
 
 [vars]
 ALERTA_URL = "https://alertas.arestaclimb.com/api/v1/alertas"
+SUPABASE_PUBLISHABLE_KEY = "sb_publishable_dHPpa5I1hOmKQ9RiNcaXWA_TP5edNam"
 
 [[routes]]
 pattern = "fixalog.app"

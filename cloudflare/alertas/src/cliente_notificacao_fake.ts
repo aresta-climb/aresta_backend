@@ -20,6 +20,8 @@ export interface OpcoesEnvioWaha {
   chatId: string;
   texto: string;
   sessao?: string;
+  cfAccessClientId?: string;
+  cfAccessClientSecret?: string;
 }
 
 /**
@@ -70,7 +72,9 @@ export interface InterfaceClienteResend {
  * Implementação Fake determinística em memória do cliente WAHA para testes comportamentais.
  */
 export class ClienteWahaFake implements InterfaceClienteWaha {
-  public readonly mensagensEnviadas: Array<Required<OpcoesEnvioWaha>> = [];
+  public readonly mensagensEnviadas: Array<
+    OpcoesEnvioWaha & { sessao: string }
+  > = [];
   public deveFalhar = false;
   public statusFalha = 502;
   public mensagemFalha = "Gateway WAHA indisponível ou sessão desconectada";
@@ -90,6 +94,10 @@ export class ClienteWahaFake implements InterfaceClienteWaha {
       chatId: opcoes.chatId,
       texto: opcoes.texto,
       sessao: opcoes.sessao || "default",
+      ...(opcoes.cfAccessClientId ? { cfAccessClientId: opcoes.cfAccessClientId } : {}),
+      ...(opcoes.cfAccessClientSecret
+        ? { cfAccessClientSecret: opcoes.cfAccessClientSecret }
+        : {}),
     });
 
     return {

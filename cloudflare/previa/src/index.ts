@@ -409,8 +409,29 @@ function renderizarPaginaResumoNaoEncontrado(numeroPr: number): string {
 </html>`;
 }
 
+const CABECALHOS_SEGURANCA_HTML_PREVIA: Record<string, string> = {
+  "content-type": "text/html; charset=utf-8",
+  "access-control-allow-origin": "*",
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+  "Referrer-Policy": "no-referrer",
+  "Content-Security-Policy":
+    "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; img-src 'self' https://arestaclimb.com https://serving.arestaclimb.com data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'",
+};
+
+function escaparHtmlPrevia(texto: string): string {
+  return texto
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 function renderizarPaginaPrevia(codigoFormatado: string, numeroPr: number | null): string {
-  const urlPrevia = `https://previa.arestaclimb.com/${codigoFormatado}`;
+  const codigoSeguroHtml = escaparHtmlPrevia(codigoFormatado);
+  const codigoSeguroUrl = encodeURIComponent(codigoFormatado);
+  const urlPrevia = `https://previa.arestaclimb.com/${codigoSeguroUrl}`;
   const urlQrCodePr = numeroPr !== null ? `https://serving.arestaclimb.com/pr/${numeroPr}/qrcode.svg` : null;
 
   return `<!DOCTYPE html>
@@ -420,7 +441,7 @@ function renderizarPaginaPrevia(codigoFormatado: string, numeroPr: number | null
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <link rel="icon" type="image/svg+xml" href="https://arestaclimb.com/favicon.svg">
-  <title>Aresta Climb - Prévia do Croqui (${codigoFormatado})</title>
+  <title>Aresta Climb - Prévia do Croqui (${codigoSeguroHtml})</title>
   <style>${ESTILOS_BASE_DESIGN_SYSTEM}
     .pagina-main {
       flex: 1;
@@ -574,24 +595,24 @@ function renderizarPaginaPrevia(codigoFormatado: string, numeroPr: number | null
 
       <div class="codigo-box">
         <div class="codigo-label">Código de Pareamento</div>
-        <div class="codigo-valor" id="codigo-val">${codigoFormatado}</div>
+        <div class="codigo-valor" id="codigo-val" data-codigo="${codigoSeguroHtml}">${codigoSeguroHtml}</div>
       </div>
 
       ${
         urlQrCodePr
-          ? `<a class="qr-container" href="${urlPrevia}" title="QR Code da Prévia (${codigoFormatado})">
-        <img src="${urlQrCodePr}" alt="QR Code da Prévia (${codigoFormatado})" width="148" height="148">
+          ? `<a class="qr-container" href="${urlPrevia}" title="QR Code da Prévia (${codigoSeguroHtml})">
+        <img src="${urlQrCodePr}" alt="QR Code da Prévia (${codigoSeguroHtml})" width="148" height="148">
       </a>`
           : ""
       }
 
-      <a href="aresta://previa/${codigoFormatado}" class="btn-abrir">Abrir no Aplicativo Aresta</a>
+      <a href="aresta://previa/${codigoSeguroUrl}" class="btn-abrir">Abrir no Aplicativo Aresta</a>
       ${
         numeroPr !== null
-          ? `<a href="/resumo/${codigoFormatado}" class="btn-resumo">Ver Resumo de Alterações da PR #${numeroPr}</a>`
+          ? `<a href="/resumo/${codigoSeguroUrl}" class="btn-resumo">Ver Resumo de Alterações da PR #${numeroPr}</a>`
           : ""
       }
-      <button class="btn-copiar" id="btn-copiar" onclick="copiarCodigo()">Copiar Código</button>
+      <button type="button" class="btn-copiar" id="btn-copiar">Copiar Código</button>
 
       ${renderizarBotoesLojas()}
 
@@ -603,20 +624,24 @@ function renderizarPaginaPrevia(codigoFormatado: string, numeroPr: number | null
   ${renderizarRodapeSite()}
 
   <script>${SCRIPT_ALTERNANCIA_TEMA}
-    function copiarCodigo() {
-      navigator.clipboard.writeText("${codigoFormatado}").then(() => {
-        const btn = document.getElementById("btn-copiar");
-        btn.innerText = "Código Copiado!";
-        setTimeout(() => { btn.innerText = "Copiar Código"; }, 2000);
-      });
-    }
-
-    // Apenas em navegadores móveis (Android / iOS) tenta disparar o app link suavemente
-    if (/android|iphone|ipad|ipod/i.test(navigator.userAgent)) {
-      setTimeout(() => {
-        window.location.href = "aresta://previa/${codigoFormatado}";
-      }, 300);
-    }
+    (function () {
+      var elCod = document.getElementById("codigo-val");
+      var codigo = elCod ? (elCod.getAttribute("data-codigo") || "") : "";
+      var btnCopiar = document.getElementById("btn-copiar");
+      if (btnCopiar) {
+        btnCopiar.addEventListener("click", function () {
+          navigator.clipboard.writeText(codigo).then(function () {
+            btnCopiar.innerText = "Código Copiado!";
+            setTimeout(function () { btnCopiar.innerText = "Copiar Código"; }, 2000);
+          });
+        });
+      }
+      if (/android|iphone|ipad|ipod/i.test(navigator.userAgent) && codigo) {
+        setTimeout(function () {
+          window.location.href = "aresta://previa/" + encodeURIComponent(codigo);
+        }, 300);
+      }
+    })();
   </script>
 </body>
 </html>`;
@@ -791,7 +816,7 @@ export async function tratarRequisicao(
         env,
       );
 
-      // Cria a sessão em memória no Cloudflare Worker
+      // Cria a sessão em memória no Cloudflare Worker e emite ticket opaco de uso único para /ws
       gerenciadorAtivo.criarSessao(
         usuario.idUsuario,
         usuario.email,
@@ -801,6 +826,7 @@ export async function tratarRequisicao(
         idAuditoria || undefined,
         codigoGerado,
       );
+      const ticketWs = await gerenciadorAtivo.emitirTicketWs(codigoGerado);
 
       // Registra no registry global do Durable Object
       if (env?.SESSAO_DO) {
@@ -817,7 +843,7 @@ export async function tratarRequisicao(
         codigo: codigoGerado,
         codigo_formatado: codigoFormatado,
         url_previa: urlPrevia,
-        ws_url: `wss://previa.arestaclimb.com${ROTA_CONECTAR_WEBSOCKET_PREVIA}?sessao=${codigoGerado}&token=${encodeURIComponent(token)}`,
+        ws_url: `wss://previa.arestaclimb.com${ROTA_CONECTAR_WEBSOCKET_PREVIA}?sessao=${codigoGerado}&ticket=${encodeURIComponent(ticketWs ?? "")}`,
         expira_em: 1800,
       };
       return criarRespostaJson(respostaSessao, 201);
@@ -884,11 +910,11 @@ export async function tratarRequisicao(
       });
     }
 
-    // 5. Conexão WebSocket do Editor Desktop: /ws?sessao=k9x2p83a&token=<jwt>
+    // 5. Conexão WebSocket do Editor Desktop: /ws?sessao=k9x2p83a (Authorization: Bearer <jwt> ou ?ticket=<uso_unico>)
     if (pathname === ROTA_CONECTAR_WEBSOCKET_PREVIA) {
       const sessaoId = url.searchParams.get("sessao") || url.searchParams.get("session");
-      if (!sessaoId) {
-        return criarRespostaJson({ erro: "Parâmetro 'sessao' obrigatório." }, 400);
+      if (!sessaoId || !gerenciadorAtivo.ehCodigoSessaoValido(sessaoId)) {
+        return criarRespostaJson({ erro: "Parâmetro 'sessao' ausente ou inválido." }, 400);
       }
 
       if (gerenciadorAtivo.normalizarCodigo(sessaoId).startsWith("pr")) {
@@ -898,46 +924,66 @@ export async function tratarRequisicao(
         );
       }
 
-      // Validação de autenticação obrigatória para o túnel do editor
-      const token =
-        extrairJwtDeCabecalho(request.headers.get("Authorization")) ||
-        url.searchParams.get("token");
-
-      if (!token) {
-        return criarRespostaJson({ erro: "Não autorizado: token JWT obrigatório." }, 401);
-      }
-
-      const funcaoValidarJwt = env?.validarJwt || validarTokenJwt;
-      const usuario = await funcaoValidarJwt(token, env);
-      if (!usuario) {
-        return criarRespostaJson({ erro: "Não autorizado: token inválido ou expirado." }, 401);
+      if (url.searchParams.has("token")) {
+        return criarRespostaJson(
+          {
+            erro: "Não autorizado: envio de JWT na query string (?token=) não é permitido; use Authorization: Bearer ou ticket de uso único (?ticket=).",
+          },
+          401,
+        );
       }
 
       const codigoNormalizado = gerenciadorAtivo.normalizarCodigo(sessaoId);
-      let sessaoExistente = gerenciadorAtivo.obterSessao(codigoNormalizado);
+      const tokenHeader = extrairJwtDeCabecalho(request.headers.get("Authorization"));
+      const ticketQuery = url.searchParams.get("ticket")?.trim() || "";
 
-      if (!sessaoExistente) {
-        // Auto-restauração / Auto-criação da sessão para usuário autenticado (tolerância a cold starts)
-        const ipOrigem =
-          request.headers.get("CF-Connecting-IP") ||
-          request.headers.get("x-forwarded-for") ||
-          undefined;
-        const userAgent = request.headers.get("user-agent") || undefined;
+      if (tokenHeader) {
+        const funcaoValidarJwt = env?.validarJwt || validarTokenJwt;
+        const usuario = await funcaoValidarJwt(tokenHeader, env);
+        if (!usuario) {
+          return criarRespostaJson({ erro: "Não autorizado: token inválido ou expirado." }, 401);
+        }
 
-        sessaoExistente = gerenciadorAtivo.criarSessao(
-          usuario.idUsuario,
-          usuario.email,
-          {},
-          ipOrigem,
-          userAgent,
-          undefined,
+        const sessaoExistente = gerenciadorAtivo.obterSessao(codigoNormalizado);
+        if (!sessaoExistente) {
+          // Auto-restauração / Auto-criação da sessão para usuário autenticado (tolerância a cold starts)
+          const ipOrigem =
+            request.headers.get("CF-Connecting-IP") ||
+            request.headers.get("x-forwarded-for") ||
+            undefined;
+          const userAgent = request.headers.get("user-agent") || undefined;
+
+          gerenciadorAtivo.criarSessao(
+            usuario.idUsuario,
+            usuario.email,
+            {},
+            ipOrigem,
+            userAgent,
+            undefined,
+            codigoNormalizado,
+          );
+        } else if (sessaoExistente.usuarioId && sessaoExistente.usuarioId !== usuario.idUsuario) {
+          // Valida posse da sessão: impede que um usuário tente controlar a sessão de outro
+          return criarRespostaJson(
+            { erro: "Acesso negado: a sessão informada pertence a outro usuário." },
+            403,
+          );
+        }
+      } else if (ticketQuery) {
+        const ticketValido = await gerenciadorAtivo.consumirTicketWs(
           codigoNormalizado,
+          ticketQuery,
         );
-      } else if (sessaoExistente.usuarioId && sessaoExistente.usuarioId !== usuario.idUsuario) {
-        // Valida posse da sessão: impede que um usuário tente controlar a sessão de outro
+        if (!ticketValido) {
+          return criarRespostaJson(
+            { erro: "Não autorizado: ticket WebSocket inválido, expirado ou já utilizado." },
+            401,
+          );
+        }
+      } else {
         return criarRespostaJson(
-          { erro: "Acesso negado: a sessão informada pertence a outro usuário." },
-          403,
+          { erro: "Não autorizado: cabeçalho Authorization: Bearer ou ticket de uso único obrigatório." },
+          401,
         );
       }
 
@@ -1011,10 +1057,7 @@ export async function tratarRequisicao(
           renderizarPaginaResumoNaoEncontrado(numeroPrResumo),
           {
             status: 404,
-            headers: {
-              "content-type": "text/html; charset=utf-8",
-              "access-control-allow-origin": "*",
-            },
+            headers: CABECALHOS_SEGURANCA_HTML_PREVIA,
           },
         );
       }
@@ -1023,8 +1066,14 @@ export async function tratarRequisicao(
         headers: {
           "content-type": "text/html; charset=utf-8",
           "access-control-allow-origin": "*",
+          "X-Content-Type-Options": "nosniff",
+          "X-Frame-Options": "DENY",
         },
       });
+    }
+
+    if (!gerenciadorAtivo.ehCodigoSessaoValido(partes[0])) {
+      return criarRespostaJson({ erro: "Código de sessão inválido." }, 400);
     }
 
     const codigoSessao = gerenciadorAtivo.normalizarCodigo(partes[0]);
@@ -1114,10 +1163,7 @@ export async function tratarRequisicao(
       const html = renderizarPaginaPrevia(codigoFormatado, numeroPr);
 
       return new Response(html, {
-        headers: {
-          "content-type": "text/html; charset=utf-8",
-          "access-control-allow-origin": "*",
-        },
+        headers: CABECALHOS_SEGURANCA_HTML_PREVIA,
       });
     }
 
@@ -1278,6 +1324,8 @@ export class SessaoDurableObject {
         userAgent: sessaoAtiva.userAgent,
         idAuditoria: sessaoAtiva.idAuditoria,
         criadoEm: sessaoAtiva.criadoEm,
+        ticketWsHash: sessaoAtiva.ticketWsHash,
+        ticketWsExpiraEm: sessaoAtiva.ticketWsExpiraEm,
       });
     } catch (erro) {
       console.warn(`[DO ${sessaoAtiva.codigo}] Falha ao persistir sessao_meta no storage: ${erro}`);
@@ -1358,7 +1406,7 @@ export class SessaoDurableObject {
         try {
           const dadosStorage = await this.state.storage.get(`sessao_meta:${normalizado}`);
           if (dadosStorage) {
-            this.gerenciador.criarSessao(
+            const restaurada = this.gerenciador.criarSessao(
               dadosStorage.usuarioId,
               dadosStorage.usuarioEmail,
               dadosStorage.metadados || {},
@@ -1367,6 +1415,8 @@ export class SessaoDurableObject {
               dadosStorage.idAuditoria,
               normalizado,
             );
+            restaurada.ticketWsHash = dadosStorage.ticketWsHash;
+            restaurada.ticketWsExpiraEm = dadosStorage.ticketWsExpiraEm;
           }
         } catch {}
       }
@@ -1387,17 +1437,42 @@ export class SessaoDurableObject {
   }
 }
 
+/**
+ * Sanitiza cabeçalhos confidenciais e remove parâmetros `token`/`ticket` da URL e `query_string`
+ * antes de enviar eventos internos do Worker `previa` ao Sentry.
+ */
+export function sanitizarEventoSentryPrevia(event: any): any {
+  if (event?.request?.headers) {
+    delete event.request.headers["authorization"];
+    delete event.request.headers["cookie"];
+    delete event.request.headers["x-api-key"];
+  }
+  if (typeof event?.request?.url === "string") {
+    try {
+      const u = new URL(event.request.url);
+      if (u.searchParams.has("token")) u.searchParams.set("token", "[REDACTED]");
+      if (u.searchParams.has("ticket")) u.searchParams.set("ticket", "[REDACTED]");
+      event.request.url = u.toString();
+    } catch {
+      event.request.url = event.request.url.replace(
+        /([?&](?:token|ticket)=)[^&#]*/gi,
+        "$1[REDACTED]",
+      );
+    }
+  }
+  if (typeof event?.request?.query_string === "string") {
+    event.request.query_string = event.request.query_string.replace(
+      /(^|&)((?:token|ticket)=)[^&]*/gi,
+      "$1$2[REDACTED]",
+    );
+  }
+  return event;
+}
+
 export default Sentry.withSentry(
   (env?: ContextoWorker) => ({
     dsn: env?.SENTRY_DSN,
-    beforeSend(event: any) {
-      if (event.request?.headers) {
-        delete event.request.headers["authorization"];
-        delete event.request.headers["cookie"];
-        delete event.request.headers["x-api-key"];
-      }
-      return event;
-    },
+    beforeSend: sanitizarEventoSentryPrevia,
   }),
   {
     async fetch(request: Request, env?: ContextoWorker): Promise<Response> {
@@ -1452,6 +1527,11 @@ export default Sentry.withSentry(
       }
 
       if (codigoSessao) {
+        if (!gmAtivo.ehCodigoSessaoValido(codigoSessao)) {
+          return anexarNoindexPrevia(
+            criarRespostaJson({ erro: "Código de sessão inválido." }, 400),
+          );
+        }
         const codigoNormalizado = gmAtivo.normalizarCodigo(codigoSessao);
         if (!codigoNormalizado.startsWith("pr")) {
           const id = env.SESSAO_DO.idFromName(codigoNormalizado);

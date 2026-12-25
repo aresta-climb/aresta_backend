@@ -5,7 +5,11 @@ import {
   assertEquals,
   assertRejects,
 } from "https://deno.land/std@0.192.0/testing/asserts.ts";
-import { AmbienteFixalogFake } from "./ambiente_fixalog_fake.ts";
+import {
+  AmbienteFixalogFake,
+  construirTokensAssinadosTeste,
+  converterP1363ParaAsn1DerTeste,
+} from "./ambiente_fixalog_fake.ts";
 
 Deno.test("AmbienteFixalogFake: persiste e consulta chaves, laudos e versões no D1 em memória", async () => {
   const env = new AmbienteFixalogFake();
@@ -225,4 +229,59 @@ Deno.test("AmbienteFixalogFake: R2 suporta leitura integral e parcial (Byte-Rang
   assertEquals(env.cacheBorda.leiturasHit, 1);
   assertEquals(await env.cacheBorda.delete("https://fixalog.app/v/id"), true);
   assertEquals(await env.cacheBorda.match("https://fixalog.app/v/id"), undefined);
+});
+
+Deno.test("AmbienteFixalogFake: serve JWKS reais, autentica /auth/v1/user e gera tokens ECDSA/RS256 determinísticos", async () => {
+  const env = new AmbienteFixalogFake();
+  const tokens = await construirTokensAssinadosTeste({
+    userId: "usr_fake_crypto",
+    email: "fake@arestaclimb.com",
+    provedor: "google",
+    env,
+  });
+
+  const resJwksGoogle = await env.fetchExterno(
+    "https://www.googleapis.com/oauth2/v3/certs",
+  );
+  assertEquals(resJwksGoogle.status, 200);
+  const jsonGoogle = await resJwksGoogle.json();
+  assertEquals(jsonGoogle.keys.length, 1);
+
+  const resJwksApple = await env.fetchExterno(
+    "https://appleid.apple.com/auth/keys",
+  );
+  assertEquals(resJwksApple.status, 200);
+
+  const resJwksAppCheck = await env.fetchExterno(
+    "https://firebaseappcheck.googleapis.com/v1/jwks",
+  );
+  assertEquals(resJwksAppCheck.status, 200);
+
+  const resUserOk = await env.fetchExterno(
+    `${env.SUPABASE_URL}/auth/v1/user`,
+    {
+      headers: {
+        apikey: env.SUPABASE_PUBLISHABLE_KEY!,
+        Authorization: `Bearer ${tokens.jwtSupabase}`,
+      },
+    },
+  );
+  assertEquals(resUserOk.status, 200);
+  assertEquals((await resUserOk.json()).id, "usr_fake_crypto");
+
+  const resUser401 = await env.fetchExterno(
+    `${env.SUPABASE_URL}/auth/v1/user`,
+    {
+      headers: {
+        apikey: env.SUPABASE_PUBLISHABLE_KEY!,
+        Authorization: "Bearer token_forjado",
+      },
+    },
+  );
+  assertEquals(resUser401.status, 401);
+
+  const der = converterP1363ParaAsn1DerTeste(new Uint8Array(64).fill(0x80));
+  assertEquals(der[0], 0x30);
+  const sigB64 = await tokens.assinarSignedInfoXml("<SignedInfo/>", "der");
+  assertEquals(sigB64.length > 20, true);
 });

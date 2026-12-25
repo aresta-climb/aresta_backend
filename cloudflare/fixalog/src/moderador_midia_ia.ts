@@ -102,32 +102,33 @@ export interface ResultadoModeracaoLaudo {
   verificacaoTotal: number;
 }
 
-/**
- * Gera um token HMAC-SHA256 de curta duração para autorizar a rota interna
- * `GET /__csam_scan/:idSessao/v:versao/:caminho?token=<hmac>`, permitindo que o
- * Cloudflare CSAM Scanning Tool inspecione os bytes da imagem na borda da zona `fixalog.app`.
- */
-export async function gerarTokenHmacCsamScan(params: {
-  idSessao: string;
-  versao: number;
-  caminho: string;
-  segredo?: string;
-}): Promise<string> {
-  const segredoEfetivo =
-    params.segredo?.trim() || "fixalog-csam-internal-secret";
+export const TTL_PADRAO_TOKEN_HMAC_SEGUNDOS = 300;
+const TAMANHO_MINIMO_SEGREDO_HMAC = 16;
+
+function validarSegredoHmacInterno(segredo?: string): string {
+  const limpo = segredo?.trim() ?? "";
+  if (limpo.length < TAMANHO_MINIMO_SEGREDO_HMAC) {
+    throw new Error(
+      "FIXALOG_INTERNAL_HMAC_SECRET ausente ou curto demais (mínimo 16 caracteres).",
+    );
+  }
+  return limpo;
+}
+
+async function calcularAssinaturaHmacHex(
+  segredo: string,
+  mensagemTexto: string,
+): Promise<string> {
   const encoder = new TextEncoder();
   const chave = await crypto.subtle.importKey(
     "raw",
-    encoder.encode(segredoEfetivo),
+    encoder.encode(segredo),
     { name: "HMAC", hash: "SHA-256" },
     false,
     ["sign"],
   );
-  const mensagem = encoder.encode(
-    `${params.idSessao}:v${params.versao}:${params.caminho}`,
-  );
   const assinatura = new Uint8Array(
-    await crypto.subtle.sign("HMAC", chave, mensagem),
+    await crypto.subtle.sign("HMAC", chave, encoder.encode(mensagemTexto)),
   );
   return Array.from(assinatura)
     .map((b) => b.toString(16).padStart(2, "0"))
@@ -135,7 +136,31 @@ export async function gerarTokenHmacCsamScan(params: {
 }
 
 /**
- * Verifica em tempo constante se o token HMAC da rota `GET /__csam_scan/*` é válido.
+ * Gera um token HMAC-SHA256 com expiração (`${exp}.${hmacHex}`) para autorizar a rota interna
+ * `GET /__csam_scan/:idSessao/v:versao/:caminho?token=<exp>.<hmac>`, exigindo segredo dedicado
+ * `FIXALOG_INTERNAL_HMAC_SECRET` (fail-closed, sem fallback).
+ */
+export async function gerarTokenHmacCsamScan(params: {
+  idSessao: string;
+  versao: number;
+  caminho: string;
+  segredo?: string;
+  ttlSegundos?: number;
+  agoraMs?: number;
+}): Promise<string> {
+  const segredoEfetivo = validarSegredoHmacInterno(params.segredo);
+  const ttl = Math.max(1, params.ttlSegundos ?? TTL_PADRAO_TOKEN_HMAC_SEGUNDOS);
+  const exp = Math.floor((params.agoraMs ?? Date.now()) / 1000) + ttl;
+  const hmacHex = await calcularAssinaturaHmacHex(
+    segredoEfetivo,
+    `${params.idSessao}:v${params.versao}:${params.caminho}:${exp}`,
+  );
+  return `${exp}.${hmacHex}`;
+}
+
+/**
+ * Verifica em tempo constante se o token HMAC (`${exp}.${hmacHex}`) da rota `GET /__csam_scan/*`
+ * é íntegro e não expirou (fail-closed quando o segredo estiver ausente).
  */
 export async function verificarTokenHmacCsamScan(params: {
   idSessao: string;
@@ -143,51 +168,69 @@ export async function verificarTokenHmacCsamScan(params: {
   caminho: string;
   token: string;
   segredo?: string;
+  agoraMs?: number;
 }): Promise<boolean> {
-  if (!params.token || params.token.length !== 64) {
+  const segredoLimpo = params.segredo?.trim() ?? "";
+  if (segredoLimpo.length < TAMANHO_MINIMO_SEGREDO_HMAC) {
     return false;
   }
-  const esperado = await gerarTokenHmacCsamScan({
-    idSessao: params.idSessao,
-    versao: params.versao,
-    caminho: params.caminho,
-    segredo: params.segredo,
-  });
-  if (esperado.length !== params.token.length) {
+  const partes = (params.token ?? "").trim().split(".");
+  if (partes.length !== 2) {
+    return false;
+  }
+  const [expStr, hmacRecebido] = partes;
+  if (!/^\d{10,12}$/.test(expStr) || !/^[0-9a-f]{64}$/.test(hmacRecebido)) {
+    return false;
+  }
+  const exp = Number.parseInt(expStr, 10);
+  const agoraSegundos = Math.floor((params.agoraMs ?? Date.now()) / 1000);
+  if (agoraSegundos > exp) {
+    return false;
+  }
+  const esperado = await calcularAssinaturaHmacHex(
+    segredoLimpo,
+    `${params.idSessao}:v${params.versao}:${params.caminho}:${exp}`,
+  );
+  if (esperado.length !== hmacRecebido.length) {
     return false;
   }
   let diff = 0;
   for (let i = 0; i < esperado.length; i++) {
-    diff |= esperado.charCodeAt(i) ^ params.token.charCodeAt(i);
+    diff |= esperado.charCodeAt(i) ^ hmacRecebido.charCodeAt(i);
   }
   return diff === 0;
 }
 
 /**
- * Gera um token HMAC-SHA256 para autorizar a rota interna auto-encadeada
- * `POST /__internal/moderar/:idSessao/v:versao?token=<hmac>`.
+ * Gera um token HMAC-SHA256 com expiração para autorizar a rota interna auto-encadeada
+ * `POST /__internal/moderar/:idSessao/v:versao?token=<exp>.<hmac>`.
  */
 export async function gerarTokenHmacModeracaoInterna(params: {
   idSessao: string;
   versao: number;
   segredo?: string;
+  ttlSegundos?: number;
+  agoraMs?: number;
 }): Promise<string> {
   return await gerarTokenHmacCsamScan({
     idSessao: params.idSessao,
     versao: params.versao,
     caminho: "__internal_moderar_lote__",
     segredo: params.segredo,
+    ttlSegundos: params.ttlSegundos,
+    agoraMs: params.agoraMs,
   });
 }
 
 /**
- * Verifica em tempo constante se o token HMAC da rota `POST /__internal/moderar/*` é válido.
+ * Verifica em tempo constante se o token HMAC da rota `POST /__internal/moderar/*` é válido e vigente.
  */
 export async function verificarTokenHmacModeracaoInterna(params: {
   idSessao: string;
   versao: number;
   token: string;
   segredo?: string;
+  agoraMs?: number;
 }): Promise<boolean> {
   return await verificarTokenHmacCsamScan({
     idSessao: params.idSessao,
@@ -195,6 +238,7 @@ export async function verificarTokenHmacModeracaoInterna(params: {
     caminho: "__internal_moderar_lote__",
     token: params.token,
     segredo: params.segredo,
+    agoraMs: params.agoraMs,
   });
 }
 
@@ -212,6 +256,7 @@ export async function dispararAlertaSegurancaFixalog(params: {
   idSessao: string;
   versao: number;
   userId?: string;
+  denuncianteUserId?: string;
   tipoEvento:
     | "BLOQUEIO_CSAM_NSFW"
     | "EMERGENCIA_FALHA_MODERACAO"
@@ -246,6 +291,7 @@ export async function dispararAlertaSegurancaFixalog(params: {
       extras: {
         versao: params.versao,
         user_id: params.userId ?? null,
+        denunciante_user_id: params.denuncianteUserId ?? null,
         motivo: params.motivo,
         detalhes: params.detalhes ?? null,
         reasoning_ia: params.reasoningIa ?? null,
@@ -255,9 +301,17 @@ export async function dispararAlertaSegurancaFixalog(params: {
   }
 
   try {
+    const cabecalhosAlerta: Record<string, string> = {
+      "Content-Type": "application/json",
+    };
+    const tokenAlerta = params.env.ALERTAS_INTERNAL_TOKEN?.trim();
+    if (tokenAlerta) {
+      cabecalhosAlerta["Authorization"] = `Bearer ${tokenAlerta}`;
+    }
     await fetcher(url, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: cabecalhosAlerta,
+      signal: AbortSignal.timeout(10_000),
       body: JSON.stringify({
         origem: "fixalog-worker",
         tipo_evento: params.tipoEvento,
@@ -265,6 +319,7 @@ export async function dispararAlertaSegurancaFixalog(params: {
         id_sessao: params.idSessao,
         versao: params.versao,
         user_id: params.userId ?? null,
+        denunciante_user_id: params.denuncianteUserId ?? null,
         motivo: params.motivo,
         detalhes: params.detalhes ?? null,
         reasoning_ia: params.reasoningIa ?? null,
@@ -616,12 +671,22 @@ async function _executarModeracaoAssincronaLaudoInterno(params: {
       }
 
       // Camada 1: Inspeção pelo Cloudflare CSAM Scanning Tool na borda da zona fixalog.app
-      const tokenHmac = await gerarTokenHmacCsamScan({
-        idSessao,
-        versao,
-        caminho: amostra.identificador,
-        segredo: env.SENTRY_DSN,
-      });
+      let tokenHmac: string;
+      try {
+        tokenHmac = await gerarTokenHmacCsamScan({
+          idSessao,
+          versao,
+          caminho: amostra.identificador,
+          segredo: env.FIXALOG_INTERNAL_HMAC_SECRET,
+        });
+      } catch (erroSegredo) {
+        return await bloquearVersao(
+          "ERRO_TECNICO_VERIFICACAO:SEGREDO_HMAC_NAO_CONFIGURADO",
+          amostra.identificador,
+          "fatal",
+          erroSegredo,
+        );
+      }
       const caminhoCodificado = amostra.identificador
         .split("/")
         .map(encodeURIComponent)

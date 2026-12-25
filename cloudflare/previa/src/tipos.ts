@@ -43,6 +43,8 @@ export interface SessaoAtiva {
   idAuditoria?: string;
   ipOrigem?: string;
   userAgent?: string;
+  ticketWsHash?: string;
+  ticketWsExpiraEm?: number;
   requisicoesPendentes: Map<string, (resposta: RespostaProxy) => void>;
 }
 
