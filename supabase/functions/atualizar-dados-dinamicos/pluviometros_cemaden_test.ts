@@ -776,3 +776,515 @@ test(
     }
   },
 );
+
+test(
+  "Pluviômetros CEMADEN: limita concorrência em lotes de 3 UFs por padrão e aplica jitter na retentativa transitória",
+  async () => {
+    const ufs = ["BA", "DF", "ES", "GO", "MG", "PR", "RJ", "SP"];
+    const picos: PicoCoordenada[] = ufs.map((uf, idx) => ({
+      id: `pico_${uf.toLowerCase()}`,
+      latitude: -20 + idx * 0.5,
+      longitude: -44,
+    }));
+    const cacheFresco = {
+      atualizado_em: "2026-12-24T04:00:00.000Z",
+      hash_picos: calcularHashPicosCemaden(picos),
+      ufs_alvo: ufs,
+      estacoes: ufs.map((uf, idx) =>
+        [
+          1000 + idx,
+          -20 + idx * 0.5,
+          -44,
+          uf,
+          `PCD ${uf}`,
+        ] as [number, number, number, string, string]
+      ),
+    };
+
+    let emVooAtual = 0;
+    let picoConcorrencia = 0;
+    let tentativasEs = 0;
+    const temposEs: number[] = [];
+    const timersAtivos = new Set<ReturnType<typeof setTimeout>>();
+
+    const servidor = http.createServer((req, res) => {
+      const u = new URL(req.url ?? "/", "http://127.0.0.1");
+      const uf = u.searchParams.get("uf") ?? "";
+      const idx = ufs.indexOf(uf);
+      emVooAtual++;
+      if (emVooAtual > picoConcorrencia) picoConcorrencia = emVooAtual;
+
+      const timer = setTimeout(() => {
+        timersAtivos.delete(timer);
+        emVooAtual--;
+        if (uf === "ES") {
+          tentativasEs++;
+          temposEs.push(Date.now());
+          if (tentativasEs === 1) {
+            res.writeHead(503).end();
+            return;
+          }
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify([{
+            idestacao: 1000 + idx,
+            uf,
+            nomeestacao: `PCD ${uf}`,
+            ultimovalor: 0.2,
+            acc1hr: 0.4,
+            acc24hr: 2.0,
+            datahoraUltimovalor: "24/12/26 04:50",
+          }]),
+        );
+      }, 25);
+      timersAtivos.add(timer);
+    });
+
+    await new Promise<void>((r) => servidor.listen(0, "127.0.0.1", r));
+    const base = `http://127.0.0.1:${(servidor.address() as { port: number }).port}`;
+    let chamadasAleatorio = 0;
+
+    try {
+      const saude = new RegistroSaudeFontes();
+      const coleta = await coletarPluviometrosCemadenAoVivo(picos, {
+        urlCadastroJsonp: `${base}/dados/311_24.json`,
+        urlLeiturasUfBase: `${base}/graficos/interativo/getJson2.php`,
+        agoraUtc: new Date("2026-12-24T04:53:00.000Z"),
+        saude,
+        cacheCadastroAnterior: cacheFresco,
+        atrasoRetentativaMs: 25,
+        jitterMaximoMs: 30,
+        aleatorio: () => {
+          chamadasAleatorio++;
+          return 0.5;
+        },
+      });
+
+      assert.equal(coleta.validas.length, 8);
+      assert.equal(saude.paraJson()["cemaden"]?.status, "ok");
+      assert.ok(
+        picoConcorrencia <= 3,
+        `Concorrência máxima deveria ser <= 3, obteve ${picoConcorrencia}`,
+      );
+      assert.ok(
+        picoConcorrencia >= 2,
+        `Deveria paralelizar dentro do lote de 3 UFs, obteve ${picoConcorrencia}`,
+      );
+      assert.equal(tentativasEs, 2);
+      assert.equal(chamadasAleatorio, 1);
+      // 25 ms (atraso) + 15 ms (jitter 0.5 * 30) + 25 ms (latência servidor) >= 55 ms
+      assert.ok(
+        temposEs[1] - temposEs[0] >= 35,
+        `Esperava espera com jitter entre tentativas de ES, obteve ${temposEs[1] - temposEs[0]} ms`,
+      );
+    } finally {
+      for (const t of timersAtivos) clearTimeout(t);
+      servidor.close();
+    }
+  },
+);
+
+test(
+  "Pluviômetros CEMADEN: circuit-breaker intra-lote aborta imediatamente em falha total de timeout na 1ª tentativa sem gastar 2ª tentativa nem lotes restantes",
+  async () => {
+    const ufs = ["BA", "DF", "ES", "GO", "MG", "PR", "RJ", "SP"];
+    const picos: PicoCoordenada[] = ufs.map((uf, idx) => ({
+      id: `pico_${uf.toLowerCase()}`,
+      latitude: -20 + idx * 0.5,
+      longitude: -44,
+    }));
+    const cacheFresco = {
+      atualizado_em: "2026-12-24T04:00:00.000Z",
+      hash_picos: calcularHashPicosCemaden(picos),
+      ufs_alvo: ufs,
+      estacoes: ufs.map((uf, idx) =>
+        [
+          2000 + idx,
+          -20 + idx * 0.5,
+          -44,
+          uf,
+          `PCD ${uf}`,
+        ] as [number, number, number, string, string]
+      ),
+    };
+
+    const ufsRequisitadas: string[] = [];
+    const timersAtivos = new Set<ReturnType<typeof setTimeout>>();
+
+    const servidor = http.createServer((req, res) => {
+      const u = new URL(req.url ?? "/", "http://127.0.0.1");
+      ufsRequisitadas.push(u.searchParams.get("uf") ?? "");
+      const timer = setTimeout(() => {
+        timersAtivos.delete(timer);
+        if (!res.writableEnded) {
+          res.writeHead(200).end("[]");
+        }
+      }, 1000);
+      timersAtivos.add(timer);
+      req.on("close", () => {
+        clearTimeout(timer);
+        timersAtivos.delete(timer);
+      });
+    });
+
+    await new Promise<void>((r) => servidor.listen(0, "127.0.0.1", r));
+    const base = `http://127.0.0.1:${(servidor.address() as { port: number }).port}`;
+
+    try {
+      const saude = new RegistroSaudeFontes();
+      const coleta = await coletarPluviometrosCemadenAoVivo(picos, {
+        urlCadastroJsonp: `${base}/dados/311_24.json`,
+        urlLeiturasUfBase: `${base}/graficos/interativo/getJson2.php`,
+        agoraUtc: new Date("2026-12-24T04:53:00.000Z"),
+        saude,
+        cacheCadastroAnterior: cacheFresco,
+        timeoutLeituraUfMs: 80,
+        maxTentativas: 2,
+        atrasoRetentativaMs: 0,
+      });
+
+      assert.deepEqual(coleta, { validas: [], cadastradas: null });
+      // Apenas o 1º lote (3 UFs) tentou 1 vez; 2ª tentativa e os outros 5 estados foram abortados
+      assert.deepEqual(ufsRequisitadas.sort(), ["BA", "DF", "ES"]);
+      assert.equal(saude.possuiFalha("cemaden"), true);
+      const detalhe = saude.paraJson()["cemaden"].detalhe ?? "";
+      assert.match(detalhe, /Todas as 8 UFs do CEMADEN falharam/);
+      assert.match(detalhe, /circuit-breaker/);
+      assert.match(detalhe, /5 abortadas: GO, MG, PR, RJ, SP/);
+      assert.match(detalhe, /BA \(/);
+      assert.match(detalhe, /DF \(/);
+      assert.match(detalhe, /ES \(/);
+    } finally {
+      for (const t of timersAtivos) clearTimeout(t);
+      servidor.closeAllConnections?.();
+      servidor.close();
+    }
+  },
+);
+
+test(
+  "Pluviômetros CEMADEN: circuit-breaker entre lotes aborta em HTTP 503 persistente e preserva leituras parciais se atuar a partir do 2º lote",
+  async () => {
+    const ufs = ["BA", "DF", "ES", "GO", "MG", "PR", "RJ", "SP"];
+    const picos: PicoCoordenada[] = ufs.map((uf, idx) => ({
+      id: `pico_${uf.toLowerCase()}`,
+      latitude: -20 + idx * 0.5,
+      longitude: -44,
+    }));
+    const cacheFresco = {
+      atualizado_em: "2026-12-24T04:00:00.000Z",
+      hash_picos: calcularHashPicosCemaden(picos),
+      ufs_alvo: ufs,
+      estacoes: ufs.map((uf, idx) =>
+        [
+          3000 + idx,
+          -20 + idx * 0.5,
+          -44,
+          uf,
+          `PCD ${uf}`,
+        ] as [number, number, number, string, string]
+      ),
+    };
+
+    let modo: "503_tudo" | "lote2_timeout" = "503_tudo";
+    const ufsRequisitadas: string[] = [];
+    const timersAtivos = new Set<ReturnType<typeof setTimeout>>();
+
+    const servidor = http.createServer((req, res) => {
+      const u = new URL(req.url ?? "/", "http://127.0.0.1");
+      const uf = u.searchParams.get("uf") ?? "";
+      const idx = ufs.indexOf(uf);
+      ufsRequisitadas.push(uf);
+
+      if (modo === "503_tudo") {
+        res.writeHead(503).end();
+        return;
+      }
+
+      if (["BA", "DF", "ES"].includes(uf)) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify([{
+            idestacao: 3000 + idx,
+            uf,
+            nomeestacao: `PCD ${uf}`,
+            ultimovalor: 0.4,
+            acc1hr: 1.2,
+            acc24hr: 5.0,
+            datahoraUltimovalor: "24/12/26 04:50",
+          }]),
+        );
+        return;
+      }
+
+      const timer = setTimeout(() => {
+        timersAtivos.delete(timer);
+        if (!res.writableEnded) {
+          res.writeHead(200).end("[]");
+        }
+      }, 1000);
+      timersAtivos.add(timer);
+      req.on("close", () => {
+        clearTimeout(timer);
+        timersAtivos.delete(timer);
+      });
+    });
+
+    await new Promise<void>((r) => servidor.listen(0, "127.0.0.1", r));
+    const base = `http://127.0.0.1:${(servidor.address() as { port: number }).port}`;
+
+    try {
+      // 1. HTTP 503 em todo o 1º lote: retenta 1x (6 reqs) e aborta os 5 estados restantes
+      const saude503 = new RegistroSaudeFontes();
+      const res503 = await coletarPluviometrosCemadenAoVivo(picos, {
+        urlCadastroJsonp: `${base}/dados/311_24.json`,
+        urlLeiturasUfBase: `${base}/graficos/interativo/getJson2.php`,
+        agoraUtc: new Date("2026-12-24T04:53:00.000Z"),
+        saude: saude503,
+        cacheCadastroAnterior: cacheFresco,
+        maxTentativas: 2,
+        atrasoRetentativaMs: 0,
+      });
+      assert.deepEqual(res503, { validas: [], cadastradas: null });
+      assert.equal(ufsRequisitadas.length, 6);
+      assert.equal(
+        ufsRequisitadas.every((uf) => ["BA", "DF", "ES"].includes(uf)),
+        true,
+      );
+      assert.equal(saude503.possuiFalha("cemaden"), true);
+      assert.match(
+        saude503.paraJson()["cemaden"].detalhe ?? "",
+        /5 abortadas: GO, MG, PR, RJ, SP/,
+      );
+
+      // 2. Lote 1 sucede, Lote 2 sofre timeout total -> Lote 3 abortado e status parcial preserva 3 leituras
+      modo = "lote2_timeout";
+      ufsRequisitadas.length = 0;
+      const saudeParcial = new RegistroSaudeFontes();
+      const resParcial = await coletarPluviometrosCemadenAoVivo(picos, {
+        urlCadastroJsonp: `${base}/dados/311_24.json`,
+        urlLeiturasUfBase: `${base}/graficos/interativo/getJson2.php`,
+        agoraUtc: new Date("2026-12-24T04:53:00.000Z"),
+        saude: saudeParcial,
+        cacheCadastroAnterior: cacheFresco,
+        timeoutLeituraUfMs: 80,
+        maxTentativas: 2,
+        atrasoRetentativaMs: 0,
+      });
+      assert.equal(resParcial.validas.length, 3);
+      assert.notEqual(resParcial.cadastradas, null);
+      assert.deepEqual(ufsRequisitadas.sort(), [
+        "BA",
+        "DF",
+        "ES",
+        "GO",
+        "MG",
+        "PR",
+      ]);
+      assert.equal(saudeParcial.paraJson()["cemaden"].status, "parcial");
+      const detalheParcial = saudeParcial.paraJson()["cemaden"].detalhe ?? "";
+      assert.match(detalheParcial, /5\/8 UFs falharam/);
+      assert.match(detalheParcial, /circuit-breaker/);
+      assert.match(detalheParcial, /2 abortadas: RJ, SP/);
+    } finally {
+      for (const t of timersAtivos) clearTimeout(t);
+      servidor.closeAllConnections?.();
+      servidor.close();
+    }
+  },
+);
+
+test(
+  "Pluviômetros CEMADEN: isola JSON malformado sem retentar, interrompe retentativa se 503 virar 404, aciona circuit-breaker em lote único e sanitiza registros corrompidos",
+  async () => {
+    const picos: PicoCoordenada[] = [
+      { id: "pico_mg", latitude: -19.86, longitude: -43.97 },
+      { id: "pico_rj", latitude: -22.90, longitude: -43.17 },
+      { id: "pico_sp", latitude: -23.55, longitude: -46.63 },
+    ];
+    const cacheTresUfs = {
+      atualizado_em: "2026-12-24T04:00:00.000Z",
+      hash_picos: calcularHashPicosCemaden(picos),
+      ufs_alvo: ["MG", "RJ", "SP"],
+      estacoes: [
+        [4001, -19.86, -43.97, "MG", "PCD MG"],
+        [4002, -22.90, -43.17, "RJ", "PCD RJ"],
+        [4003, -23.55, -46.63, "SP", "PCD SP"],
+      ] as Array<[number, number, number, string, string]>,
+    };
+
+    let modo: "sanitizacao" | "lote_unico_timeout" | "jsonp_invalido" = "sanitizacao";
+    const contagemPorUf: Record<string, number> = {};
+    const timersAtivos = new Set<ReturnType<typeof setTimeout>>();
+
+    const servidor = http.createServer((req, res) => {
+      const u = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (u.pathname === "/dados/311_24.json") {
+        res.writeHead(200, { "content-type": "application/javascript" });
+        if (modo === "jsonp_invalido") {
+          res.end("estacoes({\"inesperado\":true});");
+          return;
+        }
+        res.end(
+          "estacoes(" +
+            JSON.stringify([{
+              estacao: [
+                {
+                  idestacao: 4001,
+                  uf: "MG",
+                  nomeestacao: "PCD MG",
+                  latitude: -19.86,
+                  longitude: -43.97,
+                  status: 0,
+                },
+                {
+                  idestacao: 4099,
+                  uf: "MG",
+                  nomeestacao: "Inativa",
+                  latitude: -19.86,
+                  longitude: -43.97,
+                  status: 1,
+                },
+              ],
+            }]) +
+            ");",
+        );
+        return;
+      }
+
+      const uf = u.searchParams.get("uf") ?? "";
+      contagemPorUf[uf] = (contagemPorUf[uf] ?? 0) + 1;
+
+      if (modo === "lote_unico_timeout") {
+        const timer = setTimeout(() => {
+          timersAtivos.delete(timer);
+          if (!res.writableEnded) res.writeHead(200).end("[]");
+        }, 1000);
+        timersAtivos.add(timer);
+        req.on("close", () => {
+          clearTimeout(timer);
+          timersAtivos.delete(timer);
+        });
+        return;
+      }
+
+      if (uf === "RJ") {
+        // HTML inesperado com HTTP 200 -> SyntaxError não deve retentar nem derrubar MG
+        res.writeHead(200, { "content-type": "text/html" });
+        res.end("<html>Erro PHP</html>");
+        return;
+      }
+      if (uf === "SP") {
+        // 1ª tentativa 503 (retentável), 2ª tentativa 404 (definitiva -> para antes da 3ª!)
+        res.writeHead(contagemPorUf[uf] === 1 ? 503 : 404).end();
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify([
+          {
+            idestacao: 4001,
+            uf: "MG",
+            nomeestacao: "PCD MG",
+            ultimovalor: 0.2,
+            acc1hr: "",
+            acc24hr: "",
+            datahoraUltimovalor: "24/12/26 04:50",
+          },
+          // Duplicada -> ignorada
+          {
+            idestacao: 4001,
+            uf: "MG",
+            ultimovalor: 1.0,
+            datahoraUltimovalor: "24/12/26 04:50",
+          },
+          // Fora do cadastro regional -> ignorada
+          {
+            idestacao: 999999,
+            uf: "MG",
+            ultimovalor: 1.0,
+            datahoraUltimovalor: "24/12/26 04:50",
+          },
+          // Timestamp malformado -> ignorada
+          {
+            idestacao: 4002,
+            uf: "MG",
+            ultimovalor: 1.0,
+            datahoraUltimovalor: "invalida",
+          },
+        ]),
+      );
+    });
+
+    await new Promise<void>((r) => servidor.listen(0, "127.0.0.1", r));
+    const base = `http://127.0.0.1:${(servidor.address() as { port: number }).port}`;
+
+    try {
+      // 1. RJ retorna HTML (1 req), SP retorna 503->404 (2 reqs mesmo com maxTentativas=3), MG sanitiza duplicatas/lixo
+      const saude1 = new RegistroSaudeFontes();
+      const res1 = await coletarPluviometrosCemadenAoVivo(picos, {
+        urlCadastroJsonp: `${base}/dados/311_24.json`,
+        urlLeiturasUfBase: `${base}/graficos/interativo/getJson2.php`,
+        agoraUtc: new Date("2026-12-24T04:53:00.000Z"),
+        saude: saude1,
+        cacheCadastroAnterior: cacheTresUfs,
+        maxTentativas: 3,
+        atrasoRetentativaMs: 0,
+      });
+      assert.equal(res1.validas.length, 1);
+      assert.equal(res1.validas[0].acumulado24hMm, null);
+      assert.equal(contagemPorUf["RJ"], 1);
+      assert.equal(contagemPorUf["SP"], 2);
+      assert.equal(saude1.paraJson()["cemaden"].status, "parcial");
+
+      // 2. Cadastro com estação inativa (status=1) descartada
+      const resCad = await coletarPluviometrosCemadenAoVivo([picos[0]], {
+        urlCadastroJsonp: `${base}/dados/311_24.json`,
+        urlLeiturasUfBase: `${base}/graficos/interativo/getJson2.php`,
+        agoraUtc: new Date("2026-12-24T04:53:00.000Z"),
+        atrasoRetentativaMs: 0,
+      });
+      assert.equal(resCad.cadastradas?.length, 1);
+
+      // 3. Lote único de 3 UFs dando timeout total: circuit-breaker pula 2ª tentativa sem UFs abortadas extras
+      modo = "lote_unico_timeout";
+      const saude2 = new RegistroSaudeFontes();
+      const res2 = await coletarPluviometrosCemadenAoVivo(picos, {
+        urlCadastroJsonp: `${base}/dados/311_24.json`,
+        urlLeiturasUfBase: `${base}/graficos/interativo/getJson2.php`,
+        agoraUtc: new Date("2026-12-24T04:53:00.000Z"),
+        saude: saude2,
+        cacheCadastroAnterior: cacheTresUfs,
+        timeoutLeituraUfMs: 60,
+        maxTentativas: 2,
+        atrasoRetentativaMs: 0,
+      });
+      assert.deepEqual(res2, { validas: [], cadastradas: null });
+      assert.match(
+        saude2.paraJson()["cemaden"].detalhe ?? "",
+        /Todas as 3 UFs do CEMADEN falharam \(circuit-breaker acionado\):/,
+      );
+
+      // 4. Cadastro 311_24.json com formato inesperado falha explicitamente
+      modo = "jsonp_invalido";
+      const saude3 = new RegistroSaudeFontes();
+      const res3 = await coletarPluviometrosCemadenAoVivo([picos[0]], {
+        urlCadastroJsonp: `${base}/dados/311_24.json`,
+        urlLeiturasUfBase: `${base}/graficos/interativo/getJson2.php`,
+        agoraUtc: new Date("2026-12-24T04:53:00.000Z"),
+        saude: saude3,
+        atrasoRetentativaMs: 0,
+      });
+      assert.deepEqual(res3, { validas: [], cadastradas: null });
+      assert.match(
+        saude3.paraJson()["cemaden"].detalhe ?? "",
+        /Formato JSONP inesperado/,
+      );
+    } finally {
+      for (const t of timersAtivos) clearTimeout(t);
+      servidor.closeAllConnections?.();
+      servidor.close();
+    }
+  },
+);

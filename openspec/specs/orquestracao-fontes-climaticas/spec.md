@@ -62,7 +62,7 @@ O sistema SHALL aplicar guarda interna de orçamento combinando *wall-clock* (`9
 - **THEN** o sistema SHALL reportar o erro ao Sentry, enviar check-in `error` ao Sentry Crons e responder `HTTP 500` (configuração) ou `HTTP 502` (falha crítica) preservando intactos os dados anteriores
 
 ### Requirement: Cache derivado de 24 h do cadastro CEMADEN cobrindo todas as 27 UFs e diagnóstico por UF
-O sistema SHALL persistir em `public.cache_cadastro_cemaden` (RLS estrito `service_role`) o recorte compacto de estações de `311_24.json` nas regiões dos picos com `hash_picos` e `ufs_alvo` derivadas automaticamente das 27 UFs, renovando a cada `24 h` ou mudança de `hash_picos`, reusando o cache anterior se a renovação falhar (só substituindo no sucesso, com alerta observável), detalhando UFs falhas e alertando o Sentry sobre picos sem cobertura cadastral.
+O sistema SHALL manter cache de `24 h` em `public.cache_cadastro_cemaden` (RLS `service_role`, `hash_picos` e `ufs_alvo` automáticas das 27 UFs, reusando o anterior se a renovação falhar), coletar `getJson2.php` em lotes limitados (`3` UFs) com *jitter* e *circuit-breaker* intra-tick, detalhar UFs falhas/abortadas, alertar picos sem cobertura e exigir `3` ciclos degradados para alertar `cemaden` no Sentry.
 
 #### Scenario: Cache hit de 24 h sem download de 311_24.json e invalidação automática por novo pico
 - **WHEN** o cache em `cache_cadastro_cemaden` possui idade inferior a `24 h` e o mesmo `hash_picos` do catálogo atual
@@ -75,6 +75,14 @@ O sistema SHALL persistir em `public.cache_cadastro_cemaden` (RLS estrito `servi
 #### Scenario: Diagnóstico detalhado de falhas por UF e alerta para pico sem cobertura regional
 - **WHEN** uma ou mais UFs falham em `getJson2.php` ou um pico do catálogo não possui nenhuma estação cadastrada em sua região sinótica
 - **THEN** o sistema SHALL incluir a lista exata de UFs falhas e motivos no detalhe de `cemaden` e reportar alerta explícito ao Sentry caso algum pico fique descoberto sem cobertura cadastral
+
+#### Scenario: Coleta por UF em lotes de concorrência limitada com jitter e circuit-breaker intra-tick
+- **WHEN** o coletor consulta `getJson2.php` para múltiplas UFs e ocorre falha transitória isolada em uma UF ou falha total de um lote (`>= 2` UFs) por erro de transporte/timeout na 1ª tentativa ou sem nenhum sucesso após as retentativas
+- **THEN** o sistema SHALL limitar as requisições simultâneas por lote (padrão `3` UFs), aplicar *jitter* no atraso de retentativa de falhas retentáveis, manter os demais lotes em caso de falha parcial e, quando um lote inteiro (`>= 2` UFs) falhar integralmente por erro de transporte/timeout na 1ª tentativa (sem nenhuma resposta HTTP) ou encerrar sem nenhum sucesso, SHALL abortar os lotes restantes preservando o orçamento de *wall-clock* e listando as UFs falhas e abortadas no detalhe de `cemaden`
+
+#### Scenario: Alerta Sentry de queda do CEMADEN somente após três ciclos consecutivos degradados
+- **WHEN** a fonte canônica `cemaden` falha em `1` ou `2` ciclos reais consecutivos (incluindo eventuais ticks intermediários pulados por backoff propagado) e se recupera ou volta a falhar no `3º` ciclo real consecutivo
+- **THEN** o sistema SHALL suprimir o alerta ao Sentry nos `2` primeiros ciclos reais (mantendo o contador `[falhas_consecutivas=N]` sem inflá-lo em ticks propagados) e SHALL disparar o alerta `transicao: queda` no `3º` ciclo real consecutivo degradado (~`30 min` contínuos em falha total com backoff `9 -> 19 min`, ou ~`20 min` em falha parcial)
 
 ### Requirement: Coleta privada em 2 passos do WeatherNext 3 via BigQuery REST API
 O sistema SHALL coletar as 24 rodadas diárias (`00Z..23Z`) do WeatherNext 3 (`0.1°`) via BigQuery REST v2 (`useLegacySql: false`, `parameterMode: "NAMED"`, `location: "US"`), OAuth2 JWT `RS256` nativo (cache `exp - 60 s`), filtro local de *Restricted Countries*, Passo 1 (ping `useQueryCache: false` verificando `horizonte_h`) → Passo 2 (`MULTIPOINT`, paginação `pageToken`, verificação célula × rodada, `360 h`/`48 h`), lacunas, falha isolada e alerta de cota (`>= 80%` de `1 TiB`).

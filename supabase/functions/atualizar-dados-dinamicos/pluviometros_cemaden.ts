@@ -21,6 +21,11 @@ export const URL_CEMADEN_CADASTRO_JSONP =
 export const URL_CEMADEN_LEITURAS_UF_BASE =
   "https://resources.cemaden.gov.br/graficos/interativo/getJson2.php";
 export const TTL_CACHE_CADASTRO_CEMADEN_MS = 24 * 60 * 60 * 1000;
+export const CONCORRENCIA_UFS_CEMADEN_PADRAO = 3;
+export const TIMEOUT_CADASTRO_CEMADEN_MS = 8_000;
+export const TIMEOUT_LEITURA_UF_CEMADEN_MS = 7_500;
+export const ATRASO_RETENTATIVA_CEMADEN_MS = 300;
+export const JITTER_MAXIMO_RETENTATIVA_CEMADEN_MS = 250;
 const MARGEM_REGIAO_CADASTRO_GRAUS = 0.25;
 const RAIO_COBERTURA_REGIONAL_PICO_GRAUS = 2.65;
 const NOME_SERVICO_SENTRY = "supabase-atualizar-dados-dinamicos";
@@ -72,6 +77,16 @@ export interface OpcoesColetaCemaden {
   saude?: RegistroSaudeFontes;
   maxTentativas?: number;
   atrasoRetentativaMs?: number;
+  /** Atraso aleatório máximo adicional (jitter) nas retentativas (padrão `250 ms` quando `atrasoRetentativaMs > 0`). */
+  jitterMaximoMs?: number;
+  /** Gerador `[0, 1)` injetável para testes determinísticos do jitter (padrão `Math.random`). */
+  aleatorio?: () => number;
+  /** Limite de UFs consultadas simultaneamente por lote (padrão `3`). */
+  concorrenciaUfs?: number;
+  /** Timeout individual do download do cadastro `311_24.json` em ms (padrão `8000`). */
+  timeoutCadastroMs?: number;
+  /** Timeout individual de cada leitura `getJson2.php?uf=...` em ms (padrão `7500`). */
+  timeoutLeituraUfMs?: number;
   /** Cache anterior de 24 h lido de `public.cache_cadastro_cemaden`. */
   cacheCadastroAnterior?: CacheCadastroCemaden | null;
   /** TTL do cache do cadastro (padrão `24 h`). */
@@ -102,8 +117,74 @@ export function calcularHashPicosCemaden(
   return `picos-v1-${h1.toString(16).padStart(8, "0")}${h2.toString(16).padStart(8, "0")}`;
 }
 
+type ResultadoTentativaFetch =
+  | { ok: true; resp: Response }
+  | {
+    ok: false;
+    erro: Error;
+    retentavel: boolean;
+    falhaTransporte: boolean;
+  };
+
+type ResultadoTentativaUf =
+  | { ok: true; itens: Array<Record<string, unknown>> }
+  | {
+    ok: false;
+    erro: Error;
+    retentavel: boolean;
+    falhaTransporte: boolean;
+  };
+
+interface ResultadoColetaUfs {
+  leiturasBrutas: Array<Record<string, unknown>>;
+  falhasUfDetalhes: string[];
+  ufsAbortadas: string[];
+  circuitBreakerAcionado: boolean;
+}
+
+async function aguardarComJitter(
+  atrasoBaseMs: number,
+  jitterMaximoMs: number,
+  aleatorio: () => number,
+): Promise<void> {
+  if (atrasoBaseMs <= 0) return;
+  const fator = Math.min(1, Math.max(0, aleatorio()));
+  const esperaMs = atrasoBaseMs + Math.round(fator * jitterMaximoMs);
+  await new Promise((resolver) => setTimeout(resolver, esperaMs));
+}
+
+async function tentarFetchCemaden(
+  url: string,
+  timeoutMs: number,
+  rotuloErro: string,
+): Promise<ResultadoTentativaFetch> {
+  try {
+    const resp = await fetch(url, {
+      headers: { "User-Agent": "ArestaSupabaseClimaSync/2.5" },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (resp.ok) {
+      return { ok: true, resp };
+    }
+    await resp.body?.cancel();
+    return {
+      ok: false,
+      erro: new Error(`${rotuloErro} HTTP ${resp.status}`),
+      retentavel: resp.status >= 500 || resp.status === 429,
+      falhaTransporte: false,
+    };
+  } catch (erro) {
+    return {
+      ok: false,
+      erro: erro as Error,
+      retentavel: true,
+      falhaTransporte: true,
+    };
+  }
+}
+
 /**
- * Executa requisição HTTP ao CEMADEN com retentativa curta para absorver oscilações
+ * Executa requisição HTTP ao CEMADEN com retentativa curta e jitter para absorver oscilações
  * momentâneas de DNS/timeout/HTTP 5xx sem derrubar a coleta ou disparar falso alerta.
  */
 async function buscarCemadenComRetentativa(
@@ -111,31 +192,175 @@ async function buscarCemadenComRetentativa(
   timeoutMs: number,
   maxTentativas: number,
   atrasoRetentativaMs: number,
+  jitterMaximoMs: number,
+  aleatorio: () => number,
   rotuloErro: string,
 ): Promise<Response> {
-  let ultimoErro: unknown;
+  let ultimoErro: Error | undefined;
   for (let tentativa = 1; tentativa <= maxTentativas; tentativa++) {
-    try {
-      const resp = await fetch(url, {
-        headers: { "User-Agent": "ArestaSupabaseClimaSync/2.5" },
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-      if (resp.ok) {
-        return resp;
-      }
-      await resp.body?.cancel();
-      ultimoErro = new Error(`${rotuloErro} HTTP ${resp.status}`);
-      if (resp.status < 500 && resp.status !== 429) {
-        throw ultimoErro;
-      }
-    } catch (erro) {
-      ultimoErro = erro;
+    const resultado = await tentarFetchCemaden(url, timeoutMs, rotuloErro);
+    if (resultado.ok) return resultado.resp;
+    ultimoErro = resultado.erro;
+    if (!resultado.retentavel) {
+      throw ultimoErro;
     }
-    if (tentativa < maxTentativas && atrasoRetentativaMs > 0) {
-      await new Promise((resolver) => setTimeout(resolver, atrasoRetentativaMs));
+    if (tentativa < maxTentativas) {
+      await aguardarComJitter(atrasoRetentativaMs, jitterMaximoMs, aleatorio);
     }
   }
-  throw ultimoErro instanceof Error ? ultimoErro : new Error(String(ultimoErro));
+  throw ultimoErro!;
+}
+
+async function tentarLerJsonUfCemaden(
+  url: string,
+  timeoutMs: number,
+  uf: string,
+): Promise<ResultadoTentativaUf> {
+  const resFetch = await tentarFetchCemaden(url, timeoutMs, `UF ${uf}`);
+  if (!resFetch.ok) return resFetch;
+  try {
+    const jsonUf = await resFetch.resp.json();
+    const itens: Array<Record<string, unknown>> = [];
+    if (Array.isArray(jsonUf)) {
+      for (const item of jsonUf) {
+        if (item && typeof item === "object") {
+          itens.push(item as Record<string, unknown>);
+        }
+      }
+    }
+    return { ok: true, itens };
+  } catch (erroLeitura) {
+    const erro = erroLeitura as Error;
+    return {
+      ok: false,
+      erro,
+      retentavel: !(erro instanceof SyntaxError),
+      falhaTransporte: false,
+    };
+  }
+}
+
+/**
+ * Coleta as leituras de `getJson2.php` em lotes de concorrência limitada para proteger o
+ * servidor HTTP/1.1 do CEMADEN contra rajadas simultâneas, aplicando jitter nas retentativas
+ * e circuit-breaker intra-tick para preservar o orçamento de wall-clock quando o host cai.
+ */
+async function coletarLeiturasUfsEmLotes(params: {
+  ufsAlvo: ReadonlyArray<string>;
+  urlUfBase: string;
+  timeoutMs: number;
+  maxTentativas: number;
+  concorrenciaUfs: number;
+  atrasoRetentativaMs: number;
+  jitterMaximoMs: number;
+  aleatorio: () => number;
+}): Promise<ResultadoColetaUfs> {
+  const {
+    ufsAlvo,
+    urlUfBase,
+    timeoutMs,
+    maxTentativas,
+    concorrenciaUfs,
+    atrasoRetentativaMs,
+    jitterMaximoMs,
+    aleatorio,
+  } = params;
+  const separador = urlUfBase.includes("?") ? "&" : "?";
+  const leiturasBrutas: Array<Record<string, unknown>> = [];
+  const falhasUfDetalhes: string[] = [];
+  const ufsAbortadas: string[] = [];
+  let circuitBreakerAcionado = false;
+
+  for (let i = 0; i < ufsAlvo.length; i += concorrenciaUfs) {
+    const lote = ufsAlvo.slice(i, i + concorrenciaUfs);
+    const resultadosTentativa1 = await Promise.all(
+      lote.map(async (uf) => ({
+        uf,
+        resultado: await tentarLerJsonUfCemaden(
+          `${urlUfBase}${separador}uf=${uf}`,
+          timeoutMs,
+          uf,
+        ),
+      })),
+    );
+
+    const todasFalhasTransporte =
+      lote.length >= 2 &&
+      resultadosTentativa1.every(
+        ({ resultado }) => !resultado.ok && resultado.falhaTransporte,
+      );
+
+    if (todasFalhasTransporte) {
+      // Nenhuma resposta HTTP em todo o lote: host indisponível, aborta retentativas e lotes seguintes
+      circuitBreakerAcionado = true;
+      for (const { uf, resultado } of resultadosTentativa1) {
+        if (!resultado.ok) {
+          falhasUfDetalhes.push(`${uf} (${resultado.erro.message})`);
+        }
+      }
+      ufsAbortadas.push(...ufsAlvo.slice(i + lote.length));
+      break;
+    }
+
+    let sucessosNoLote = 0;
+    const pendentesRetentativa: Array<{ uf: string; ultimoErro: Error }> = [];
+
+    for (const { uf, resultado } of resultadosTentativa1) {
+      if (resultado.ok) {
+        sucessosNoLote++;
+        leiturasBrutas.push(...resultado.itens);
+      } else if (resultado.retentavel && maxTentativas > 1) {
+        pendentesRetentativa.push({ uf, ultimoErro: resultado.erro });
+      } else {
+        falhasUfDetalhes.push(`${uf} (${resultado.erro.message})`);
+      }
+    }
+
+    if (pendentesRetentativa.length > 0) {
+      await Promise.all(
+        pendentesRetentativa.map(async ({ uf, ultimoErro }) => {
+          let erroFinal = ultimoErro;
+          for (let tentativa = 2; tentativa <= maxTentativas; tentativa++) {
+            await aguardarComJitter(
+              atrasoRetentativaMs,
+              jitterMaximoMs,
+              aleatorio,
+            );
+            const resRetry = await tentarLerJsonUfCemaden(
+              `${urlUfBase}${separador}uf=${uf}`,
+              timeoutMs,
+              uf,
+            );
+            if (resRetry.ok) {
+              sucessosNoLote++;
+              leiturasBrutas.push(...resRetry.itens);
+              return;
+            }
+            erroFinal = resRetry.erro;
+            if (!resRetry.retentavel) break;
+          }
+          falhasUfDetalhes.push(`${uf} (${erroFinal.message})`);
+        }),
+      );
+    }
+
+    if (
+      sucessosNoLote === 0 &&
+      lote.length >= 2 &&
+      i + lote.length < ufsAlvo.length
+    ) {
+      circuitBreakerAcionado = true;
+      ufsAbortadas.push(...ufsAlvo.slice(i + lote.length));
+      break;
+    }
+  }
+
+  return {
+    leiturasBrutas,
+    falhasUfDetalhes,
+    ufsAbortadas,
+    circuitBreakerAcionado,
+  };
 }
 
 function hidratarMapaDoCache(
@@ -189,7 +414,26 @@ export async function coletarPluviometrosCemadenAoVivo(
   const agoraMs = agora.getTime();
   const saude = opcoes.saude;
   const maxTentativas = Math.max(1, opcoes.maxTentativas ?? 2);
-  const atrasoRetentativaMs = Math.max(0, opcoes.atrasoRetentativaMs ?? 300);
+  const atrasoRetentativaMs = Math.max(
+    0,
+    opcoes.atrasoRetentativaMs ?? ATRASO_RETENTATIVA_CEMADEN_MS,
+  );
+  const jitterMaximoMs = atrasoRetentativaMs > 0
+    ? Math.max(0, opcoes.jitterMaximoMs ?? JITTER_MAXIMO_RETENTATIVA_CEMADEN_MS)
+    : 0;
+  const aleatorio = opcoes.aleatorio ?? Math.random;
+  const concorrenciaUfs = Math.max(
+    1,
+    Math.floor(opcoes.concorrenciaUfs ?? CONCORRENCIA_UFS_CEMADEN_PADRAO),
+  );
+  const timeoutCadastroMs = Math.max(
+    1,
+    opcoes.timeoutCadastroMs ?? TIMEOUT_CADASTRO_CEMADEN_MS,
+  );
+  const timeoutLeituraUfMs = Math.max(
+    1,
+    opcoes.timeoutLeituraUfMs ?? TIMEOUT_LEITURA_UF_CEMADEN_MS,
+  );
   const ttlCacheMs = opcoes.ttlCacheCadastroMs ?? TTL_CACHE_CADASTRO_CEMADEN_MS;
   const hashPicos = calcularHashPicosCemaden(picos);
 
@@ -225,9 +469,11 @@ export async function coletarPluviometrosCemadenAoVivo(
       try {
         const respCad = await buscarCemadenComRetentativa(
           urlCadastro,
-          8000,
+          timeoutCadastroMs,
           maxTentativas,
           atrasoRetentativaMs,
+          jitterMaximoMs,
+          aleatorio,
           "Cadastro CEMADEN",
         );
         const textoJsonp = (await respCad.text()).trim();
@@ -327,40 +573,35 @@ export async function coletarPluviometrosCemadenAoVivo(
       };
     }
 
-    const falhasUfDetalhes: string[] = [];
-    const leiturasBrutas: Array<Record<string, unknown>> = [];
-    await Promise.all(
-      ufsAlvo.map(async (uf) => {
-        try {
-          const separador = urlUfBase.includes("?") ? "&" : "?";
-          const respUf = await buscarCemadenComRetentativa(
-            `${urlUfBase}${separador}uf=${uf}`,
-            7500,
-            maxTentativas,
-            atrasoRetentativaMs,
-            `UF ${uf}`,
-          );
-          const jsonUf = await respUf.json();
-          if (Array.isArray(jsonUf)) {
-            for (const item of jsonUf) {
-              if (item && typeof item === "object") {
-                leiturasBrutas.push(item as Record<string, unknown>);
-              }
-            }
-          }
-        } catch (erroUf) {
-          const motivo = erroUf instanceof Error
-            ? erroUf.message
-            : String(erroUf);
-          falhasUfDetalhes.push(`${uf} (${motivo})`);
-        }
-      }),
-    );
+    const {
+      leiturasBrutas,
+      falhasUfDetalhes,
+      ufsAbortadas,
+      circuitBreakerAcionado,
+    } = await coletarLeiturasUfsEmLotes({
+      ufsAlvo,
+      urlUfBase,
+      timeoutMs: timeoutLeituraUfMs,
+      maxTentativas,
+      concorrenciaUfs,
+      atrasoRetentativaMs,
+      jitterMaximoMs,
+      aleatorio,
+    });
 
-    if (falhasUfDetalhes.length === ufsAlvo.length) {
+    const totalUfsSemLeitura = falhasUfDetalhes.length + ufsAbortadas.length;
+    const sufixoCircuitBreaker = circuitBreakerAcionado
+      ? ufsAbortadas.length > 0
+        ? ` (circuit-breaker acionado; ${ufsAbortadas.length} abortadas: ${
+          ufsAbortadas.join(", ")
+        })`
+        : " (circuit-breaker acionado)"
+      : "";
+
+    if (totalUfsSemLeitura === ufsAlvo.length) {
       throw new Error(
-        `Todas as ${ufsAlvo.length} UFs do CEMADEN falharam: ${
-          falhasUfDetalhes.join(", ")
+        `Todas as ${ufsAlvo.length} UFs do CEMADEN falharam${sufixoCircuitBreaker}: ${
+          falhasUfDetalhes.sort().join(", ")
         }`,
       );
     }
@@ -419,9 +660,9 @@ export async function coletarPluviometrosCemadenAoVivo(
         `renovação 311_24.json falhou (cache anterior reutilizado: ${erroRenovacaoCadastro})`,
       );
     }
-    if (falhasUfDetalhes.length > 0) {
+    if (totalUfsSemLeitura > 0) {
       avisosParciais.push(
-        `${falhasUfDetalhes.length}/${ufsAlvo.length} UFs falharam: ${
+        `${totalUfsSemLeitura}/${ufsAlvo.length} UFs falharam${sufixoCircuitBreaker}: ${
           falhasUfDetalhes.sort().join(", ")
         }`,
       );
