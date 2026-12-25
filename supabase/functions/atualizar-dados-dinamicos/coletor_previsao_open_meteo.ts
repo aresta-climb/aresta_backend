@@ -50,6 +50,10 @@ export interface OpcoesColetaOpenMeteo {
   urlProxy?: string;
   /** Token Bearer opcional autenticado pelo proxy reverso na VM GCP. */
   tokenProxy?: string;
+  /** Client ID opcional de Cloudflare Access Service Token para Zero Trust no proxy. */
+  cfAccessClientId?: string;
+  /** Client Secret opcional de Cloudflare Access Service Token para Zero Trust no proxy. */
+  cfAccessClientSecret?: string;
   /** Máximo de picos por requisição multi-coordenadas sequencial (padrão `50`). */
   tamanhoLote?: number;
   saude?: RegistroSaudeFontes;
@@ -181,6 +185,8 @@ export async function coletarPrevisaoOpenMeteo(
     ? opcoes.urlProxy.trim().replace(/\?+$/, "")
     : undefined;
   const tokenProxy = opcoes.tokenProxy?.trim() || undefined;
+  const cfAccessClientId = opcoes.cfAccessClientId?.trim() || undefined;
+  const cfAccessClientSecret = opcoes.cfAccessClientSecret?.trim() || undefined;
   const fetchFn = opcoes.fetchFn ?? fetch;
   const timeoutMs = opcoes.timeoutMs ?? 12_000;
   const tamanhoLote = Math.max(
@@ -223,6 +229,12 @@ export async function coletarPrevisaoOpenMeteo(
     const cabecalhosProxy: Record<string, string> = {
       ...cabecalhosBase,
       ...(tokenProxy ? { Authorization: `Bearer ${tokenProxy}` } : {}),
+      ...(cfAccessClientId && cfAccessClientSecret
+        ? {
+          "CF-Access-Client-Id": cfAccessClientId,
+          "CF-Access-Client-Secret": cfAccessClientSecret,
+        }
+        : {}),
     };
 
     let motivoFalhaProxy = "";

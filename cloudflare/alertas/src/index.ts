@@ -117,6 +117,9 @@ export interface AmbienteAlertas {
   WAHA_BASE_URL?: string;
   WAHA_API_KEY?: string;
   WAHA_SESSION?: string;
+  WAHA_CF_ACCESS_CLIENT_ID?: string;
+  WAHA_CF_ACCESS_CLIENT_SECRET?: string;
+  ALERTAS_INTERNAL_TOKEN?: string;
   WHATSAPP_GRUPO_EMERGENCIAS_ID?: string;
   WHATSAPP_GRUPO_BUGS_ID?: string;
   WHATSAPP_GRUPO_COMUNIDADE_ID?: string;
@@ -401,12 +404,17 @@ export class ClienteWahaHttp implements InterfaceClienteWaha {
     const url = `${baseLimpa}/api/sendText`;
 
     try {
+      const cabecalhos: Record<string, string> = {
+        "Content-Type": "application/json",
+        "X-Api-Key": opcoes.chaveApi,
+      };
+      if (opcoes.cfAccessClientId && opcoes.cfAccessClientSecret) {
+        cabecalhos["CF-Access-Client-Id"] = opcoes.cfAccessClientId;
+        cabecalhos["CF-Access-Client-Secret"] = opcoes.cfAccessClientSecret;
+      }
       const resposta = await this.fetchImpl(url, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Api-Key": opcoes.chaveApi,
-        },
+        headers: cabecalhos,
         body: JSON.stringify({
           session: opcoes.sessao || "default",
           chatId: opcoes.chatId,
@@ -2234,6 +2242,8 @@ async function despacharNotificacaoComFallback(
       chatId: canalCfg.chatIdWaha,
       texto: notificacao.texto,
       sessao: env.WAHA_SESSION,
+      cfAccessClientId: env.WAHA_CF_ACCESS_CLIENT_ID,
+      cfAccessClientSecret: env.WAHA_CF_ACCESS_CLIENT_SECRET,
     });
     if (resultadoWaha.sucesso) {
       canaisSucesso.push("whatsapp_waha");
@@ -2968,6 +2978,95 @@ export async function processarRequisicaoAlertas(
     return await despacharNotificacaoComFallback(notificacao, env);
   }
 
+  if (caminho === "/api/v1/alertas") {
+    const tokenEsperado = env.ALERTAS_INTERNAL_TOKEN?.trim() || "";
+    const cabecalhoAuth = requisicao.headers.get("authorization") || "";
+    const matchBearer = cabecalhoAuth.trim().match(/^Bearer\s+([^\s]+)$/i);
+    const tokenRecebido = matchBearer ? matchBearer[1].trim() : "";
+
+    if (
+      tokenEsperado.length < 16 ||
+      !tokenRecebido ||
+      !compararTempoConstante(tokenRecebido, tokenEsperado)
+    ) {
+      return new Response(
+        JSON.stringify({ erro: "Token interno de alertas inválido ou ausente." }),
+        {
+          status: 401,
+          headers: { ...CABECALHOS_PADRAO, "Content-Type": "application/json" },
+        },
+      );
+    }
+
+    let corpoAlerta: Record<string, unknown>;
+    try {
+      const parsed = await requisicao.json();
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new Error("Payload inválido");
+      }
+      corpoAlerta = parsed as Record<string, unknown>;
+    } catch {
+      return new Response(
+        JSON.stringify({ erro: "Corpo JSON inválido em /api/v1/alertas." }),
+        {
+          status: 400,
+          headers: { ...CABECALHOS_PADRAO, "Content-Type": "application/json" },
+        },
+      );
+    }
+
+    const origem = String(corpoAlerta.origem ?? "").trim();
+    const tipoEvento = String(corpoAlerta.tipo_evento ?? "").trim();
+    const motivo = String(corpoAlerta.motivo ?? "").trim();
+    if (!origem || !tipoEvento || !motivo) {
+      return new Response(
+        JSON.stringify({
+          erro: "Campos obrigatórios ausentes: origem, tipo_evento e motivo.",
+        }),
+        {
+          status: 400,
+          headers: { ...CABECALHOS_PADRAO, "Content-Type": "application/json" },
+        },
+      );
+    }
+
+    const nivel = String(corpoAlerta.nivel ?? "error").trim().toLowerCase();
+    const idSessao = String(corpoAlerta.id_sessao ?? "").trim();
+    const versao = corpoAlerta.versao != null ? String(corpoAlerta.versao) : "";
+    const userId = String(corpoAlerta.user_id ?? "").trim();
+    const denuncianteUserId = String(corpoAlerta.denunciante_user_id ?? "").trim();
+    const detalhes = String(corpoAlerta.detalhes ?? "").trim();
+    const ehCritico =
+      nivel === "fatal" ||
+      tipoEvento === "BLOQUEIO_CSAM_NSFW" ||
+      tipoEvento === "EMERGENCIA_FALHA_MODERACAO";
+    const urlLaudo =
+      idSessao && /^[a-zA-Z0-9_-]{1,128}$/.test(idSessao)
+        ? `https://fixalog.app/v/${encodeURIComponent(idSessao)}`
+        : undefined;
+
+    const linhas = [
+      `${ehCritico ? "🚨" : "⚠️"} *[SEGURANÇA • ${origem}] ${tipoEvento}*`,
+      `• *Motivo:* ${motivo}`,
+      ...(idSessao ? [`• *Laudo:* \`${idSessao}\`${versao ? ` (v${versao})` : ""}`] : []),
+      ...(urlLaudo ? [`• *URL:* ${urlLaudo}`] : []),
+      ...(userId ? [`• *Autor:* \`${userId}\``] : []),
+      ...(denuncianteUserId ? [`• *Denunciante:* \`${denuncianteUserId}\``] : []),
+      ...(detalhes ? [`• *Detalhes:* ${detalhes}`] : []),
+    ];
+
+    return await despacharNotificacaoComFallback(
+      {
+        categoria: "incidentes_prod",
+        prioridadeNtfy: ehCritico ? 5 : 4,
+        assuntoFallback: `[ALERTA SEGURANÇA] ${tipoEvento} (${origem})`,
+        urlOrigem: urlLaudo,
+        texto: linhas.join("\n"),
+      },
+      env,
+    );
+  }
+
   // Rota estritamente interna invocada pelo Cron via CoordenadorAlertasDurableObject
   // (env.repositorioIssuesCoordenador jamais está presente no tráfego HTTP público da borda).
   if (caminho === ROTA_INTERNA_REPROCESSAR_ISSUE_SENTRY && env.repositorioIssuesCoordenador) {
@@ -3007,6 +3106,8 @@ export function sanitizarEventoProprioSentry(event: any): any {
     delete event.request.headers["cookie"];
     delete event.request.headers["sentry-hook-signature"];
     delete event.request.headers["x-hub-signature-256"];
+    delete event.request.headers["cf-access-client-secret"];
+    delete event.request.headers["x-api-key"];
   }
   return event;
 }

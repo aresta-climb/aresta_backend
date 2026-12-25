@@ -17,6 +17,18 @@ export interface MaterialAnexoXhtml {
   prefixoInternoOebps?: string;
 }
 
+export const SCRIPT_LAUDO_PUBLICO =
+  '(function(){var b=document.getElementById("btn-exportar-pdf");if(b){b.addEventListener("click",function(){window.print();});}if(window.location.search.indexOf("print=1")!==-1){window.addEventListener("load",function(){window.print();});}})();';
+
+export const SCRIPT_EM_ANALISE_LAUDO =
+  'setInterval(function(){fetch(window.location.href,{cache:"no-store"}).then(function(r){if(r.status===200||r.status===451){window.location.reload();}}).catch(function(){});},2500);';
+
+export const CABECALHO_CSP_LAUDO_PUBLICO =
+  "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; img-src 'self' data:; media-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'sha256-quPxUdF7r7d59WAd4DpTAa6lG4qy771i5jzc2siZuTI='";
+
+export const CABECALHO_CSP_EM_ANALISE =
+  "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; style-src 'self' 'unsafe-inline'; script-src 'sha256-5sse67SQQvw8tflvE9cdeMpZXkIK/xA6dtSLIMPNTR8='";
+
 function escaparHtml(texto: string): string {
   return texto
     .replace(/&/g, "&amp;")
@@ -24,6 +36,105 @@ function escaparHtml(texto: string): string {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
+}
+
+function ehUrlSeguraParaAtributo(valorBruto: string): boolean {
+  const limpo = valorBruto.replace(/[\u0000-\u0020]+/g, "").trim();
+  if (!limpo) return false;
+  const lower = limpo.toLowerCase();
+  if (
+    lower.startsWith("/") ||
+    lower.startsWith("#") ||
+    lower.startsWith("https://") ||
+    lower.startsWith("http://") ||
+    lower.startsWith("mailto:")
+  ) {
+    return !lower.startsWith("//");
+  }
+  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[a-z0-9+/=]+$/i.test(limpo)) {
+    return true;
+  }
+  // Caminhos relativos sem esquema (sem ":" antes de "/")
+  const idxDoisPontos = lower.indexOf(":");
+  const idxBarra = lower.indexOf("/");
+  return idxDoisPontos === -1 || (idxBarra !== -1 && idxBarra < idxDoisPontos);
+}
+
+/**
+ * Sanitiza fragmentos XHTML extraídos de pacotes `.epub` de terceiros antes da renderização
+ * em `fixalog.app/v/:id`, bloqueando Stored XSS (tags executáveis, manipuladores `on*`,
+ * comentários condicionais e esquemas perigosos como `javascript:` / `vbscript:` / `data:text/html`).
+ */
+export function sanitizarHtmlLaudo(html: string): string {
+  let limpo = html;
+
+  // 1. Remove comentários HTML (evita diferenciais de parser)
+  limpo = limpo.replace(/<!--[\s\S]*?-->/g, "");
+
+  // 2. Remove blocos completos de tags perigosas ou interativas ativas (múltiplas passadas contra aninhamento)
+  const regexTagsComCorpo =
+    /<\s*(script|style|iframe|object|embed|svg|math|template|noscript|form|textarea|select|button|option|applet|frameset|frame)\b[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi;
+  let anterior = "";
+  while (limpo !== anterior) {
+    anterior = limpo;
+    limpo = limpo.replace(regexTagsComCorpo, "");
+  }
+
+  // 3. Remove tags soltas / self-closing perigosas remanescentes
+  limpo = limpo.replace(
+    /<\s*\/?\s*(script|style|iframe|object|embed|svg|math|template|noscript|form|input|textarea|select|button|option|link|meta|base|applet|frameset|frame)\b[^>]*>/gi,
+    "",
+  );
+
+  // 4. Remove atributos de evento inline (on*) e atributos perigosos (srcdoc, formaction, action, xlink:href)
+  limpo = limpo.replace(
+    /\s+(?:on[a-z0-9_-]+|srcdoc|formaction|action|xlink:href)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi,
+    "",
+  );
+
+  // 5. Sanitiza URLs em href, src, poster e data
+  limpo = limpo.replace(
+    /\b(href|src|poster)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi,
+    (_m, attr: string, v1?: string, v2?: string, v3?: string) => {
+      const valor = v1 ?? v2 ?? v3 ?? "";
+      if (!ehUrlSeguraParaAtributo(valor)) {
+        return "";
+      }
+      return `${attr}="${escaparHtml(valor)}"`;
+    },
+  );
+
+  return limpo;
+}
+
+/**
+ * Sanitiza CSS extraído de `OEBPS/estilo.css` para impedir escape de `</style>`,
+ * importações externas (`@import`), `expression(...)` e URLs executáveis/externas.
+ */
+export function sanitizarCssLaudo(css: string): string {
+  return css
+    .replace(/<\/?\s*style\b[^>]*>/gi, "")
+    .replace(/<\s*script\b[\s\S]*?<\s*\/\s*script\s*>/gi, "")
+    .replace(/@(?:import|charset)\b[^;\n]*;?/gi, "")
+    .replace(/expression\s*\([^)]*\)/gi, "none")
+    .replace(/(?:-moz-binding|behavior)\s*:[^;\n}]*;?/gi, "")
+    .replace(
+      /url\s*\(\s*(['"]?)\s*(?:javascript:|vbscript:|data:|https?:|\/\/)[^)]*\)/gi,
+      "none",
+    );
+}
+
+/**
+ * Serializa JSON-LD escapando `<`, `>`, `&` e separadores de linha Unicode para impedir
+ * breakout do elemento `<script type="application/ld+json">`.
+ */
+export function serializarJsonLdSeguro(dados: unknown): string {
+  return JSON.stringify(dados)
+    .replace(/</g, "\\u003c")
+    .replace(/>/g, "\\u003e")
+    .replace(/&/g, "\\u0026")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
 }
 
 function obterNomeProtocoloAmigavel(
@@ -123,6 +234,7 @@ export function reescreverCaminhosMidiaXhtml(params: {
 
 /**
  * Renderiza a página pública HTML5 de visualização do laudo (`GET /v/:id`) com:
+ * - Sanitização estrita de XHTML, CSS e JSON-LD contra Stored XSS
  * - Meta tags OpenGraph (`og:title`, `og:description`, `og:image`, `og:url`) para preview rico no WhatsApp
  * - Barra superior de verificação criptográfica (XML-DSig ECDSA P-256 + OpenPubkey OIDC +
  *   histórico da chave pública e contagem em tempo real de laudos assinados no D1)
@@ -157,9 +269,12 @@ export function renderizarPaginaPublicaLaudo(params: {
     versao: versaoExibida.versao,
   });
 
-  // Extrai o conteúdo interno de <body>...</body> se presente
+  // Extrai o conteúdo interno de <body>...</body> se presente e sanitiza contra Stored XSS
   const matchBody = xhtmlReescrito.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
-  const corpoRelatorio = matchBody ? matchBody[1] : xhtmlReescrito;
+  const corpoRelatorio = sanitizarHtmlLaudo(
+    matchBody ? matchBody[1] : xhtmlReescrito,
+  );
+  const cssSeguro = sanitizarCssLaudo(cssOriginal);
 
   const provedorOidc = (chaveInfo?.provedor_oidc ?? "google").toUpperCase();
   const fpCurto = versaoExibida.fingerprint_chave.slice(0, 16);
@@ -207,14 +322,16 @@ export function renderizarPaginaPublicaLaudo(params: {
         const matchBodyMat = reescritoMat.match(
           /<body[^>]*>([\s\S]*?)<\/body>/i,
         );
-        const corpoMat = matchBodyMat ? matchBodyMat[1] : reescritoMat;
+        const corpoMat = sanitizarHtmlLaudo(
+          matchBodyMat ? matchBodyMat[1] : reescritoMat,
+        );
         return `<article class="ficha-material-anexo" data-material-id="${escaparHtml(mat.idMaterial)}">${corpoMat}</article>`;
       })
       .join("\n    ")}
   </section>`
       : "";
 
-  const jsonLd = JSON.stringify({
+  const jsonLd = serializarJsonLdSeguro({
     "@context": "https://schema.org",
     "@type": "TechArticle",
     headline: laudo.titulo,
@@ -244,7 +361,7 @@ export function renderizarPaginaPublicaLaudo(params: {
   <meta name="twitter:card" content="summary_large_image" />${metaOgImage}
   <script type="application/ld+json">${jsonLd}</script>
   <style>
-    ${cssOriginal}
+    ${cssSeguro}
     .barra-verificacao-fixalog {
       background: #121814;
       color: #e8f5e9;
@@ -342,18 +459,12 @@ export function renderizarPaginaPublicaLaudo(params: {
     <div class="acoes-laudo">
       <span>Chave ECDSA: <code>${escaparHtml(fpCurto)}…</code> (desde ${escaparHtml(dataChave)}) • <strong>${totalLaudosAssinadosPelaChave} laudo(s) assinado(s) por esta chave</strong></span>
       <a href="/v/${idSessaoUrl}/epub?v=${versaoExibida.versao}">Baixar .epub Assinado</a>
-      <button type="button" class="acao-secundaria-pdf" onclick="window.print()">Exportar PDF / Imprimir</button>
+      <button type="button" id="btn-exportar-pdf" class="acao-secundaria-pdf">Exportar PDF / Imprimir</button>
     </div>
   </header>
   ${corpoRelatorio}
   ${secaoMateriaisAnexos}
-  <script>
-    if (window.location.search.indexOf("print=1") !== -1) {
-      window.addEventListener("load", function () {
-        window.print();
-      });
-    }
-  </script>
+  <script>${SCRIPT_LAUDO_PUBLICO}</script>
 </body>
 </html>`;
 }
@@ -458,17 +569,7 @@ export function renderizarPaginaEmAnaliseLaudo(params: {
       Autor verificado: <strong>${escaparHtml(versaoExibida.nome_mantenedor)}</strong>${clubeTexto}
     </div>
   </main>
-  <script>
-    setInterval(function () {
-      fetch(window.location.href, { cache: "no-store" })
-        .then(function (res) {
-          if (res.status === 200 || res.status === 451) {
-            window.location.reload();
-          }
-        })
-        .catch(function () {});
-    }, 2500);
-  </script>
+  <script>${SCRIPT_EM_ANALISE_LAUDO}</script>
 </body>
 </html>`;
 }

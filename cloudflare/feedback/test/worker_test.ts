@@ -88,7 +88,7 @@ Deno.test("feedback-gateway: repassa anexo com streaming, CORS e cache imutavel"
   };
 
   const req = new Request(
-    "https://feedback.arestaclimb.com/anexos/uuid-123/screenshot.png",
+    "https://feedback.arestaclimb.com/anexos/e70d7e05-c998-4100-9091-cb5275a34833/screenshot.png",
     {
       headers: { "if-none-match": '"hash-12345"' },
     }
@@ -98,10 +98,15 @@ Deno.test("feedback-gateway: repassa anexo com streaming, CORS e cache imutavel"
   assertEquals(res.status, 200);
   assertEquals(
     urlChamada,
-    "https://yzkhiaoqtxvvcyyuwmqg.supabase.co/storage/v1/object/public/feedback_anexos/uuid-123/screenshot.png"
+    "https://yzkhiaoqtxvvcyyuwmqg.supabase.co/storage/v1/object/public/feedback_anexos/e70d7e05-c998-4100-9091-cb5275a34833/screenshot.png"
   );
   assertEquals(headerIfNoneMatchEnviado, '"hash-12345"');
   assertEquals(res.headers.get("Access-Control-Allow-Origin"), "*");
+  assertEquals(res.headers.get("X-Content-Type-Options"), "nosniff");
+  assertEquals(
+    res.headers.get("Content-Security-Policy"),
+    "default-src 'none'; sandbox",
+  );
   assertEquals(
     res.headers.get("Cache-Control"),
     "public, max-age=31536000, s-maxage=31536000, immutable"
@@ -140,7 +145,7 @@ Deno.test("feedback-gateway: retorna resposta direto da Cache API sem consultar 
   });
 
   try {
-    const req = new Request("https://feedback.arestaclimb.com/anexos/uuid-hit/arquivo.txt");
+    const req = new Request("https://feedback.arestaclimb.com/anexos/e70d7e05-c998-4100-9091-cb5275a34833/screenshot.webp");
     const res = await processarRequisicao(req);
 
     assertEquals(res.status, 200);
@@ -190,7 +195,7 @@ Deno.test("feedback-gateway: grava no Edge Cache via ctx.waitUntil se nao estive
   };
 
   try {
-    const req = new Request("https://feedback.arestaclimb.com/anexos/uuid-miss/arquivo.txt");
+    const req = new Request("https://feedback.arestaclimb.com/anexos/e70d7e05-c998-4100-9091-cb5275a34833/indice.binarypb");
     const res = await processarRequisicao(req, {}, ctxFake);
 
     assertEquals(res.status, 200);
@@ -211,7 +216,7 @@ Deno.test("feedback-gateway: retorna 502 e reporta ao Sentry se o fetch para o s
     return Promise.reject(new Error("Conexao recusada na origem"));
   };
 
-  const req = new Request("https://feedback.arestaclimb.com/anexos/uuid-123/screenshot.png");
+  const req = new Request("https://feedback.arestaclimb.com/anexos/e70d7e05-c998-4100-9091-cb5275a34833/screenshot.png");
   const res = await processarRequisicao(req, {
     SENTRY_DSN: "https://pub@o1.ingest.sentry.io/1",
     relatorSentry: relatorFake,
@@ -232,4 +237,18 @@ Deno.test("feedback-gateway: retorna 404 para rotas desconhecidas", async () => 
   const res = await processarRequisicao(req);
 
   assertEquals(res.status, 404);
+});
+
+Deno.test("feedback-gateway: bloqueia path traversal, non-UUID e arquivos nao permitidos em /anexos/* com 400", async () => {
+  for (const caminhoInvalido of [
+    "/anexos/..%2Favatars/foto.png",
+    "/anexos/nao-eh-uuid/screenshot.png",
+    "/anexos/e70d7e05-c998-4100-9091-cb5275a34833/malicioso.html",
+    "/anexos/e70d7e05-c998-4100-9091-cb5275a34833/sub/screenshot.png",
+  ]) {
+    const res = await processarRequisicao(
+      new Request(`https://feedback.arestaclimb.com${caminhoInvalido}`),
+    );
+    assertEquals(res.status, 400);
+  }
 });

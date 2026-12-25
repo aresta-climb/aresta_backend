@@ -3,7 +3,7 @@
 
 import { expect } from "jsr:@std/expect";
 import { GerenciadorSessao } from "../src/gerenciador_sessao.ts";
-import worker, { gerenciador } from "../src/index.ts";
+import worker, { gerenciador, sanitizarEventoSentryPrevia } from "../src/index.ts";
 import { registrarInicioSessao, registrarFimSessao, obterQuantidadeSessoesAtivasBanco } from "../src/cliente_auditoria_supabase.ts";
 import { validarTokenJwt, decodificarPayloadJwt, extrairJwtDeCabecalho } from "../src/validador_jwt.ts";
 
@@ -341,6 +341,9 @@ Deno.test("Worker HTTP - POST /sessoes deve criar sessão gerando código no ser
   expect(json.codigo_formatado).toBe(`${json.codigo.substring(0, 4)}-${json.codigo.substring(4)}`);
   expect(json.url_previa).toBe(`https://previa.arestaclimb.com/${json.codigo_formatado}`);
   expect(json.ws_url).toContain(`sessao=${json.codigo}`);
+  expect(json.ws_url).toContain("ticket=");
+  expect(json.ws_url).not.toContain("token=");
+  expect(json.ws_url).not.toContain(jwt);
 
   const sessaoMemoria = gerenciador.obterSessao(json.codigo);
   expect(sessaoMemoria).toBeDefined();
@@ -380,30 +383,51 @@ Deno.test("Worker HTTP - GET /ws deve validar posse de sessão e rejeitar usuár
   const jsonPost = (await resPost.json()) as any;
   const codigo = jsonPost.codigo;
 
-  // 2. Tentar conectar /ws com token inválido -> 401
-  const reqTokenInvalido = new Request(`https://previa.arestaclimb.com/ws?sessao=qualquer1&token=invalido_123`, {
+  // 2. Tentar conectar /ws com JWT na query string (?token=) -> 401 (corte limpo)
+  const reqTokenQuery = new Request(`https://previa.arestaclimb.com/ws?sessao=${codigo}&token=${jwtDono}`, {
     headers: { Upgrade: "websocket" },
+  });
+  const resTokenQuery = await worker.fetch(reqTokenQuery, mockEnv);
+  expect(resTokenQuery.status).toBe(401);
+
+  // 2b. Tentar conectar /ws com header Authorization invalido -> 401
+  const reqTokenInvalido = new Request(`https://previa.arestaclimb.com/ws?sessao=qualquer1`, {
+    headers: { Upgrade: "websocket", Authorization: "Bearer invalido_123" },
   });
   const resTokenInvalido = await worker.fetch(reqTokenInvalido, mockEnv);
   expect(resTokenInvalido.status).toBe(401);
 
-  // 3. Tentar conectar /ws sem token JWT -> 401
+  // 3. Tentar conectar /ws sem token nem ticket -> 401
   const reqSemToken = new Request(`https://previa.arestaclimb.com/ws?sessao=${codigo}`, {
     headers: { Upgrade: "websocket" },
   });
   const resSemToken = await worker.fetch(reqSemToken, mockEnv);
   expect(resSemToken.status).toBe(401);
 
-  // 4. Tentar conectar /ws com token de OUTRO usuário -> 403 Forbidden
-  const reqInvasor = new Request(`https://previa.arestaclimb.com/ws?sessao=${codigo}&token=${jwtInvasor}`, {
-    headers: { Upgrade: "websocket" },
+  // 4. Tentar conectar /ws com Authorization de OUTRO usuário -> 403 Forbidden
+  const reqInvasor = new Request(`https://previa.arestaclimb.com/ws?sessao=${codigo}`, {
+    headers: { Upgrade: "websocket", Authorization: `Bearer ${jwtInvasor}` },
   });
   const resInvasor = await worker.fetch(reqInvasor, mockEnv);
   expect(resInvasor.status).toBe(403);
 
-  // 5. Conectar com o token do DONO -> 101 Switching Protocols
-  const reqDono = new Request(`https://previa.arestaclimb.com/ws?sessao=${codigo}&token=${jwtDono}`, {
+  // 5. Conectar usando o ticket de uso único emitido em ws_url -> 101 Switching Protocols; reuso do mesmo ticket -> 401
+  const wsUrlHttp = String(jsonPost.ws_url).replace(/^wss:\/\//, "https://");
+  const reqTicket1 = new Request(wsUrlHttp, {
     headers: { Upgrade: "websocket" },
+  });
+  const resTicket1 = await worker.fetch(reqTicket1, mockEnv);
+  expect(resTicket1.status).toBe(101);
+
+  const reqTicketReplay = new Request(wsUrlHttp, {
+    headers: { Upgrade: "websocket" },
+  });
+  const resTicketReplay = await worker.fetch(reqTicketReplay, mockEnv);
+  expect(resTicketReplay.status).toBe(401);
+
+  // 6. Reconectar com o header Authorization: Bearer do DONO -> 101 Switching Protocols
+  const reqDono = new Request(`https://previa.arestaclimb.com/ws?sessao=${codigo}`, {
+    headers: { Upgrade: "websocket", Authorization: `Bearer ${jwtDono}` },
   });
   const resDono = await worker.fetch(reqDono, mockEnv);
   expect(resDono.status).toBe(101);
@@ -570,8 +594,8 @@ Deno.test("Worker HTTP - deve rotear requisições via env.SESSAO_DO quando conf
   expect(chamadasStub[0]).toContain("codigo_reservado=");
 
   // 2. GET /ws?sessao=k9x2p83a
-  const reqWs = new Request(`https://previa.arestaclimb.com/ws?sessao=k9x2p83a&token=${jwt}`, {
-    headers: { Upgrade: "websocket" },
+  const reqWs = new Request(`https://previa.arestaclimb.com/ws?sessao=k9x2p83a`, {
+    headers: { Upgrade: "websocket", Authorization: `Bearer ${jwt}` },
   });
   const resWs = await worker.fetch(reqWs, mockEnv);
   expect(resWs.status).toBe(200);
@@ -847,8 +871,8 @@ Deno.test("Worker HTTP - Tratamento completo de mensagens e eventos no túnel /w
     gerenciadorPersonalizado: gm,
   };
 
-  const req = new Request(`https://previa.arestaclimb.com/ws?sessao=msg12345&token=${jwt}`, {
-    headers: { Upgrade: "websocket" },
+  const req = new Request(`https://previa.arestaclimb.com/ws?sessao=msg12345`, {
+    headers: { Upgrade: "websocket", Authorization: `Bearer ${jwt}` },
   });
   const res = await worker.fetch(req, mockEnv);
   expect(res.status).toBe(101);
@@ -967,9 +991,9 @@ Deno.test("Contrato de Integração - Túnel deve sobreviver a desconexões do c
   // Simula reinício do Worker: O gerenciador de sessões começa VAZIO (sem POST /sessoes prévio)
   expect(gm.obterSessao("reconv12")).toBeUndefined();
 
-  // 1. Editor conecta diretamente em /ws com token JWT válido -> O servidor DEVE auto-recuperar a sessão
-  const reqWs = new Request(`https://previa.arestaclimb.com/ws?sessao=reconv12&token=${jwt}`, {
-    headers: { Upgrade: "websocket" },
+  // 1. Editor conecta diretamente em /ws com Authorization: Bearer JWT válido -> O servidor DEVE auto-recuperar a sessão
+  const reqWs = new Request(`https://previa.arestaclimb.com/ws?sessao=reconv12`, {
+    headers: { Upgrade: "websocket", Authorization: `Bearer ${jwt}` },
   });
   const resWs = await worker.fetch(reqWs, mockEnv);
   expect(resWs.status).toBe(101); // 101 Switching Protocols
@@ -1008,8 +1032,8 @@ Deno.test("Worker HTTP - GET /ws deve auto-recriar sessão quando ela não exist
 
   expect(gm.obterSessao("novosess1")).toBeUndefined();
 
-  const req = new Request(`https://previa.arestaclimb.com/ws?sessao=novosess1&token=${jwt}`, {
-    headers: { Upgrade: "websocket" },
+  const req = new Request(`https://previa.arestaclimb.com/ws?sessao=novosess1`, {
+    headers: { Upgrade: "websocket", Authorization: `Bearer ${jwt}` },
   });
   const res = await worker.fetch(req, mockEnv);
   expect(res.status).toBe(101);
@@ -1372,10 +1396,10 @@ Deno.test("SessaoDurableObject - deve persistir metadados sanitizados do frame W
   expect(resPost.status).toBe(201);
   expect(storageMap.get("sessao_meta:wsdo918a")?.metadados?.urlLocal).toBeUndefined();
 
-  // 2. Editor conecta via /ws e envia frame "registro" com IP RFC-1918 válido e barra final opcional
+  // 2. Editor conecta via /ws com Authorization: Bearer e envia frame "registro" com IP RFC-1918 válido e barra final opcional
   const resWs = await doInstancia.fetch(
-    new Request(`https://previa.arestaclimb.com/ws?sessao=wsdo918a&token=${jwt}`, {
-      headers: { Upgrade: "websocket" },
+    new Request(`https://previa.arestaclimb.com/ws?sessao=wsdo918a`, {
+      headers: { Upgrade: "websocket", Authorization: `Bearer ${jwt}` },
     }),
   );
   expect(resWs.status).toBe(101);
@@ -1426,6 +1450,55 @@ Deno.test("SessaoDurableObject - deve persistir metadados sanitizados do frame W
   expect(jsonLimpo.ipLocal).toBeNull();
   expect(jsonLimpo.portaLocal).toBeNull();
   expect(jsonLimpo.urlLocal).toBeNull();
+});
+
+Deno.test("Segurança Prévia - rejeita códigos inválidos antes de instanciar DO/HTML, aplica headers de segurança e redacta token/ticket no Sentry", async () => {
+  let doAcionado = false;
+  const mockEnv = {
+    SESSAO_DO: {
+      idFromName: () => {
+        doAcionado = true;
+        return "id";
+      },
+      get: () => ({ fetch: () => new Response("ok") }),
+    },
+  };
+
+  // 1. Código malicioso com XSS / caracteres inválidos -> 400 sem acionar DO
+  const resXss = await worker.fetch(
+    new Request("https://previa.arestaclimb.com/%22%3E%3Cscript%3Ealert(1)%3C/script%3E"),
+    mockEnv as any,
+  );
+  expect(resXss.status).toBe(400);
+  expect(doAcionado).toBe(false);
+
+  // 2. Landing page válida inclui headers de segurança (CSP, nosniff, DENY, no-referrer)
+  const resOk = await worker.fetch(new Request("https://previa.arestaclimb.com/k9x2-p83a"));
+  expect(resOk.status).toBe(200);
+  expect(resOk.headers.get("X-Content-Type-Options")).toBe("nosniff");
+  expect(resOk.headers.get("X-Frame-Options")).toBe("DENY");
+  expect(resOk.headers.get("Referrer-Policy")).toBe("no-referrer");
+  expect(resOk.headers.get("Content-Security-Policy")).toContain("object-src 'none'");
+
+  // 3. Sentry beforeSend sanitiza Authorization + token/ticket da URL e query_string
+  const eventoSanitizado = sanitizarEventoSentryPrevia({
+    request: {
+      url: "https://previa.arestaclimb.com/ws?sessao=k9x2p83a&token=jwt_secreto&ticket=tic_secreto",
+      query_string: "sessao=k9x2p83a&token=jwt_secreto&ticket=tic_secreto",
+      headers: {
+        authorization: "Bearer segredo",
+        cookie: "sid=123",
+        "x-api-key": "chave",
+        "user-agent": "ArestaEditor",
+      },
+    },
+  });
+  expect(eventoSanitizado.request.headers.authorization).toBeUndefined();
+  expect(eventoSanitizado.request.headers["user-agent"]).toBe("ArestaEditor");
+  expect(eventoSanitizado.request.url).not.toContain("jwt_secreto");
+  expect(eventoSanitizado.request.url).not.toContain("tic_secreto");
+  expect(eventoSanitizado.request.query_string).not.toContain("jwt_secreto");
+  expect(eventoSanitizado.request.query_string).not.toContain("tic_secreto");
 });
 
 

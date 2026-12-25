@@ -26,12 +26,12 @@ jobs:
     timeout-minutes: 10
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
 
       - name: Setup Deno
-        uses: denoland/setup-deno@v2
+        uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
         with:
           deno-version: v2.x
 
@@ -51,7 +51,7 @@ jobs:
           docker run --rm \
             -e OPEN_METEO_PROXY_TOKEN=token-validacao-ci \
             -v "$PWD/gcp/vm-servicos/Caddyfile:/etc/caddy/Caddyfile:ro" \
-            caddy:2-alpine caddy validate --config /etc/caddy/Caddyfile
+            caddy:2.11.9-alpine caddy validate --config /etc/caddy/Caddyfile
 
   deploy:
     name: Atualizar VM GCP via IAP Tunnel
@@ -68,7 +68,7 @@ jobs:
       GCP_VM_APP_DIR: ${{ vars.GCP_VM_APP_DIR || '/opt/aresta-vm-servicos' }}
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Verificar Segredos Obrigatórios de Deploy GCP
         run: |
@@ -80,13 +80,13 @@ jobs:
           done
 
       - name: Autenticar no Google Cloud (Workload Identity Federation)
-        uses: google-github-actions/auth@v2
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
         with:
           workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
 
       - name: Configurar Google Cloud SDK
-        uses: google-github-actions/setup-gcloud@v2
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
         with:
           project_id: ${{ secrets.GCP_PROJECT_ID }}
 

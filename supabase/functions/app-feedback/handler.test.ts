@@ -122,7 +122,7 @@ Deno.test("app-feedback: despacha issue para a API do GitHub com labels e títul
   formData.append(
     "metadata",
     JSON.stringify({
-      feedbackId: "croqui-uuid-123",
+      feedbackId: "11111111-1111-4111-8111-111111111111",
       tipo_feedback: "croqui",
       croqui_id: "br_mg_igarape_pedra_grande",
       modo_acesso_croqui: "online",
@@ -189,14 +189,14 @@ Deno.test("app-feedback: despacha issue para a API do GitHub com labels e títul
   // Link restrito para o Supabase Dashboard deve constar no corpo usando o gateway canônico
   assertEquals(
     githubPayload.body.includes(
-      "https://feedback.arestaclimb.com/diagnostico/croqui-uuid-123"
+      "https://feedback.arestaclimb.com/diagnostico/11111111-1111-4111-8111-111111111111"
     ),
     true
   );
 
   // Validação da persistência protegida no Supabase
   assertEquals(supabaseDiagnosticosPayload !== null, true);
-  assertEquals(supabaseDiagnosticosPayload.id, "croqui-uuid-123");
+  assertEquals(supabaseDiagnosticosPayload.id, "11111111-1111-4111-8111-111111111111");
   assertEquals(supabaseDiagnosticosPayload.tipo_feedback, "croqui");
   assertEquals(supabaseDiagnosticosPayload.croqui_id, "br_mg_igarape_pedra_grande");
   assertEquals(supabaseDiagnosticosPayload.modo_acesso_croqui, "online");
@@ -250,7 +250,7 @@ Deno.test("app-feedback: despacha issue para aresta_app quando categoria e app",
   formData.append(
     "metadata",
     JSON.stringify({
-      feedbackId: "app-uuid-999",
+      feedbackId: "22222222-2222-4222-8222-222222222222",
       tipo_feedback: "app",
       os: "ios",
       appVersion: "1.2.0",
@@ -334,7 +334,7 @@ Deno.test("app-feedback: retorna 503 se o GitHub falhar e remove trava de idempo
 
   const formData = new FormData();
   formData.append("description", "Teste falha github");
-  formData.append("metadata", JSON.stringify({ feedbackId: "rollback-uuid-gh" }));
+  formData.append("metadata", JSON.stringify({ feedbackId: "33333333-3333-4333-8333-333333333333" }));
 
   const req = new Request("http://localhost", { method: "POST", body: formData });
   const res = await handleRequest(req);
@@ -394,7 +394,7 @@ Deno.test("app-feedback: faz upload de screenshot, indice_file e croqui_file par
   formData.append(
     "metadata",
     JSON.stringify({
-      feedbackId: "anexos-uuid-777",
+      feedbackId: "44444444-4444-4444-8444-444444444444",
       tipo_feedback: "croqui",
       croqui_id: "br_mg_sabara_pedra_rachada",
       os: "android",
@@ -424,31 +424,31 @@ Deno.test("app-feedback: faz upload de screenshot, indice_file e croqui_file par
 
   // Verifica que os 3 uploads foram realizados para o Supabase Storage
   assertEquals(storageUploads.length, 3);
-  const screenshotKey = storageUploads.find((u) => u.includes("anexos-uuid-777/screenshot.png"));
+  const screenshotKey = storageUploads.find((u) => u.includes("44444444-4444-4444-8444-444444444444/screenshot.png"));
   assertEquals(screenshotKey !== undefined, true);
   assertEquals(storageContentTypes[screenshotKey!], "image/png");
-  assertEquals(storageUploads.some((u) => u.includes("anexos-uuid-777/indice.binarypb")), true);
-  assertEquals(storageUploads.some((u) => u.includes("anexos-uuid-777/compilado.binarypb")), true);
+  assertEquals(storageUploads.some((u) => u.includes("44444444-4444-4444-8444-444444444444/indice.binarypb")), true);
+  assertEquals(storageUploads.some((u) => u.includes("44444444-4444-4444-8444-444444444444/compilado.binarypb")), true);
 
   // Valida que o corpo da issue no GitHub contém o preview da imagem e os links diretos para download via gateway canônico
   assertEquals(githubPayload !== null, true);
   assertEquals(githubPayload.body.includes("### Captura de Tela"), true);
   assertEquals(
     githubPayload.body.includes(
-      "https://feedback.arestaclimb.com/anexos/anexos-uuid-777/screenshot.png"
+      "https://feedback.arestaclimb.com/anexos/44444444-4444-4444-8444-444444444444/screenshot.png"
     ),
     true
   );
   assertEquals(githubPayload.body.includes("### Arquivos de Auditoria (Download Direto)"), true);
   assertEquals(
     githubPayload.body.includes(
-      "[📥 Baixar indice.binarypb](https://feedback.arestaclimb.com/anexos/anexos-uuid-777/indice.binarypb)"
+      "[📥 Baixar indice.binarypb](https://feedback.arestaclimb.com/anexos/44444444-4444-4444-8444-444444444444/indice.binarypb)"
     ),
     true
   );
   assertEquals(
     githubPayload.body.includes(
-      "[📥 Baixar compilado.binarypb](https://feedback.arestaclimb.com/anexos/anexos-uuid-777/compilado.binarypb)"
+      "[📥 Baixar compilado.binarypb](https://feedback.arestaclimb.com/anexos/44444444-4444-4444-8444-444444444444/compilado.binarypb)"
     ),
     true
   );
@@ -457,15 +457,15 @@ Deno.test("app-feedback: faz upload de screenshot, indice_file e croqui_file par
   assertEquals(supabaseDiagnosticosPayload !== null, true);
   assertEquals(
     supabaseDiagnosticosPayload.screenshot_url,
-    "https://feedback.arestaclimb.com/anexos/anexos-uuid-777/screenshot.png"
+    "https://feedback.arestaclimb.com/anexos/44444444-4444-4444-8444-444444444444/screenshot.png"
   );
   assertEquals(
     supabaseDiagnosticosPayload.indice_url,
-    "https://feedback.arestaclimb.com/anexos/anexos-uuid-777/indice.binarypb"
+    "https://feedback.arestaclimb.com/anexos/44444444-4444-4444-8444-444444444444/indice.binarypb"
   );
   assertEquals(
     supabaseDiagnosticosPayload.croqui_url,
-    "https://feedback.arestaclimb.com/anexos/anexos-uuid-777/compilado.binarypb"
+    "https://feedback.arestaclimb.com/anexos/44444444-4444-4444-8444-444444444444/compilado.binarypb"
   );
 
   globalThis.fetch = originalFetch;
@@ -500,7 +500,7 @@ Deno.test("app-feedback: em produção (yzkhiaoqtxvvcyyuwmqg), utiliza fallback 
 
   const formData = new FormData();
   formData.append("description", "Teste em produção com fallback direto");
-  formData.append("metadata", JSON.stringify({ feedbackId: "prod-uuid-123" }));
+  formData.append("metadata", JSON.stringify({ feedbackId: "55555555-5555-4555-8555-555555555555" }));
 
   const req = new Request("http://localhost", { method: "POST", body: formData });
   const res = await handleRequest(req);
@@ -509,7 +509,7 @@ Deno.test("app-feedback: em produção (yzkhiaoqtxvvcyyuwmqg), utiliza fallback 
   assertEquals(githubPayload !== null, true);
   assertEquals(
     githubPayload.body.includes(
-      "https://supabase.com/dashboard/project/yzkhiaoqtxvvcyyuwmqg/editor/42715?filter=id%3Aeq%3Aprod-uuid-123"
+      "https://supabase.com/dashboard/project/yzkhiaoqtxvvcyyuwmqg/editor/42715?filter=id%3Aeq%3A55555555-5555-4555-8555-555555555555"
     ),
     true
   );
@@ -565,7 +565,7 @@ Deno.test("app-feedback: faz upload de screenshot WebP com content-type image/we
   formData.append(
     "metadata",
     JSON.stringify({
-      feedbackId: "webp-uuid-888",
+      feedbackId: "66666666-6666-4666-8666-666666666666",
       tipo_feedback: "app",
       os: "android",
       appVersion: "0.5.2-dev",
@@ -581,7 +581,7 @@ Deno.test("app-feedback: faz upload de screenshot WebP com content-type image/we
   assertEquals(res.status, 200);
 
   // Verifica que o arquivo foi salvo com extensão .webp e content-type image/webp
-  const screenshotKey = storageUploads.find((u) => u.includes("webp-uuid-888/screenshot.webp"));
+  const screenshotKey = storageUploads.find((u) => u.includes("66666666-6666-4666-8666-666666666666/screenshot.webp"));
   assertEquals(screenshotKey !== undefined, true);
   assertEquals(storageContentTypes[screenshotKey!], "image/webp");
 
@@ -589,7 +589,7 @@ Deno.test("app-feedback: faz upload de screenshot WebP com content-type image/we
   assertEquals(githubPayload !== null, true);
   assertEquals(
     githubPayload.body.includes(
-      "https://feedback.arestaclimb.com/anexos/webp-uuid-888/screenshot.webp"
+      "https://feedback.arestaclimb.com/anexos/66666666-6666-4666-8666-666666666666/screenshot.webp"
     ),
     true
   );
@@ -635,7 +635,7 @@ Deno.test("app-feedback: despacha issue para croqui com id longo truncando a lab
   formData.append(
     "metadata",
     JSON.stringify({
-      feedbackId: "croqui-long-uuid",
+      feedbackId: "77777777-7777-4777-8777-777777777777",
       tipo_feedback: "croqui",
       croqui_id: "br_mg_santa_luzia_morro_do_carrapato_setor_covide",
       os: "android",
@@ -693,7 +693,7 @@ Deno.test("app-feedback: realiza retentativa automática sem labels se o GitHub 
   formData.append(
     "metadata",
     JSON.stringify({
-      feedbackId: "fallback-422-uuid",
+      feedbackId: "88888888-8888-4888-8888-888888888888",
       tipo_feedback: "app",
     })
   );
@@ -745,7 +745,7 @@ Deno.test("app-feedback: realiza fallback gracioso ao inserir diagnóstico se co
   formData.append(
     "metadata",
     JSON.stringify({
-      feedbackId: "fallback-col-uuid",
+      feedbackId: "99999999-9999-4999-8999-999999999999",
       tipo_feedback: "app",
       submittedAt: "05 de outubro de 2026",
       submittedAtTimestamp: "2026-10-05T00:00:00Z",
@@ -820,13 +820,14 @@ Deno.test("app-feedback: reporta ao Sentry via RelatorSentryFake quando ocorre e
   assertEquals(relatorFake.eventos[0].servico, "supabase-app-feedback");
   assertEquals(relatorFake.eventos[0].mensagem.includes("Aresta Climb Bot"), true);
 
-  // Também reporta falhas de banco (processed_feedbacks e feedback_diagnosticos) sem abortar a abertura da issue no GitHub
+  // 2a. Erro não-23505 em processed_feedbacks falha fechado (503) e reporta ao Sentry sem acionar GitHub
   relatorFake.limpar();
   setCustomTokenProvider(() => Promise.resolve("gh-token"));
   Deno.env.set("SUPABASE_URL", "https://test-supabase.supabase.co");
   Deno.env.set("SUPABASE_SECRET_KEYS", JSON.stringify({ service_role: "test-key" }));
 
   const originalFetch = globalThis.fetch;
+  let githubChamadoEmErroIdempotencia = false;
   globalThis.fetch = async (url: string | URL | Request) => {
     const urlStr = url.toString();
     if (urlStr.includes("processed_feedbacks")) {
@@ -835,6 +836,27 @@ Deno.test("app-feedback: reporta ao Sentry via RelatorSentryFake quando ocorre e
         { status: 400, headers: { "Content-Type": "application/json" } },
       );
     }
+    if (urlStr.includes("api.github.com")) {
+      githubChamadoEmErroIdempotencia = true;
+    }
+    return new Response("[]", { status: 200 });
+  };
+
+  const formDataDb = new FormData();
+  formDataDb.append("description", "Teste falha banco supabase");
+  formDataDb.append("metadata", JSON.stringify({ feedbackId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", tipo_feedback: "app" }));
+  const resDb = await handleRequest(new Request("http://localhost/app-feedback", { method: "POST", body: formDataDb }), {
+    relatorSentry: relatorFake,
+  });
+  assertEquals(resDb.status, 503);
+  assertEquals(githubChamadoEmErroIdempotencia, false);
+  assertEquals(relatorFake.eventos.length, 1);
+  assertEquals(relatorFake.eventos[0].tags.etapa, "processed_feedbacks");
+
+  // 2b. Falha apenas em feedback_diagnosticos (após issue criada) reporta ao Sentry
+  relatorFake.limpar();
+  globalThis.fetch = async (url: string | URL | Request) => {
+    const urlStr = url.toString();
     if (urlStr.includes("feedback_diagnosticos")) {
       return new Response(
         JSON.stringify({ code: "42501", message: "permission denied for table feedback_diagnosticos" }),
@@ -850,16 +872,15 @@ Deno.test("app-feedback: reporta ao Sentry via RelatorSentryFake quando ocorre e
     return new Response("[]", { status: 200 });
   };
 
-  const formDataDb = new FormData();
-  formDataDb.append("description", "Teste falha banco supabase");
-  formDataDb.append("metadata", JSON.stringify({ feedbackId: "uuid-db-err", tipo_feedback: "app" }));
-  const resDb = await handleRequest(new Request("http://localhost/app-feedback", { method: "POST", body: formDataDb }), {
+  const formDataDiag = new FormData();
+  formDataDiag.append("description", "Teste falha diagnostico");
+  formDataDiag.append("metadata", JSON.stringify({ feedbackId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", tipo_feedback: "app" }));
+  const resDiag = await handleRequest(new Request("http://localhost/app-feedback", { method: "POST", body: formDataDiag }), {
     relatorSentry: relatorFake,
   });
-  assertEquals(resDb.status, 200);
-  assertEquals(relatorFake.eventos.length, 2);
-  assertEquals(relatorFake.eventos[0].tags.etapa, "processed_feedbacks");
-  assertEquals(relatorFake.eventos[1].tags.etapa, "feedback_diagnosticos");
+  assertEquals(resDiag.status, 200);
+  assertEquals(relatorFake.eventos.length, 1);
+  assertEquals(relatorFake.eventos[0].tags.etapa, "feedback_diagnosticos");
 
   globalThis.fetch = originalFetch;
   setCustomTokenProvider(null);
@@ -897,7 +918,7 @@ Deno.test("app-feedback: despacha issue para aresta-climb/fixalog quando app e f
     "metadata",
     JSON.stringify({
       app: "fixalog",
-      feedbackId: "fixalog-uuid-001",
+      feedbackId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
       categoria: "protocolo",
       tier_dispositivo: "intermediario",
       ram_gb: 8,
@@ -925,4 +946,64 @@ Deno.test("app-feedback: despacha issue para aresta-climb/fixalog quando app e f
   globalThis.fetch = originalFetch;
   setCustomTokenProvider(null);
   Deno.env.delete("SKIP_APP_CHECK_VERIFICATION");
+});
+
+Deno.test("app-feedback: rejeita feedbackId nao-UUID (path traversal), MIME HTML/SVG malicioso e anexo acima do limite", async () => {
+  resetRateLimits();
+  setCustomTokenProvider(() => Promise.resolve("gh-secret-token"));
+  Deno.env.set("SKIP_APP_CHECK_VERIFICATION", "true");
+  Deno.env.set("SUPABASE_URL", "https://test-supabase.supabase.co");
+  Deno.env.set("SUPABASE_SECRET_KEYS", JSON.stringify({ service_role: "test-key" }));
+
+  try {
+    // 1. Path traversal em feedbackId -> 400
+    const fdTraversal = new FormData();
+    fdTraversal.append("description", "Ataque traversal");
+    fdTraversal.append("metadata", JSON.stringify({ feedbackId: "../../avatars/hack" }));
+    const resTraversal = await handleRequest(
+      new Request("http://localhost", { method: "POST", body: fdTraversal }),
+    );
+    assertEquals(resTraversal.status, 400);
+
+    // 2. HTML/SVG disfarçado de screenshot -> 400
+    const fdHtml = new FormData();
+    fdHtml.append("description", "Ataque XSS upload");
+    fdHtml.append(
+      "metadata",
+      JSON.stringify({ feedbackId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd" }),
+    );
+    fdHtml.append(
+      "screenshot",
+      new File([new TextEncoder().encode("<svg onload=alert(1)>")], "screenshot.png", {
+        type: "text/html",
+      }),
+    );
+    const resHtml = await handleRequest(
+      new Request("http://localhost", { method: "POST", body: fdHtml }),
+    );
+    assertEquals(resHtml.status, 400);
+
+    // 3. Screenshot acima de 10 MB -> 413
+    const fdGrande = new FormData();
+    fdGrande.append("description", "Arquivo gigante");
+    fdGrande.append(
+      "metadata",
+      JSON.stringify({ feedbackId: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee" }),
+    );
+    const bytesGigantes = new Uint8Array(10 * 1024 * 1024 + 16);
+    bytesGigantes.set([137, 80, 78, 71], 0);
+    fdGrande.append(
+      "screenshot",
+      new File([bytesGigantes], "screenshot.png", { type: "image/png" }),
+    );
+    const resGrande = await handleRequest(
+      new Request("http://localhost", { method: "POST", body: fdGrande }),
+    );
+    assertEquals(resGrande.status, 413);
+  } finally {
+    setCustomTokenProvider(null);
+    Deno.env.delete("SKIP_APP_CHECK_VERIFICATION");
+    Deno.env.delete("SUPABASE_URL");
+    Deno.env.delete("SUPABASE_SECRET_KEYS");
+  }
 });

@@ -4,63 +4,167 @@
 import { assertEquals } from "https://deno.land/std@0.192.0/testing/asserts.ts";
 import { construirZipEpubEmMemoria } from "./extrator_indice_epub.ts";
 import {
-  calcularSha256Base64,
+  AmbienteFixalogFake,
   construirTokensAssinadosTeste,
+} from "./fakes/ambiente_fixalog_fake.ts";
+import {
+  calcularSha256Base64,
   extrairUsuarioJwtSupabase,
   validarAtestadoOidcOpenPubkey,
   validarTokenAppCheck,
   verificarAssinaturaEpubXmlDsig,
 } from "./verificador_assinatura_laudo.ts";
 
-Deno.test("verificador_assinatura_laudo: valida Firebase App Check, JWT Supabase e atestado OIDC OpenPubkey", async () => {
-  assertEquals(validarTokenAppCheck(null), false);
-  assertEquals(validarTokenAppCheck("invalido"), false);
-  assertEquals(validarTokenAppCheck("app_check_token_real_123"), true);
-
+Deno.test("verificador_assinatura_laudo: valida criptograficamente Firebase App Check (JWKS RS256 + exp + aud), JWT Supabase (/auth/v1/user) e atestado OIDC OpenPubkey (JWKS RS256 + aud)", async () => {
+  const env = new AmbienteFixalogFake();
   const tokens = await construirTokensAssinadosTeste({
     userId: "usr_abc",
     provedor: "apple",
+    env,
   });
 
-  assertEquals(extrairUsuarioJwtSupabase(null), null);
-  assertEquals(extrairUsuarioJwtSupabase("Bearer token_invalido"), null);
-  const usr = extrairUsuarioJwtSupabase(`Bearer ${tokens.jwtSupabase}`);
+  // App Check: rejeita ausente, arbitrário sem assinatura e expirado; aceita RS256 assinado por JWKS oficial
+  assertEquals(
+    await validarTokenAppCheck(null, { fetchFn: env.fetchExterno }),
+    false,
+  );
+  assertEquals(
+    await validarTokenAppCheck("app_check_string_aleatoria_nao_jwt", {
+      fetchFn: env.fetchExterno,
+    }),
+    false,
+  );
+  const tokensExpirado = await construirTokensAssinadosTeste({
+    expAppCheckSegundos: Math.floor(Date.now() / 1000) - 60,
+  });
+  assertEquals(
+    await validarTokenAppCheck(tokensExpirado.tokenAppCheck, {
+      fetchFn: env.fetchExterno,
+    }),
+    false,
+  );
+  const tokensAudInvalida = await construirTokensAssinadosTeste({
+    audienceAppCheck: ["projects/projeto-terceiro-malicioso"],
+  });
+  assertEquals(
+    await validarTokenAppCheck(tokensAudInvalida.tokenAppCheck, {
+      fetchFn: env.fetchExterno,
+    }),
+    false,
+  );
+  assertEquals(
+    await validarTokenAppCheck(tokens.tokenAppCheck, {
+      fetchFn: env.fetchExterno,
+    }),
+    true,
+  );
+
+  // Supabase JWT: rejeita token forjado mesmo com payload 'sub' válido; aceita apenas validado por /auth/v1/user e não banido
+  const jwtForjado = `${btoa('{"alg":"HS256","typ":"JWT"}')}.${btoa('{"sub":"usr_vitima"}')}.assinatura_falsa`;
+  assertEquals(
+    await extrairUsuarioJwtSupabase(`Bearer ${jwtForjado}`, {
+      supabaseUrl: env.SUPABASE_URL,
+      supabasePublishableKey: env.SUPABASE_PUBLISHABLE_KEY,
+      fetchFn: env.fetchExterno,
+    }),
+    null,
+  );
+  const usr = await extrairUsuarioJwtSupabase(`Bearer ${tokens.jwtSupabase}`, {
+    supabaseUrl: env.SUPABASE_URL,
+    supabasePublishableKey: env.SUPABASE_PUBLISHABLE_KEY,
+    fetchFn: env.fetchExterno,
+  });
   assertEquals(usr?.userId, "usr_abc");
 
+  // Rejeita usuário banido
+  env.registrarUsuarioSupabase("jwt_usuario_banido", {
+    id: "usr_banido",
+    banned_until: new Date(Date.now() + 86_400_000).toISOString(),
+  });
+  assertEquals(
+    await extrairUsuarioJwtSupabase("Bearer jwt_usuario_banido", {
+      supabaseUrl: env.SUPABASE_URL,
+      supabasePublishableKey: env.SUPABASE_PUBLISHABLE_KEY,
+      fetchFn: env.fetchExterno,
+    }),
+    null,
+  );
+
+  // OIDC OpenPubkey: valida assinatura RS256 contra JWKS Apple/Google, aud e nonce
   const validacaoOidc = await validarAtestadoOidcOpenPubkey({
     atestadoOidcJwt: tokens.atestadoOidcJwt,
     chavePublicaPem: tokens.chavePublicaPem,
+    fetchFn: env.fetchExterno,
   });
   assertEquals(validacaoOidc.valido, true);
   assertEquals(validacaoOidc.provedorOidc, "apple");
 
+  // Rejeita OIDC com assinatura adulterada
+  const partesOidc = tokens.atestadoOidcJwt.split(".");
+  const oidcAdulterado = `${partesOidc[0]}.${partesOidc[1]}.AAAA_assinatura_invalida`;
+  const resOidcForjado = await validarAtestadoOidcOpenPubkey({
+    atestadoOidcJwt: oidcAdulterado,
+    chavePublicaPem: tokens.chavePublicaPem,
+    fetchFn: env.fetchExterno,
+  });
+  assertEquals(resOidcForjado.valido, false);
+
+  // Rejeita OIDC emitido para client_id (aud) de outro aplicativo
+  const tokensOutroApp = await construirTokensAssinadosTeste({
+    provedor: "google",
+    audienceOidc: "999999999-outroapp.apps.googleusercontent.com",
+  });
+  const resAudInvalida = await validarAtestadoOidcOpenPubkey({
+    atestadoOidcJwt: tokensOutroApp.atestadoOidcJwt,
+    chavePublicaPem: tokensOutroApp.chavePublicaPem,
+    fetchFn: env.fetchExterno,
+  });
+  assertEquals(resAudInvalida.valido, false);
+
+  // Rejeita quando a chave pública não corresponde ao nonce
   const validacaoChaveErrada = await validarAtestadoOidcOpenPubkey({
     atestadoOidcJwt: tokens.atestadoOidcJwt,
     chavePublicaPem: "OUTRA_CHAVE_PUBLICA",
+    fetchFn: env.fetchExterno,
   });
   assertEquals(validacaoChaveErrada.valido, false);
 });
 
-Deno.test("verificador_assinatura_laudo: verifica pacote EPUB 3 assinado com XML-DSig e detecta adulteração de bytes", async () => {
+Deno.test("verificador_assinatura_laudo: verifica assinatura ECDSA P-256 (DER e P1363) em META-INF/signatures.xml, cobertura obrigatória do XHTML/CSS e detecta adulteração", async () => {
+  const env = new AmbienteFixalogFake();
   const encoder = new TextEncoder();
-  const tokens = await construirTokensAssinadosTeste();
+  const tokens = await construirTokensAssinadosTeste({ env });
 
   const xhtmlBytes = encoder.encode("<html><body>Relatório Íntegro</body></html>");
+  const cssBytes = encoder.encode("body { color: #111; }");
   const digestXhtml = await calcularSha256Base64(xhtmlBytes);
+  const digestCss = await calcularSha256Base64(cssBytes);
 
-  const signaturesXml = `<?xml version="1.0" encoding="UTF-8"?>
+  const signedInfoXml = `<SignedInfo xmlns="http://www.w3.org/2000/09/xmldsig#">
+  <CanonicalizationMethod Algorithm="http://www.w3.org/TR/2001/REC-xml-c14n-20010315"/>
+  <SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha256"/>
+  <Reference URI="OEBPS/relatorio.xhtml">
+    <DigestValue>${digestXhtml}</DigestValue>
+  </Reference>
+  <Reference URI="OEBPS/estilo.css">
+    <DigestValue>${digestCss}</DigestValue>
+  </Reference>
+</SignedInfo>`;
+
+  const sigDerBase64 = await tokens.assinarSignedInfoXml(signedInfoXml, "der");
+  const sigP1363Base64 = await tokens.assinarSignedInfoXml(signedInfoXml, "p1363");
+
+  const montarXml = (sigVal: string, signedInfo = signedInfoXml, incluirPubKey = true) =>
+    `<?xml version="1.0" encoding="UTF-8"?>
 <signatures xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
   <Signature xmlns="http://www.w3.org/2000/09/xmldsig#">
-    <SignedInfo>
-      <Reference URI="OEBPS/relatorio.xhtml">
-        <DigestValue>${digestXhtml}</DigestValue>
-      </Reference>
-    </SignedInfo>
-    <SignatureValue>Y2hhdmVfYXNzaW5hdHVyYV9lY2RzYV92YWxpZGFfMTIzNDU2</SignatureValue>
+    ${signedInfo}
+    <SignatureValue>${sigVal}</SignatureValue>
     <KeyInfo>
       <X509Data>
-        <X509Certificate>TUVVX0NFUlRfVEVTVEU=</X509Certificate>
+        <X509Certificate>${tokens.certificadoX509Base64}</X509Certificate>
       </X509Data>
+      ${incluirPubKey ? `<PublicKeyPem>${tokens.chavePublicaPem}</PublicKeyPem>` : ""}
     </KeyInfo>
     <Object Id="oidc-attestation">
       <OidcIdToken>${tokens.atestadoOidcJwt}</OidcIdToken>
@@ -68,102 +172,87 @@ Deno.test("verificador_assinatura_laudo: verifica pacote EPUB 3 assinado com XML
   </Signature>
 </signatures>`;
 
-  const epubValido = construirZipEpubEmMemoria([
+  // 1. Assinatura ECDSA DER real (formato emitido pelo app Flutter) -> válida
+  const epubValidoDer = construirZipEpubEmMemoria([
     { nome: "OEBPS/relatorio.xhtml", dados: xhtmlBytes },
-    { nome: "META-INF/signatures.xml", dados: encoder.encode(signaturesXml) },
+    { nome: "OEBPS/estilo.css", dados: cssBytes },
+    { nome: "META-INF/signatures.xml", dados: encoder.encode(montarXml(sigDerBase64)) },
   ]);
+  const resDer = await verificarAssinaturaEpubXmlDsig(epubValidoDer, undefined, {
+    fetchFn: env.fetchExterno,
+  });
+  assertEquals(resDer.valido, true);
+  assertEquals(resDer.fingerprintChave, tokens.fingerprintSha256);
+  assertEquals(resDer.nomeMantenedor, "Renato Ferreira");
 
-  const resValido = await verificarAssinaturaEpubXmlDsig(epubValido);
-  assertEquals(resValido.valido, true);
-  assertEquals(resValido.fingerprintChave, tokens.fingerprintSha256);
-  assertEquals(resValido.nomeMantenedor, "Renato Ferreira");
+  // 2. Assinatura ECDSA P1363 sem <PublicKeyPem> (extraindo SPKI P-256 de <X509Certificate>) -> válida
+  const epubSemTagPubKey = construirZipEpubEmMemoria([
+    { nome: "OEBPS/relatorio.xhtml", dados: xhtmlBytes },
+    { nome: "OEBPS/estilo.css", dados: cssBytes },
+    {
+      nome: "META-INF/signatures.xml",
+      dados: encoder.encode(montarXml(sigP1363Base64, signedInfoXml, false)),
+    },
+  ]);
+  const resSemTag = await verificarAssinaturaEpubXmlDsig(epubSemTagPubKey, undefined, {
+    fetchFn: env.fetchExterno,
+  });
+  assertEquals(resSemTag.valido, true);
+  assertEquals(resSemTag.chavePublicaPem, tokens.chavePublicaPem);
 
-  // Adultera 1 byte do relatorio.xhtml
+  // 3. Rejeita SignatureValue arbitrário/falso mesmo quando os digests batem!
+  const epubSigFalsa = construirZipEpubEmMemoria([
+    { nome: "OEBPS/relatorio.xhtml", dados: xhtmlBytes },
+    { nome: "OEBPS/estilo.css", dados: cssBytes },
+    {
+      nome: "META-INF/signatures.xml",
+      dados: encoder.encode(
+        montarXml("Y2hhdmVfYXNzaW5hdHVyYV9lY2RzYV92YWxpZGFfMTIzNDU2"),
+      ),
+    },
+  ]);
+  const resSigFalsa = await verificarAssinaturaEpubXmlDsig(epubSigFalsa, undefined, {
+    fetchFn: env.fetchExterno,
+  });
+  assertEquals(resSigFalsa.valido, false);
+
+  // 4. Rejeita adulteração de 1 byte do relatorio.xhtml
   const epubAdulterado = construirZipEpubEmMemoria([
     {
       nome: "OEBPS/relatorio.xhtml",
       dados: encoder.encode("<html><body>Relatório Adulterado</body></html>"),
     },
-    { nome: "META-INF/signatures.xml", dados: encoder.encode(signaturesXml) },
+    { nome: "OEBPS/estilo.css", dados: cssBytes },
+    { nome: "META-INF/signatures.xml", dados: encoder.encode(montarXml(sigDerBase64)) },
   ]);
-  const resAdulterado = await verificarAssinaturaEpubXmlDsig(epubAdulterado);
+  const resAdulterado = await verificarAssinaturaEpubXmlDsig(epubAdulterado, undefined, {
+    fetchFn: env.fetchExterno,
+  });
   assertEquals(resAdulterado.valido, false);
   assertEquals(
     resAdulterado.motivoErro?.includes("Divergência de hash SHA-256"),
     true,
   );
-});
 
-Deno.test("verificador_assinatura_laudo: extrai chave pública ECDSA P-256 (SPKI PEM) de dentro de <X509Certificate> quando <PublicKeyPem> está ausente", async () => {
-  const encoder = new TextEncoder();
-  const parChaves = await crypto.subtle.generateKey(
-    { name: "ECDSA", namedCurve: "P-256" },
-    true,
-    ["sign", "verify"],
-  );
-  const spkiBuffer = await crypto.subtle.exportKey("spki", parChaves.publicKey);
-  const spkiBytes = new Uint8Array(spkiBuffer);
-
-  let binarioSpki = "";
-  for (const b of spkiBytes) {
-    binarioSpki += String.fromCharCode(b);
-  }
-  const spkiBase64 = btoa(binarioSpki);
-  const linhasSpki = spkiBase64.match(/.{1,64}/g) ?? [spkiBase64];
-  const publicKeyPemReal = `-----BEGIN PUBLIC KEY-----\n${linhasSpki.join("\n")}\n-----END PUBLIC KEY-----`;
-
-  // Simula certificado X.509 DER contendo cabeçalho ASN.1 + bloco SPKI P-256 (91 bytes) + assinatura
-  const certDerBytes = new Uint8Array(40 + spkiBytes.byteLength + 64);
-  certDerBytes.set([0x30, 0x82, 0x01, 0x20], 0);
-  certDerBytes.set(spkiBytes, 40);
-  certDerBytes.set([0x03, 0x40, 0x00], 40 + spkiBytes.byteLength);
-  let binarioCert = "";
-  for (const b of certDerBytes) {
-    binarioCert += String.fromCharCode(b);
-  }
-  const certBase64 = btoa(binarioCert);
-
-  // OIDC token foi emitido com nonce calculado sobre publicKeyPemReal (como faz o app Flutter)
-  const tokens = await construirTokensAssinadosTeste({
-    userId: "usr_ecdsa_real",
-    nome: "Mantenedor P-256",
-    chavePublicaPem: publicKeyPemReal,
-  });
-
-  const xhtmlBytes = encoder.encode("<html><body>Laudo P-256</body></html>");
-  const digestXhtml = await calcularSha256Base64(xhtmlBytes);
-
-  // XML sem <PublicKeyPem>, contendo apenas <X509Certificate>
-  const signaturesXmlSemTagPubKey = `<?xml version="1.0" encoding="UTF-8"?>
-<signatures xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
-  <Signature xmlns="http://www.w3.org/2000/09/xmldsig#">
-    <SignedInfo>
-      <Reference URI="OEBPS/relatorio.xhtml">
-        <DigestValue>${digestXhtml}</DigestValue>
-      </Reference>
-    </SignedInfo>
-    <SignatureValue>Y2hhdmVfYXNzaW5hdHVyYV9lY2RzYV92YWxpZGFfMTIzNDU2</SignatureValue>
-    <KeyInfo>
-      <X509Data>
-        <X509Certificate>${certBase64}</X509Certificate>
-      </X509Data>
-    </KeyInfo>
-    <Object Id="oidc-attestation">
-      <OidcIdToken>${tokens.atestadoOidcJwt}</OidcIdToken>
-    </Object>
-  </Signature>
-</signatures>`;
-
-  const epub = construirZipEpubEmMemoria([
+  // 5. Rejeita EPUB onde OEBPS/relatorio.xhtml não está assinado nas <Reference>
+  const dummyBytes = encoder.encode("dummy");
+  const digestDummy = await calcularSha256Base64(dummyBytes);
+  const signedInfoSemXhtml = `<SignedInfo xmlns="http://www.w3.org/2000/09/xmldsig#">
+  <Reference URI="OEBPS/dummy.txt"><DigestValue>${digestDummy}</DigestValue></Reference>
+</SignedInfo>`;
+  const sigDummy = await tokens.assinarSignedInfoXml(signedInfoSemXhtml, "der");
+  const epubSemXhtmlAssinado = construirZipEpubEmMemoria([
+    { nome: "OEBPS/dummy.txt", dados: dummyBytes },
     { nome: "OEBPS/relatorio.xhtml", dados: xhtmlBytes },
     {
       nome: "META-INF/signatures.xml",
-      dados: encoder.encode(signaturesXmlSemTagPubKey),
+      dados: encoder.encode(montarXml(sigDummy, signedInfoSemXhtml)),
     },
   ]);
-
-  const res = await verificarAssinaturaEpubXmlDsig(epub);
-  assertEquals(res.valido, true);
-  assertEquals(res.chavePublicaPem, publicKeyPemReal);
-  assertEquals(res.fingerprintChave, tokens.fingerprintSha256);
+  const resSemXhtml = await verificarAssinaturaEpubXmlDsig(
+    epubSemXhtmlAssinado,
+    undefined,
+    { fetchFn: env.fetchExterno },
+  );
+  assertEquals(resSemXhtml.valido, false);
 });

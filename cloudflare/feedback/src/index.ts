@@ -40,11 +40,17 @@ const TTL_CACHE_SEGUNDOS = 31536000;
 /**
  * Cabeçalhos CORS padrão para permitir visualização de imagens em qualquer contexto.
  */
+const REGEX_CAMINHO_ANEXO_SEGURO =
+  /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/(screenshot\.(?:png|webp|jpg|jpeg)|indice\.binarypb|compilado\.binarypb)$/i;
+const TIMEOUT_ORIGEM_FEEDBACK_MS = 15_000;
+
 export const cabecalhosCors = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type",
   "X-Robots-Tag": "noindex, nofollow",
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
 };
 
 /**
@@ -94,9 +100,9 @@ export async function processarRequisicao(
   }
 
   // 2. Rota de Redirecionamento de Diagnóstico: /diagnostico/:id ou /diagnosticos/:id
-  const matchDiagnostico = caminho.match(/^\/diagnosticos?\/([a-zA-Z0-9_-]+)/);
+  const matchDiagnostico = caminho.match(/^\/diagnosticos?\/([a-zA-Z0-9_-]{1,64})$/);
   if (matchDiagnostico) {
-    const feedbackId = matchDiagnostico[1];
+    const feedbackId = encodeURIComponent(matchDiagnostico[1]);
     const baseUrlDashboard = env.SUPABASE_DASHBOARD_URL || URL_DASHBOARD_PADRAO;
     const destinoDashboard = `${baseUrlDashboard}?filter=id%3Aeq%3A${feedbackId}`;
 
@@ -110,10 +116,26 @@ export async function processarRequisicao(
     });
   }
 
-  // 3. Rota de Anexos: /anexos/:feedbackId/:arquivo
+  // 3. Rota de Anexos: /anexos/:feedbackId/:arquivo (validado estritamente contra path traversal e tipos arbitrários)
   const matchAnexos = caminho.match(/^\/anexos\/(.+)$/);
   if (matchAnexos) {
-    const caminhoAnexo = matchAnexos[1];
+    let caminhoDecodificado: string;
+    try {
+      caminhoDecodificado = decodeURIComponent(matchAnexos[1]);
+    } catch {
+      return new Response("Caminho de anexo inválido.", {
+        status: 400,
+        headers: { ...cabecalhosCors, "Content-Type": "text/plain; charset=utf-8" },
+      });
+    }
+    const matchSeguro = caminhoDecodificado.match(REGEX_CAMINHO_ANEXO_SEGURO);
+    if (!matchSeguro) {
+      return new Response("Caminho de anexo não permitido.", {
+        status: 400,
+        headers: { ...cabecalhosCors, "Content-Type": "text/plain; charset=utf-8" },
+      });
+    }
+    const caminhoAnexo = `${matchSeguro[1].toLowerCase()}/${matchSeguro[2].toLowerCase()}`;
     const baseUrlStorage = env.SUPABASE_STORAGE_URL || URL_STORAGE_PADRAO;
     const urlOrigem = `${baseUrlStorage}/${caminhoAnexo}`;
 
@@ -143,6 +165,7 @@ export async function processarRequisicao(
             ? { "if-none-match": req.headers.get("if-none-match")! }
             : {}),
         },
+        signal: AbortSignal.timeout(TIMEOUT_ORIGEM_FEEDBACK_MS),
         // Parâmetros especiais suportados pelo fetch do Cloudflare Workers
         ...({
           cf: {
@@ -155,6 +178,9 @@ export async function processarRequisicao(
       const cabecalhosResposta = new Headers(respostaOrigem.headers);
       cabecalhosResposta.set("Access-Control-Allow-Origin", "*");
       cabecalhosResposta.set("X-Robots-Tag", "noindex, nofollow");
+      cabecalhosResposta.set("X-Content-Type-Options", "nosniff");
+      cabecalhosResposta.set("X-Frame-Options", "DENY");
+      cabecalhosResposta.set("Content-Security-Policy", "default-src 'none'; sandbox");
       // Como os anexos são indexados pelo UUID imutável do feedback, aplicamos cache agressivo infinito
       cabecalhosResposta.set("Cache-Control", CABECALHO_CACHE_IMUTAVEL);
 

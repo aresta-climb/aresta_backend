@@ -44,6 +44,8 @@ import {
   verificarTokenHmacModeracaoInterna,
 } from "./moderador_midia_ia.ts";
 import {
+  CABECALHO_CSP_EM_ANALISE,
+  CABECALHO_CSP_LAUDO_PUBLICO,
   MaterialAnexoXhtml,
   renderizarPaginaEmAnaliseLaudo,
   renderizarPaginaPublicaLaudo,
@@ -62,6 +64,60 @@ export const cabecalhosCorsFixalog = {
   "Access-Control-Allow-Headers":
     "Content-Type, Authorization, X-Firebase-AppCheck, Range",
 };
+
+const CABECALHOS_SEGURANCA_FIXALOG = {
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+  "Referrer-Policy": "strict-origin-when-cross-origin",
+};
+
+const REGEX_ID_SESSAO_VALIDO = /^[a-zA-Z0-9_-]{1,128}$/;
+const REGEX_SHA256_HEX = /^[0-9a-f]{64}$/i;
+
+function validarIdSessao(idSessao: string): boolean {
+  return REGEX_ID_SESSAO_VALIDO.test(idSessao);
+}
+
+async function autenticarRequisicaoApiFixalog(
+  req: Request,
+  env: AmbienteFixalog,
+): Promise<
+  | { erroResposta: Response }
+  | { usuario: { userId: string; email?: string } }
+> {
+  const appCheckValido = await validarTokenAppCheck(
+    req.headers.get("X-Firebase-AppCheck"),
+    {
+      fetchFn: env.fetchExterno,
+      firebaseProjectId: env.FIREBASE_PROJECT_ID,
+    },
+  );
+  if (!appCheckValido) {
+    return {
+      erroResposta: respostaJson(
+        { erro: "Token Firebase App Check ausente ou inválido." },
+        401,
+      ),
+    };
+  }
+  const usuario = await extrairUsuarioJwtSupabase(
+    req.headers.get("Authorization"),
+    {
+      supabaseUrl: env.SUPABASE_URL,
+      supabasePublishableKey: env.SUPABASE_PUBLISHABLE_KEY,
+      fetchFn: env.fetchExterno,
+    },
+  );
+  if (!usuario) {
+    return {
+      erroResposta: respostaJson(
+        { erro: "JWT do Supabase ausente ou inválido." },
+        401,
+      ),
+    };
+  }
+  return { usuario };
+}
 
 function obterCacheBorda(env: AmbienteFixalog): CacheBordaFixalog | null {
   if (env.cacheBorda) {
@@ -100,6 +156,7 @@ function respostaJson(corpo: unknown, status = 200): Response {
     status,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
+      ...CABECALHOS_SEGURANCA_FIXALOG,
       ...cabecalhosCorsFixalog,
     },
   });
@@ -218,7 +275,7 @@ async function dispararProximoLoteModeracaoViaSelf(params: {
   const token = await gerarTokenHmacModeracaoInterna({
     idSessao,
     versao,
-    segredo: env.SENTRY_DSN,
+    segredo: env.FIXALOG_INTERNAL_HMAC_SECRET,
   });
   const urlInterna = `https://fixalog.app/__internal/moderar/${encodeURIComponent(
     idSessao,
@@ -468,6 +525,28 @@ async function persistirVersaoEpubValidada(params: {
   const verificacao = await verificarAssinaturaEpubXmlDsig(
     epubBytes,
     indiceZip,
+    {
+      fetchFn: env.fetchExterno,
+      verificarChaveConfiavelNoBanco: async ({
+        fingerprintSha256,
+        chavePublicaPem,
+        atestadoOidcJwt,
+      }) => {
+        const chaveExistente = await db
+          .prepare(
+            "SELECT * FROM chaves_usuario_fixalog WHERE fingerprint_sha256 = ?",
+          )
+          .bind(fingerprintSha256)
+          .first<LinhaChavesUsuarioFixalog>();
+        return Boolean(
+          chaveExistente &&
+            chaveExistente.user_id === userId &&
+            chaveExistente.chave_publica_pem.trim() ===
+              chavePublicaPem.trim() &&
+            chaveExistente.atestado_oidc_jwt.trim() === atestadoOidcJwt.trim(),
+        );
+      },
+    },
   );
   if (!verificacao.valido) {
     return {
@@ -726,6 +805,9 @@ export async function processarRequisicaoFixalog(
   const matchCsamScan = path.match(/^\/__csam_scan\/([^/]+)\/v(\d+)\/(.+)$/);
   if (req.method === "GET" && matchCsamScan) {
     const idSessao = decodeURIComponent(matchCsamScan[1]);
+    if (!validarIdSessao(idSessao)) {
+      return new Response("Identificador de sessão inválido.", { status: 400 });
+    }
     const versao = Number.parseInt(matchCsamScan[2], 10);
     const caminhoInterno = matchCsamScan[3]
       .split("/")
@@ -738,7 +820,7 @@ export async function processarRequisicaoFixalog(
       versao,
       caminho: caminhoInterno,
       token,
-      segredo: env.SENTRY_DSN,
+      segredo: env.FIXALOG_INTERNAL_HMAC_SECRET,
     });
     if (!tokenValido) {
       return new Response("Token HMAC de inspeção CSAM inválido.", {
@@ -788,6 +870,9 @@ export async function processarRequisicaoFixalog(
   );
   if (req.method === "POST" && matchModerarInterno) {
     const idSessao = decodeURIComponent(matchModerarInterno[1]);
+    if (!validarIdSessao(idSessao)) {
+      return respostaJson({ erro: "Identificador de sessão inválido." }, 400);
+    }
     const versao = Number.parseInt(matchModerarInterno[2], 10);
     const token = url.searchParams.get("token") ?? "";
     const etapaParam = Number.parseInt(url.searchParams.get("etapa") ?? "0", 10);
@@ -800,7 +885,7 @@ export async function processarRequisicaoFixalog(
       idSessao,
       versao,
       token,
-      segredo: env.SENTRY_DSN,
+      segredo: env.FIXALOG_INTERNAL_HMAC_SECRET,
     });
     if (!tokenValido) {
       return respostaJson(
@@ -921,21 +1006,15 @@ export async function processarRequisicaoFixalog(
 
   // 1. POST /api/v1/chaves
   if (req.method === "POST" && path === "/api/v1/chaves") {
-    if (!validarTokenAppCheck(req.headers.get("X-Firebase-AppCheck"))) {
-      return respostaJson(
-        { erro: "Token Firebase App Check ausente ou inválido." },
-        401,
-      );
-    }
-    const usuario = extrairUsuarioJwtSupabase(req.headers.get("Authorization"));
-    if (!usuario) {
-      return respostaJson({ erro: "JWT do Supabase ausente ou inválido." }, 401);
-    }
+    const auth = await autenticarRequisicaoApiFixalog(req, env);
+    if ("erroResposta" in auth) return auth.erroResposta;
+    const { usuario } = auth;
 
     const body = (await req.json()) as RequisicaoRegistroChaveFixalog;
     const validacaoOidc = await validarAtestadoOidcOpenPubkey({
       atestadoOidcJwt: body.atestado_oidc_jwt,
       chavePublicaPem: body.chave_publica_pem,
+      fetchFn: env.fetchExterno,
     });
     if (!validacaoOidc.valido) {
       return respostaJson(
@@ -978,16 +1057,9 @@ export async function processarRequisicaoFixalog(
 
   // 2. GET /api/v1/laudos
   if (req.method === "GET" && path === "/api/v1/laudos") {
-    if (!validarTokenAppCheck(req.headers.get("X-Firebase-AppCheck"))) {
-      return respostaJson(
-        { erro: "Token Firebase App Check ausente ou inválido." },
-        401,
-      );
-    }
-    const usuario = extrairUsuarioJwtSupabase(req.headers.get("Authorization"));
-    if (!usuario) {
-      return respostaJson({ erro: "JWT do Supabase ausente ou inválido." }, 401);
-    }
+    const auth = await autenticarRequisicaoApiFixalog(req, env);
+    if ("erroResposta" in auth) return auth.erroResposta;
+    const { usuario } = auth;
 
     const { results } = await env.DB.prepare(
       "SELECT * FROM laudos_fixalog WHERE user_id = ?",
@@ -1007,19 +1079,18 @@ export async function processarRequisicaoFixalog(
   // 3. GET /api/v1/laudos/:id/status
   const matchStatus = path.match(/^\/api\/v1\/laudos\/([^/]+)\/status$/);
   if (req.method === "GET" && matchStatus) {
-    if (!validarTokenAppCheck(req.headers.get("X-Firebase-AppCheck"))) {
-      return respostaJson(
-        { erro: "Token Firebase App Check ausente ou inválido." },
-        401,
-      );
-    }
-    const usuario = extrairUsuarioJwtSupabase(req.headers.get("Authorization"));
-    if (!usuario) {
-      return respostaJson({ erro: "JWT do Supabase ausente ou inválido." }, 401);
-    }
+    const auth = await autenticarRequisicaoApiFixalog(req, env);
+    if ("erroResposta" in auth) return auth.erroResposta;
+    const { usuario } = auth;
 
     const idSessao = decodeURIComponent(matchStatus[1]);
+    if (!validarIdSessao(idSessao)) {
+      return respostaJson({ erro: "Identificador de sessão inválido." }, 400);
+    }
     const sha256 = url.searchParams.get("sha256")?.toLowerCase() ?? null;
+    if (sha256 !== null && !REGEX_SHA256_HEX.test(sha256)) {
+      return respostaJson({ erro: "Parâmetro sha256 inválido." }, 400);
+    }
 
     await garantirColunasProgressoNoD1(env.DB);
 
@@ -1099,23 +1170,26 @@ export async function processarRequisicaoFixalog(
   // 4. PUT /api/v1/laudos/:id/chunk
   const matchChunk = path.match(/^\/api\/v1\/laudos\/([^/]+)\/chunk$/);
   if (req.method === "PUT" && matchChunk) {
-    if (!validarTokenAppCheck(req.headers.get("X-Firebase-AppCheck"))) {
-      return respostaJson(
-        { erro: "Token Firebase App Check ausente ou inválido." },
-        401,
-      );
-    }
-    const usuario = extrairUsuarioJwtSupabase(req.headers.get("Authorization"));
-    if (!usuario) {
-      return respostaJson({ erro: "JWT do Supabase ausente ou inválido." }, 401);
-    }
+    const auth = await autenticarRequisicaoApiFixalog(req, env);
+    if ("erroResposta" in auth) return auth.erroResposta;
+    const { usuario } = auth;
 
     const idSessao = decodeURIComponent(matchChunk[1]);
+    if (!validarIdSessao(idSessao)) {
+      return respostaJson({ erro: "Identificador de sessão inválido." }, 400);
+    }
     const sha256 = url.searchParams.get("sha256")?.toLowerCase() ?? "";
     const index = Number.parseInt(url.searchParams.get("index") ?? "-1", 10);
     const total = Number.parseInt(url.searchParams.get("total") ?? "0", 10);
 
-    if (!sha256 || Number.isNaN(index) || Number.isNaN(total) || index < 0 || total < 1 || index >= total) {
+    if (
+      !REGEX_SHA256_HEX.test(sha256) ||
+      Number.isNaN(index) ||
+      Number.isNaN(total) ||
+      index < 0 ||
+      total < 1 ||
+      index >= total
+    ) {
       return respostaJson(
         { erro: "Parâmetros sha256, index ou total inválidos." },
         400,
@@ -1264,18 +1338,14 @@ export async function processarRequisicaoFixalog(
   // 5. PUT /api/v1/laudos/:id
   const matchUpload = path.match(/^\/api\/v1\/laudos\/([^/]+)$/);
   if (req.method === "PUT" && matchUpload) {
-    if (!validarTokenAppCheck(req.headers.get("X-Firebase-AppCheck"))) {
-      return respostaJson(
-        { erro: "Token Firebase App Check ausente ou inválido." },
-        401,
-      );
-    }
-    const usuario = extrairUsuarioJwtSupabase(req.headers.get("Authorization"));
-    if (!usuario) {
-      return respostaJson({ erro: "JWT do Supabase ausente ou inválido." }, 401);
-    }
+    const auth = await autenticarRequisicaoApiFixalog(req, env);
+    if ("erroResposta" in auth) return auth.erroResposta;
+    const { usuario } = auth;
 
     const idSessao = decodeURIComponent(matchUpload[1]);
+    if (!validarIdSessao(idSessao)) {
+      return respostaJson({ erro: "Identificador de sessão inválido." }, 400);
+    }
     const epubBytes = new Uint8Array(await req.arrayBuffer());
     const hashEpub = (await calcularSha256Hex(epubBytes)).toLowerCase();
 
@@ -1307,18 +1377,14 @@ export async function processarRequisicaoFixalog(
 
   // 5b. DELETE /api/v1/laudos/:id (exclusão pelo autor no R2, D1 e Cache de Borda)
   if (req.method === "DELETE" && matchUpload) {
-    if (!validarTokenAppCheck(req.headers.get("X-Firebase-AppCheck"))) {
-      return respostaJson(
-        { erro: "Token Firebase App Check ausente ou inválido." },
-        401,
-      );
-    }
-    const usuario = extrairUsuarioJwtSupabase(req.headers.get("Authorization"));
-    if (!usuario) {
-      return respostaJson({ erro: "JWT do Supabase ausente ou inválido." }, 401);
-    }
+    const auth = await autenticarRequisicaoApiFixalog(req, env);
+    if ("erroResposta" in auth) return auth.erroResposta;
+    const { usuario } = auth;
 
     const idSessao = decodeURIComponent(matchUpload[1]);
+    if (!validarIdSessao(idSessao)) {
+      return respostaJson({ erro: "Identificador de sessão inválido." }, 400);
+    }
     const laudoExistente = await env.DB.prepare(
       "SELECT * FROM laudos_fixalog WHERE id_sessao = ?",
     )
@@ -1364,10 +1430,17 @@ export async function processarRequisicaoFixalog(
     return respostaJson({ removido: true, id_sessao: idSessao }, 200);
   }
 
-  // 6. POST /api/v1/laudos/:id/denunciar
+  // 6. POST /api/v1/laudos/:id/denunciar (exige autenticação para evitar derrubada anônima em massa)
   const matchDenuncia = path.match(/^\/api\/v1\/laudos\/([^/]+)\/denunciar$/);
   if (req.method === "POST" && matchDenuncia) {
+    const auth = await autenticarRequisicaoApiFixalog(req, env);
+    if ("erroResposta" in auth) return auth.erroResposta;
+    const { usuario } = auth;
+
     const idSessao = decodeURIComponent(matchDenuncia[1]);
+    if (!validarIdSessao(idSessao)) {
+      return respostaJson({ erro: "Identificador de sessão inválido." }, 400);
+    }
     const laudo = await env.DB.prepare(
       "SELECT * FROM laudos_fixalog WHERE id_sessao = ?",
     )
@@ -1378,13 +1451,33 @@ export async function processarRequisicaoFixalog(
       return respostaJson({ erro: "Laudo não encontrado." }, 404);
     }
 
-    const body = (await req.json()) as RequisicaoDenunciaLaudoFixalog;
+    let body: RequisicaoDenunciaLaudoFixalog;
+    try {
+      body = (await req.json()) as RequisicaoDenunciaLaudoFixalog;
+    } catch {
+      return respostaJson({ erro: "Corpo JSON da denúncia inválido." }, 400);
+    }
+    const motivoLimpo =
+      typeof body?.motivo === "string" ? body.motivo.trim() : "";
+    const detalhesLimpos =
+      typeof body?.detalhes === "string" ? body.detalhes.trim() : null;
+    if (
+      !motivoLimpo ||
+      motivoLimpo.length > 200 ||
+      (detalhesLimpos !== null && detalhesLimpos.length > 2000)
+    ) {
+      return respostaJson(
+        { erro: "Motivo obrigatório (máx. 200 caracteres) ou detalhes acima do limite." },
+        400,
+      );
+    }
+
     const versaoAlvo = laudo.versao_atual ?? 1;
 
     await env.DB.prepare(
       "UPDATE versoes_laudo_fixalog SET status_moderacao = ?, motivo_moderacao = ? WHERE id_sessao = ? AND versao = ?",
     )
-      .bind("suspenso", `DENUNCIA:${body.motivo}`, idSessao, versaoAlvo)
+      .bind("suspenso", `DENUNCIA:${motivoLimpo}`, idSessao, versaoAlvo)
       .run();
 
     await invalidarCacheBordaLaudo(env, idSessao, versaoAlvo);
@@ -1394,9 +1487,10 @@ export async function processarRequisicaoFixalog(
       idSessao,
       versao: versaoAlvo,
       userId: laudo.user_id,
+      denuncianteUserId: usuario.userId,
       tipoEvento: "DENUNCIA_LAUDO",
-      motivo: body.motivo,
-      detalhes: body.detalhes ?? null,
+      motivo: motivoLimpo,
+      detalhes: detalhesLimpos,
     });
 
     const resposta: RespostaDenunciaLaudoFixalog = {
@@ -1419,6 +1513,9 @@ export async function processarRequisicaoFixalog(
     }
 
     const idSessao = decodeURIComponent(matchMidia[1]);
+    if (!validarIdSessao(idSessao)) {
+      return new Response("Identificador de sessão inválido.", { status: 400 });
+    }
     const caminhoInterno = decodeURIComponent(matchMidia[2]);
 
     const laudo = await env.DB.prepare(
@@ -1475,6 +1572,9 @@ export async function processarRequisicaoFixalog(
   const matchDownload = path.match(/^\/v\/([^/]+)\/(epub|pdf)$/);
   if (req.method === "GET" && matchDownload) {
     const idSessao = decodeURIComponent(matchDownload[1]);
+    if (!validarIdSessao(idSessao)) {
+      return new Response("Identificador de sessão inválido.", { status: 400 });
+    }
     const formato = matchDownload[2];
     const cacheBorda = obterCacheBorda(env);
     if (formato === "epub") {
@@ -1518,6 +1618,7 @@ export async function processarRequisicaoFixalog(
           "Content-Type": "application/epub+zip",
           "Content-Disposition": `attachment; filename="${idSessao}-v${versao.versao}.epub"`,
           "Cache-Control": CABECALHO_CACHE_MIDIA_IMUTAVEL,
+          ...CABECALHOS_SEGURANCA_FIXALOG,
         },
       });
       await cacheBorda?.put(req.url, resEpub.clone());
@@ -1542,6 +1643,9 @@ export async function processarRequisicaoFixalog(
     }
 
     const idSessao = decodeURIComponent(matchPagina[1]);
+    if (!validarIdSessao(idSessao)) {
+      return new Response("Identificador de sessão inválido.", { status: 400 });
+    }
     const laudo = await env.DB.prepare(
       "SELECT * FROM laudos_fixalog WHERE id_sessao = ?",
     )
@@ -1585,6 +1689,8 @@ export async function processarRequisicaoFixalog(
           headers: {
             "Content-Type": "text/html; charset=utf-8",
             "Cache-Control": "no-store",
+            "Content-Security-Policy": CABECALHO_CSP_EM_ANALISE,
+            ...CABECALHOS_SEGURANCA_FIXALOG,
           },
         },
       );
@@ -1682,6 +1788,8 @@ export async function processarRequisicaoFixalog(
       headers: {
         "Content-Type": "text/html; charset=utf-8",
         "Cache-Control": CABECALHO_CACHE_MIDIA_IMUTAVEL,
+        "Content-Security-Policy": CABECALHO_CSP_LAUDO_PUBLICO,
+        ...CABECALHOS_SEGURANCA_FIXALOG,
       },
     });
     await cacheBorda?.put(req.url, respostaPagina.clone());

@@ -206,7 +206,10 @@ Deno.test("validador_cabecalhos_spdx: workflow deploy-gcp.yml valida testes e do
   assertStringIncludes(conteudoWorkflow, "deno test -A --config supabase/functions/deno.json gcp/vm-servicos/");
   assertStringIncludes(conteudoWorkflow, "docker compose");
   assertStringIncludes(conteudoWorkflow, "--env-file gcp/vm-servicos/.env.example");
-  assertStringIncludes(conteudoWorkflow, "google-github-actions/auth@v2");
+  assert(
+    /google-github-actions\/auth@[0-9a-f]{40}/.test(conteudoWorkflow),
+    "google-github-actions/auth deve estar fixada por SHA de commit completo (40 hex).",
+  );
   assertStringIncludes(conteudoWorkflow, "--tunnel-through-iap");
   assertStringIncludes(conteudoWorkflow, "docker compose up -d --build --remove-orphans");
 });

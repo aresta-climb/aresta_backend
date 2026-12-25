@@ -119,6 +119,16 @@ Deno.test("create-pr: rejeita branch com arquivos fora de database/ e exclui bra
       email: "autor@teste.com",
       nomeCompleto: "Autor Teste",
     }),
+    obterRegistroBranch: async (branch: string) => ({
+      id: `reg-${branch}`,
+      branch_name: branch,
+      author_id: "user-123",
+      author_email: "autor@teste.com",
+      author_name: "Autor Teste",
+      pr_number: null,
+      pr_url: null,
+      status: "open",
+    }),
     obterArquivosModificadosBranch: async () => [
       "database/lapinha/croqui.yaml",
       "src/executavel.ts",
@@ -159,6 +169,16 @@ Deno.test("create-pr: cria PR com sucesso quando arquivos estao em database/", a
       idUsuario: "user-123",
       email: "autor@teste.com",
       nomeCompleto: "Autor Teste",
+    }),
+    obterRegistroBranch: async (branch: string) => ({
+      id: `reg-${branch}`,
+      branch_name: branch,
+      author_id: "user-123",
+      author_email: "autor@teste.com",
+      author_name: "Autor Teste",
+      pr_number: null,
+      pr_url: null,
+      status: "open",
     }),
     obterArquivosModificadosBranch: async () => [
       "database/lapinha/croqui.yaml",
@@ -224,6 +244,16 @@ Deno.test("create-pr: cria PR com sucesso para branch com prefixo edicao-", asyn
       idUsuario: "user-789",
       email: "colaborador@teste.com",
       nomeCompleto: "Colaborador",
+    }),
+    obterRegistroBranch: async (branch: string) => ({
+      id: `reg-${branch}`,
+      branch_name: branch,
+      author_id: "user-789",
+      author_email: "colaborador@teste.com",
+      author_name: "Colaborador",
+      pr_number: null,
+      pr_url: null,
+      status: "open",
     }),
     obterArquivosModificadosBranch: async () => [
       "database/lapinha/croqui.yaml",
@@ -325,7 +355,16 @@ Deno.test("create-pr: extrai token_usuario_github e repassa para funcao de criac
       nomeCompleto: "Autor",
     }),
     obterArquivosModificadosBranch: async () => ["database/croqui/croqui.yaml"],
-    obterRegistroBranch: async () => null,
+    obterRegistroBranch: async (branch: string) => ({
+      id: `reg-${branch}`,
+      branch_name: branch,
+      author_id: "user-123",
+      author_email: "autor@teste.com",
+      author_name: "Autor",
+      pr_number: null,
+      pr_url: null,
+      status: "open",
+    }),
     criarPullRequestGithub: async (
       _dados: any,
       _octokit?: any,
@@ -367,7 +406,16 @@ Deno.test("create-pr: aceita alias github_user_token e repassa para funcao de cr
       nomeCompleto: "Autor",
     }),
     obterArquivosModificadosBranch: async () => ["database/croqui/croqui.yaml"],
-    obterRegistroBranch: async () => null,
+    obterRegistroBranch: async (branch: string) => ({
+      id: `reg-${branch}`,
+      branch_name: branch,
+      author_id: "user-123",
+      author_email: "autor@teste.com",
+      author_name: "Autor",
+      pr_number: null,
+      pr_url: null,
+      status: "open",
+    }),
     criarPullRequestGithub: async (
       _dados: any,
       _octokit?: any,
@@ -409,7 +457,16 @@ Deno.test("create-pr: captura excecao inesperada, retorna 500 e reporta ao Sentr
       nomeCompleto: "Autor",
     }),
     obterArquivosModificadosBranch: async () => ["database/croqui/croqui.yaml"],
-    obterRegistroBranch: async () => null,
+    obterRegistroBranch: async (branch: string) => ({
+      id: `reg-${branch}`,
+      branch_name: branch,
+      author_id: "user-123",
+      author_email: "autor@teste.com",
+      author_name: "Autor",
+      pr_number: null,
+      pr_url: null,
+      status: "open",
+    }),
     criarPullRequestGithub: () => Promise.reject(new Error("Falha inesperada na API do GitHub")),
     sentryDsn: "https://pub@o1.ingest.sentry.io/1",
     relatorSentry: relatorFake,
@@ -445,6 +502,16 @@ Deno.test("create-pr: reporta ao Sentry quando falha inspecionar branch no GitHu
       email: "autor@teste.com",
       nomeCompleto: "Autor",
     }),
+    obterRegistroBranch: async (branch: string) => ({
+      id: `reg-${branch}`,
+      branch_name: branch,
+      author_id: "user-123",
+      author_email: "autor@teste.com",
+      author_name: "Autor",
+      pr_number: null,
+      pr_url: null,
+      status: "open",
+    }),
     obterArquivosModificadosBranch: () => Promise.reject(new Error("GitHub API 502 Bad Gateway")),
     sentryDsn: "https://pub@o1.ingest.sentry.io/1",
     relatorSentry: relatorFake,
@@ -476,7 +543,16 @@ Deno.test("create-pr: reporta ao Sentry quando falha inspecionar branch no GitHu
       nomeCompleto: "Autor",
     }),
     obterArquivosModificadosBranch: async () => ["database/croqui/croqui.yaml"],
-    obterRegistroBranch: async () => null,
+    obterRegistroBranch: async (branch: string) => ({
+      id: `reg-${branch}`,
+      branch_name: branch,
+      author_id: "user-123",
+      author_email: "autor@teste.com",
+      author_name: "Autor",
+      pr_number: null,
+      pr_url: null,
+      status: "open",
+    }),
     criarPullRequestGithub: async () => ({
       numeroPr: 120,
       urlPr: "https://github.com/aresta-climb/aresta_db/pull/120",
@@ -510,6 +586,16 @@ Deno.test("create-pr: reporta ao Sentry quando falha inspecionar branch no GitHu
       email: "autor@teste.com",
       nomeCompleto: "Autor",
     }),
+    obterRegistroBranch: async (branch: string) => ({
+      id: `reg-${branch}`,
+      branch_name: branch,
+      author_id: "user-123",
+      author_email: "autor@teste.com",
+      author_name: "Autor",
+      pr_number: null,
+      pr_url: null,
+      status: "open",
+    }),
     obterArquivosModificadosBranch: () =>
       Promise.reject(
         new Error("Not Found - https://docs.github.com/rest/commits/commits#compare-two-commits"),
@@ -525,4 +611,78 @@ Deno.test("create-pr: reporta ao Sentry quando falha inspecionar branch no GitHu
     "A branch 'edicao-lapinha-bf4b154e' não foi encontrada no GitHub",
   );
   assertStringIncludes(corpoAusente.erro, "git push");
+});
+
+Deno.test("create-pr: exige posse da branch ANTES de inspecionar/deletar/criar PR e falha fechado (403) para branch sem registro ou de outro autor", async () => {
+  let inspecionouGithub = false;
+  let excluiuBranch = false;
+  let criouPr = false;
+
+  // 1. Outro autor tenta abrir PR ou acionar exclusão na branch da vítima -> 403 antes de chamar GitHub
+  const reqOutroAutor = new Request("http://localhost/create-pr", {
+    method: "POST",
+    headers: {
+      "Authorization": "Bearer token-invasor",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      branch: "sugestao-vitima-1",
+      title: "PR Sequestrado",
+    }),
+  });
+  const resOutro = await processarRequisicaoCreatePr(reqOutroAutor, {
+    validarJwt: async () => ({
+      idUsuario: "user-invasor",
+      email: "invasor@teste.com",
+      nomeCompleto: "Invasor",
+    }),
+    obterRegistroBranch: async () => ({
+      id: "reg-vitima",
+      branch_name: "sugestao-vitima-1",
+      author_id: "user-vitima",
+      author_email: "vitima@teste.com",
+      author_name: "Vítima",
+      pr_number: null,
+      pr_url: null,
+      status: "open",
+    }),
+    obterArquivosModificadosBranch: async () => {
+      inspecionouGithub = true;
+      return ["src/evil.ts"];
+    },
+    excluirBranchRemota: async () => {
+      excluiuBranch = true;
+      return true;
+    },
+    criarPullRequestGithub: async () => {
+      criouPr = true;
+      return { numeroPr: 1, urlPr: "x" };
+    },
+  });
+  assertEquals(resOutro.status, 403);
+  assertEquals(inspecionouGithub, false);
+  assertEquals(excluiuBranch, false);
+  assertEquals(criouPr, false);
+
+  // 2. Branch sem registro em sugestoes_branches -> fail-closed 403
+  const reqSemRegistro = new Request("http://localhost/create-pr", {
+    method: "POST",
+    headers: {
+      "Authorization": "Bearer token-valido",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      branch: "sugestao-sem-registro-1",
+      title: "PR Orfao",
+    }),
+  });
+  const resSemRegistro = await processarRequisicaoCreatePr(reqSemRegistro, {
+    validarJwt: async () => ({
+      idUsuario: "user-123",
+      email: "autor@teste.com",
+      nomeCompleto: "Autor",
+    }),
+    obterRegistroBranch: async () => null,
+  });
+  assertEquals(resSemRegistro.status, 403);
 });

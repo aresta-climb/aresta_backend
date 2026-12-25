@@ -4,13 +4,16 @@
 import { assertEquals } from "https://deno.land/std@0.192.0/testing/asserts.ts";
 import { construirZipEpubEmMemoria } from "./extrator_indice_epub.ts";
 import { construirMp4ComAtomosStssTeste } from "./extrator_iframes_mp4.ts";
-import { AmbienteFixalogFake } from "./fakes/ambiente_fixalog_fake.ts";
+import {
+  AmbienteFixalogFake,
+  construirTokensAssinadosTeste,
+  TokensAssinadosTesteFixalog,
+} from "./fakes/ambiente_fixalog_fake.ts";
 import workerDefault from "./index.ts";
 import { gerarTokenHmacCsamScan } from "./moderador_midia_ia.ts";
 import {
   calcularSha256Base64,
   calcularSha256Hex,
-  construirTokensAssinadosTeste,
 } from "./verificador_assinatura_laudo.ts";
 
 async function comprimirDeflateRaw(dados: Uint8Array): Promise<Uint8Array> {
@@ -22,17 +25,18 @@ async function comprimirDeflateRaw(dados: Uint8Array): Promise<Uint8Array> {
 
 async function criarEpubAssinadoTeste(params: {
   titulo: string;
-  atestadoOidcJwt: string;
+  tokens: TokensAssinadosTesteFixalog;
   incluirVideo?: boolean;
   incluirMaterialAnexo?: boolean;
   comprimirXhtmlComDeflate?: boolean;
   quantidadeFotosExtras?: number;
+  xhtmlExtra?: string;
 }): Promise<Uint8Array> {
   const encoder = new TextEncoder();
   const linkMaterial = params.incluirMaterialAnexo
     ? '<a href="materiais/mat_anexo_1/OEBPS/relatorio.xhtml">Material Anexo 1</a>'
     : "";
-  const xhtml = `<html><head><title>${params.titulo}</title></head><body><h1>${params.titulo}</h1><img src="midias/foto_1.webp" /><video id="video-v1" src="midias/video_1.mp4" poster="midias/video_1_poster.jpg"></video>${linkMaterial}</body></html>`;
+  const xhtml = `<html><head><title>${params.titulo}</title></head><body><h1>${params.titulo}</h1><img src="midias/foto_1.webp" /><video id="video-v1" src="midias/video_1.mp4" poster="midias/video_1_poster.jpg"></video>${linkMaterial}${params.xhtmlExtra ?? ""}</body></html>`;
   const css = "body { font-family: sans-serif; }";
   const foto = new Uint8Array([10, 20, 30, 40]);
   const video = construirMp4ComAtomosStssTeste([1, 301]);
@@ -62,10 +66,7 @@ async function criarEpubAssinadoTeste(params: {
   const digestKeyframe = await calcularSha256Base64(keyframeVideo);
   const digestMatAnexo = await calcularSha256Base64(xhtmlMatAnexo);
 
-  const signaturesXml = `<?xml version="1.0" encoding="UTF-8"?>
-<signatures xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
-  <Signature xmlns="http://www.w3.org/2000/09/xmldsig#">
-    <SignedInfo>
+  const signedInfoXml = `<SignedInfo xmlns="http://www.w3.org/2000/09/xmldsig#">
       <Reference URI="OEBPS/relatorio.xhtml"><DigestValue>${digestXhtml}</DigestValue></Reference>
       <Reference URI="OEBPS/estilo.css"><DigestValue>${digestCss}</DigestValue></Reference>
       <Reference URI="OEBPS/midias/foto_1.webp"><DigestValue>${digestFoto}</DigestValue></Reference>
@@ -87,10 +88,19 @@ async function criarEpubAssinadoTeste(params: {
           ? `<Reference URI="OEBPS/materiais/mat_anexo_1/OEBPS/relatorio.xhtml"><DigestValue>${digestMatAnexo}</DigestValue></Reference>`
           : ""
       }
-    </SignedInfo>
-    <SignatureValue>Y2hhdmVfYXNzaW5hdHVyYV9lY2RzYV92YWxpZGFfMTIzNDU2</SignatureValue>
-    <KeyInfo><X509Data><X509Certificate>TUVVX0NFUlRfVEVTVEU=</X509Certificate></KeyInfo>
-    <Object Id="oidc-attestation"><OidcIdToken>${params.atestadoOidcJwt}</OidcIdToken></Object>
+    </SignedInfo>`;
+  const signatureValue = await params.tokens.assinarSignedInfoXml(
+    signedInfoXml,
+    "der",
+  );
+
+  const signaturesXml = `<?xml version="1.0" encoding="UTF-8"?>
+<signatures xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <Signature xmlns="http://www.w3.org/2000/09/xmldsig#">
+    ${signedInfoXml}
+    <SignatureValue>${signatureValue}</SignatureValue>
+    <KeyInfo><X509Data><X509Certificate>${params.tokens.certificadoX509Base64}</X509Certificate></X509Data><PublicKeyPem>${params.tokens.chavePublicaPem}</PublicKeyPem></KeyInfo>
+    <Object Id="oidc-attestation"><OidcIdToken>${params.tokens.atestadoOidcJwt}</OidcIdToken></Object>
   </Signature>
 </signatures>`;
 
@@ -133,6 +143,7 @@ Deno.test("fixalog-worker: fluxo ponta a ponta de upload v1 e v2, moderação as
   const tokens = await construirTokensAssinadosTeste({
     userId: "usr_renato",
     nome: "Renato Ferreira",
+    env,
   });
 
   // 1. Healthcheck e OPTIONS
@@ -166,12 +177,12 @@ Deno.test("fixalog-worker: fluxo ponta a ponta de upload v1 e v2, moderação as
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "X-Firebase-AppCheck": "app_check_valido_123",
+        "X-Firebase-AppCheck": tokens.tokenAppCheck,
         Authorization: `Bearer ${tokens.jwtSupabase}`,
       },
       body: JSON.stringify({
         chave_publica_pem: tokens.chavePublicaPem,
-        certificado_x509_pem: tokens.chavePublicaPem,
+        certificado_x509_pem: tokens.certificadoX509Pem,
         atestado_oidc_jwt: tokens.atestadoOidcJwt,
         provedor_oidc: "google",
         nome_declarado: "Renato Ferreira",
@@ -185,7 +196,7 @@ Deno.test("fixalog-worker: fluxo ponta a ponta de upload v1 e v2, moderação as
   // 3. Upload v1 do laudo
   const epubV1 = await criarEpubAssinadoTeste({
     titulo: "Via Aresta — v1",
-    atestadoOidcJwt: tokens.atestadoOidcJwt,
+    tokens,
     incluirVideo: true,
     incluirMaterialAnexo: true,
   });
@@ -195,7 +206,7 @@ Deno.test("fixalog-worker: fluxo ponta a ponta de upload v1 e v2, moderação as
       method: "PUT",
       headers: {
         "Content-Type": "application/epub+zip",
-        "X-Firebase-AppCheck": "app_check_valido_123",
+        "X-Firebase-AppCheck": tokens.tokenAppCheck,
         Authorization: `Bearer ${tokens.jwtSupabase}`,
       },
       body: epubV1 as unknown as BodyInit,
@@ -224,7 +235,7 @@ Deno.test("fixalog-worker: fluxo ponta a ponta de upload v1 e v2, moderação as
       method: "PUT",
       headers: {
         "Content-Type": "application/epub+zip",
-        "X-Firebase-AppCheck": "app_check_valido_123",
+        "X-Firebase-AppCheck": tokens.tokenAppCheck,
         Authorization: `Bearer ${tokens.jwtSupabase}`,
       },
       body: epubV1 as unknown as BodyInit,
@@ -239,7 +250,7 @@ Deno.test("fixalog-worker: fluxo ponta a ponta de upload v1 e v2, moderação as
   // 4. Upload v2 pelo mesmo usuário (com XHTML/CSS comprimidos com DEFLATE) -> cria versão imutável v2
   const epubV2 = await criarEpubAssinadoTeste({
     titulo: "Via Aresta — v2 Atualizada",
-    atestadoOidcJwt: tokens.atestadoOidcJwt,
+    tokens,
     incluirVideo: true,
     incluirMaterialAnexo: true,
     comprimirXhtmlComDeflate: true,
@@ -249,7 +260,7 @@ Deno.test("fixalog-worker: fluxo ponta a ponta de upload v1 e v2, moderação as
       method: "PUT",
       headers: {
         "Content-Type": "application/epub+zip",
-        "X-Firebase-AppCheck": "app_check_valido_123",
+        "X-Firebase-AppCheck": tokens.tokenAppCheck,
         Authorization: `Bearer ${tokens.jwtSupabase}`,
       },
       body: epubV2 as unknown as BodyInit,
@@ -263,13 +274,14 @@ Deno.test("fixalog-worker: fluxo ponta a ponta de upload v1 e v2, moderação as
   // Outra conta tentando sobrescrever sessao_aresta recebe 403 Forbidden
   const tokensOutro = await construirTokensAssinadosTeste({
     userId: "usr_invasor",
+    env,
   });
   const resInvasor = await workerDefault.fetch(
     new Request("https://fixalog.app/api/v1/laudos/sessao_aresta", {
       method: "PUT",
       headers: {
         "Content-Type": "application/epub+zip",
-        "X-Firebase-AppCheck": "app_check_valido_123",
+        "X-Firebase-AppCheck": tokensOutro.tokenAppCheck,
         Authorization: `Bearer ${tokensOutro.jwtSupabase}`,
       },
       body: epubV2 as unknown as BodyInit,
@@ -282,7 +294,7 @@ Deno.test("fixalog-worker: fluxo ponta a ponta de upload v1 e v2, moderação as
   const resLista = await workerDefault.fetch(
     new Request("https://fixalog.app/api/v1/laudos", {
       headers: {
-        "X-Firebase-AppCheck": "app_check_valido_123",
+        "X-Firebase-AppCheck": tokens.tokenAppCheck,
         Authorization: `Bearer ${tokens.jwtSupabase}`,
       },
     }),
@@ -346,7 +358,7 @@ Deno.test("fixalog-worker: fluxo ponta a ponta de upload v1 e v2, moderação as
     idSessao: "sessao_aresta",
     versao: 2,
     caminho: "OEBPS/midias/foto_1.webp",
-    segredo: env.SENTRY_DSN,
+    segredo: env.FIXALOG_INTERNAL_HMAC_SECRET,
   });
   const resCsamScanOk = await workerDefault.fetch(
     new Request(
@@ -383,11 +395,27 @@ Deno.test("fixalog-worker: fluxo ponta a ponta de upload v1 e v2, moderação as
   );
   assertEquals(resPdf.status, 302);
 
-  // 9. Denúncia suspende a versão e dispara alerta para alertas.arestaclimb.com
-  const resDenuncia = await workerDefault.fetch(
+  // 9. Denúncia anônima é rejeitada (401) e não derruba o laudo; denúncia autenticada suspende e alerta
+  const resDenunciaAnonima = await workerDefault.fetch(
     new Request("https://fixalog.app/api/v1/laudos/sessao_aresta/denunciar", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        motivo: "Tentativa DoS anônima",
+      }),
+    }),
+    env,
+  );
+  assertEquals(resDenunciaAnonima.status, 401);
+
+  const resDenuncia = await workerDefault.fetch(
+    new Request("https://fixalog.app/api/v1/laudos/sessao_aresta/denunciar", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Firebase-AppCheck": tokensOutro.tokenAppCheck,
+        Authorization: `Bearer ${tokensOutro.jwtSupabase}`,
+      },
       body: JSON.stringify({
         motivo: "Conteúdo impróprio",
         detalhes: "Teste de denúncia",
@@ -409,11 +437,12 @@ Deno.test("fixalog-worker: upload retomável em blocos (GET /status e PUT /chunk
   const tokens = await construirTokensAssinadosTeste({
     userId: "usr_montanha",
     nome: "Escalador Montanha",
+    env,
   });
 
   const epub = await criarEpubAssinadoTeste({
     titulo: "Via Dedo de Deus — Retomável",
-    atestadoOidcJwt: tokens.atestadoOidcJwt,
+    tokens,
     incluirVideo: false,
   });
   const sha256 = await calcularSha256Hex(epub);
@@ -427,7 +456,7 @@ Deno.test("fixalog-worker: upload retomável em blocos (GET /status e PUT /chunk
       `https://fixalog.app/api/v1/laudos/sessao_retomavel/status?sha256=${sha256}`,
       {
         headers: {
-          "X-Firebase-AppCheck": "app_check_valido_123",
+          "X-Firebase-AppCheck": tokens.tokenAppCheck,
           Authorization: `Bearer ${tokens.jwtSupabase}`,
         },
       },
@@ -447,7 +476,7 @@ Deno.test("fixalog-worker: upload retomável em blocos (GET /status e PUT /chunk
         method: "PUT",
         headers: {
           "Content-Type": "application/octet-stream",
-          "X-Firebase-AppCheck": "app_check_valido_123",
+          "X-Firebase-AppCheck": tokens.tokenAppCheck,
           Authorization: `Bearer ${tokens.jwtSupabase}`,
         },
         body: chunk0 as unknown as BodyInit,
@@ -466,7 +495,7 @@ Deno.test("fixalog-worker: upload retomável em blocos (GET /status e PUT /chunk
       `https://fixalog.app/api/v1/laudos/sessao_retomavel/status?sha256=${sha256}`,
       {
         headers: {
-          "X-Firebase-AppCheck": "app_check_valido_123",
+          "X-Firebase-AppCheck": tokens.tokenAppCheck,
           Authorization: `Bearer ${tokens.jwtSupabase}`,
         },
       },
@@ -485,7 +514,7 @@ Deno.test("fixalog-worker: upload retomável em blocos (GET /status e PUT /chunk
         method: "PUT",
         headers: {
           "Content-Type": "application/octet-stream",
-          "X-Firebase-AppCheck": "app_check_valido_123",
+          "X-Firebase-AppCheck": tokens.tokenAppCheck,
           Authorization: `Bearer ${tokens.jwtSupabase}`,
         },
         body: chunk1 as unknown as BodyInit,
@@ -509,7 +538,7 @@ Deno.test("fixalog-worker: upload retomável em blocos (GET /status e PUT /chunk
       `https://fixalog.app/api/v1/laudos/sessao_retomavel/status?sha256=${sha256}`,
       {
         headers: {
-          "X-Firebase-AppCheck": "app_check_valido_123",
+          "X-Firebase-AppCheck": tokens.tokenAppCheck,
           Authorization: `Bearer ${tokens.jwtSupabase}`,
         },
       },
@@ -529,7 +558,7 @@ Deno.test("fixalog-worker: upload retomável em blocos (GET /status e PUT /chunk
         method: "PUT",
         headers: {
           "Content-Type": "application/octet-stream",
-          "X-Firebase-AppCheck": "app_check_valido_123",
+          "X-Firebase-AppCheck": tokens.tokenAppCheck,
           Authorization: `Bearer ${tokens.jwtSupabase}`,
         },
         body: chunk0 as unknown as BodyInit,
@@ -548,15 +577,17 @@ Deno.test("fixalog-worker: restringe GET /status ao proprietário (403), retorna
   const tokensDono = await construirTokensAssinadosTeste({
     userId: "usr_dono",
     nome: "Autor Original",
+    env,
   });
   const tokensTerceiro = await construirTokensAssinadosTeste({
     userId: "usr_terceiro",
     nome: "Outro Usuário",
+    env,
   });
 
   const epub = await criarEpubAssinadoTeste({
     titulo: "Via Corcovado",
-    atestadoOidcJwt: tokensDono.atestadoOidcJwt,
+    tokens: tokensDono,
     incluirVideo: true,
   });
   const sha256 = await calcularSha256Hex(epub);
@@ -567,7 +598,7 @@ Deno.test("fixalog-worker: restringe GET /status ao proprietário (403), retorna
       method: "PUT",
       headers: {
         "Content-Type": "application/epub+zip",
-        "X-Firebase-AppCheck": "app_check_valido_123",
+        "X-Firebase-AppCheck": tokensDono.tokenAppCheck,
         Authorization: `Bearer ${tokensDono.jwtSupabase}`,
       },
       body: epub as unknown as BodyInit,
@@ -583,7 +614,7 @@ Deno.test("fixalog-worker: restringe GET /status ao proprietário (403), retorna
       `https://fixalog.app/api/v1/laudos/sessao_segura/status?sha256=${sha256}`,
       {
         headers: {
-          "X-Firebase-AppCheck": "app_check_valido_123",
+          "X-Firebase-AppCheck": tokensTerceiro.tokenAppCheck,
           Authorization: `Bearer ${tokensTerceiro.jwtSupabase}`,
         },
       },
@@ -599,7 +630,7 @@ Deno.test("fixalog-worker: restringe GET /status ao proprietário (403), retorna
       `https://fixalog.app/api/v1/laudos/sessao_segura/status?sha256=${sha256}`,
       {
         headers: {
-          "X-Firebase-AppCheck": "app_check_valido_123",
+          "X-Firebase-AppCheck": tokensDono.tokenAppCheck,
           Authorization: `Bearer ${tokensDono.jwtSupabase}`,
         },
       },
@@ -627,7 +658,7 @@ Deno.test("fixalog-worker: restringe GET /status ao proprietário (403), retorna
         method: "PUT",
         headers: {
           "Content-Type": "application/octet-stream",
-          "X-Firebase-AppCheck": "app_check_valido_123",
+          "X-Firebase-AppCheck": tokensDono.tokenAppCheck,
           Authorization: `Bearer ${tokensDono.jwtSupabase}`,
         },
         body: bytesInvalidos as unknown as BodyInit,
@@ -710,7 +741,7 @@ Deno.test("fixalog-worker: restringe GET /status ao proprietário (403), retorna
     new Request("https://fixalog.app/api/v1/laudos/sessao_segura", {
       method: "DELETE",
       headers: {
-        "X-Firebase-AppCheck": "app_check_valido_123",
+        "X-Firebase-AppCheck": tokensTerceiro.tokenAppCheck,
         Authorization: `Bearer ${tokensTerceiro.jwtSupabase}`,
       },
     }),
@@ -722,7 +753,7 @@ Deno.test("fixalog-worker: restringe GET /status ao proprietário (403), retorna
     new Request("https://fixalog.app/api/v1/laudos/sessao_segura", {
       method: "DELETE",
       headers: {
-        "X-Firebase-AppCheck": "app_check_valido_123",
+        "X-Firebase-AppCheck": tokensDono.tokenAppCheck,
         Authorization: `Bearer ${tokensDono.jwtSupabase}`,
       },
     }),
@@ -737,11 +768,12 @@ Deno.test("fixalog-worker: reprocessa automaticamente laudo já enviado no R2 qu
   const tokensDono = await construirTokensAssinadosTeste({
     userId: "usr_retentativa",
     nome: "Renato Utsch",
+    env,
   });
 
   const epub = await criarEpubAssinadoTeste({
     titulo: "Barras Roscadas",
-    atestadoOidcJwt: tokensDono.atestadoOidcJwt,
+    tokens: tokensDono,
   });
   const sha256 = await calcularSha256Hex(epub);
 
@@ -752,7 +784,7 @@ Deno.test("fixalog-worker: reprocessa automaticamente laudo já enviado no R2 qu
       method: "PUT",
       headers: {
         "Content-Type": "application/epub+zip",
-        "X-Firebase-AppCheck": "app_check_valido_123",
+        "X-Firebase-AppCheck": tokensDono.tokenAppCheck,
         Authorization: `Bearer ${tokensDono.jwtSupabase}`,
       },
       body: epub as unknown as BodyInit,
@@ -769,7 +801,7 @@ Deno.test("fixalog-worker: reprocessa automaticamente laudo já enviado no R2 qu
       `https://fixalog.app/api/v1/laudos/sessao_erro_tecnico/status?sha256=${sha256}`,
       {
         headers: {
-          "X-Firebase-AppCheck": "app_check_valido_123",
+          "X-Firebase-AppCheck": tokensDono.tokenAppCheck,
           Authorization: `Bearer ${tokensDono.jwtSupabase}`,
         },
       },
@@ -796,7 +828,7 @@ Deno.test("fixalog-worker: reprocessa automaticamente laudo já enviado no R2 qu
       `https://fixalog.app/api/v1/laudos/sessao_erro_tecnico/status?sha256=${sha256}`,
       {
         headers: {
-          "X-Firebase-AppCheck": "app_check_valido_123",
+          "X-Firebase-AppCheck": tokensDono.tokenAppCheck,
           Authorization: `Bearer ${tokensDono.jwtSupabase}`,
         },
       },
@@ -817,7 +849,7 @@ Deno.test("fixalog-worker: reprocessa automaticamente laudo já enviado no R2 qu
       `https://fixalog.app/api/v1/laudos/sessao_erro_tecnico/status?sha256=${sha256}`,
       {
         headers: {
-          "X-Firebase-AppCheck": "app_check_valido_123",
+          "X-Firebase-AppCheck": tokensDono.tokenAppCheck,
           Authorization: `Bearer ${tokensDono.jwtSupabase}`,
         },
       },
@@ -835,7 +867,7 @@ Deno.test("fixalog-worker: reprocessa automaticamente laudo já enviado no R2 qu
   // o próximo GET /status retoma automaticamente da etapa 2 (processando apenas a 3ª mídia restante)
   const epubTresMidias = await criarEpubAssinadoTeste({
     titulo: "Barras Roscadas 316",
-    atestadoOidcJwt: tokensDono.atestadoOidcJwt,
+    tokens: tokensDono,
     incluirVideo: true,
   });
   const shaTresMidias = await calcularSha256Hex(epubTresMidias);
@@ -889,7 +921,7 @@ Deno.test("fixalog-worker: reprocessa automaticamente laudo já enviado no R2 qu
       `https://fixalog.app/api/v1/laudos/sessao_parada_10_15/status?sha256=${shaTresMidias}`,
       {
         headers: {
-          "X-Firebase-AppCheck": "app_check_valido_123",
+          "X-Firebase-AppCheck": tokensDono.tokenAppCheck,
           Authorization: `Bearer ${tokensDono.jwtSupabase}`,
         },
       },
@@ -908,7 +940,7 @@ Deno.test("fixalog-worker: reprocessa automaticamente laudo já enviado no R2 qu
       `https://fixalog.app/api/v1/laudos/sessao_parada_10_15/status?sha256=${shaTresMidias}`,
       {
         headers: {
-          "X-Firebase-AppCheck": "app_check_valido_123",
+          "X-Firebase-AppCheck": tokensDono.tokenAppCheck,
           Authorization: `Bearer ${tokensDono.jwtSupabase}`,
         },
       },
@@ -1018,10 +1050,11 @@ Deno.test("index: auto-encadeia lotes curtos via Service Binding env.SELF em POS
   const tokens = await construirTokensAssinadosTeste({
     userId: "usr_self_chain",
     nome: "Renato Utsch",
+    env,
   });
   const epub7Midias = await criarEpubAssinadoTeste({
     titulo: "Laudo 7 Imagens Auto-Chaining",
-    atestadoOidcJwt: tokens.atestadoOidcJwt,
+    tokens,
     quantidadeFotosExtras: 6,
   });
   const sha7Midias = await calcularSha256Hex(epub7Midias);
@@ -1043,7 +1076,7 @@ Deno.test("index: auto-encadeia lotes curtos via Service Binding env.SELF em POS
       {
         method: "PUT",
         headers: {
-          "X-Firebase-AppCheck": "app_check_valido_123",
+          "X-Firebase-AppCheck": tokens.tokenAppCheck,
           Authorization: `Bearer ${tokens.jwtSupabase}`,
         },
         body: new Uint8Array(epub7Midias),
@@ -1076,4 +1109,89 @@ Deno.test("index: auto-encadeia lotes curtos via Service Binding env.SELF em POS
   assertEquals(versaoFinal?.status_moderacao, "ativo");
   assertEquals(versaoFinal?.verificacao_concluida, 7);
   assertEquals(versaoFinal?.verificacao_total, 7);
+});
+
+Deno.test("fixalog-worker: bloqueia idSessao com path traversal, JWT forjado, App Check falso e aplica sanitizacao + CSP estrita em GET /v/:id", async () => {
+  const env = new AmbienteFixalogFake();
+  const tokens = await construirTokensAssinadosTeste({
+    userId: "usr_sec",
+    nome: "Autor Seguro",
+    env,
+  });
+
+  // 1. Path traversal em idSessao -> 400
+  const resTraversal = await workerDefault.fetch(
+    new Request("https://fixalog.app/api/v1/laudos/..%2F..%2Fstaging%2Foutro", {
+      method: "PUT",
+      headers: {
+        "X-Firebase-AppCheck": tokens.tokenAppCheck,
+        Authorization: `Bearer ${tokens.jwtSupabase}`,
+      },
+      body: new Uint8Array([1, 2, 3]),
+    }),
+    env,
+  );
+  assertEquals(resTraversal.status, 400);
+
+  // 2. App Check forjado -> 401
+  const resAppCheckFalso = await workerDefault.fetch(
+    new Request("https://fixalog.app/api/v1/laudos", {
+      headers: {
+        "X-Firebase-AppCheck": "app_check_valido_123",
+        Authorization: `Bearer ${tokens.jwtSupabase}`,
+      },
+    }),
+    env,
+  );
+  assertEquals(resAppCheckFalso.status, 401);
+
+  // 3. JWT Supabase forjado -> 401
+  const jwtForjado = `${btoa('{"alg":"HS256"}')}.${btoa('{"sub":"usr_sec"}')}.fake`;
+  const resJwtForjado = await workerDefault.fetch(
+    new Request("https://fixalog.app/api/v1/laudos", {
+      headers: {
+        "X-Firebase-AppCheck": tokens.tokenAppCheck,
+        Authorization: `Bearer ${jwtForjado}`,
+      },
+    }),
+    env,
+  );
+  assertEquals(resJwtForjado.status, 401);
+
+  // 4. Laudo com tentativa de Stored XSS é sanitizado e entregue com CSP + X-Content-Type-Options + X-Frame-Options
+  const epubXss = await criarEpubAssinadoTeste({
+    titulo: "Laudo Teste XSS",
+    tokens,
+    xhtmlExtra: '<script>alert("xss")</script><img src="x" onerror="alert(1)" />',
+  });
+  const resUpload = await workerDefault.fetch(
+    new Request("https://fixalog.app/api/v1/laudos/sessao_xss_check", {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/epub+zip",
+        "X-Firebase-AppCheck": tokens.tokenAppCheck,
+        Authorization: `Bearer ${tokens.jwtSupabase}`,
+      },
+      body: epubXss as unknown as BodyInit,
+    }),
+    env,
+    env.contexto,
+  );
+  assertEquals(resUpload.status, 201);
+  await env.aguardarTarefasBackground();
+
+  const resHtml = await workerDefault.fetch(
+    new Request("https://fixalog.app/v/sessao_xss_check"),
+    env,
+  );
+  assertEquals(resHtml.status, 200);
+  assertEquals(resHtml.headers.get("X-Content-Type-Options"), "nosniff");
+  assertEquals(resHtml.headers.get("X-Frame-Options"), "DENY");
+  assertEquals(
+    (resHtml.headers.get("Content-Security-Policy") ?? "").includes("object-src 'none'"),
+    true,
+  );
+  const corpoHtml = await resHtml.text();
+  assertEquals(corpoHtml.includes('alert("xss")'), false);
+  assertEquals(corpoHtml.includes("onerror"), false);
 });

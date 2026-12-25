@@ -14,6 +14,7 @@ import {
   coletarMetricasHostVm,
   coletarSaudePipelineDinamico,
   consultarContainersViaConexao,
+  consultarContainersViaHttp,
   ControladorAlertasTransicao,
   criarExecutorSemSobreposicao,
   criarOpcoesComandoDf,
@@ -22,6 +23,7 @@ import {
   INTERVALO_BATIMENTO_PERSISTENCIA_MS,
   LIMITE_IDADE_INDICE_DINAMICO_PADRAO_MIN,
   type MetricasVm,
+  URL_DOCKER_API_PADRAO,
   URL_INDICE_DINAMICO_PADRAO,
 } from "./monitor_saude.ts";
 
@@ -348,11 +350,13 @@ Deno.test("monitor_saude: carregarConfiguracaoMonitorEnv aplica padroes e falha 
     LIMITE_IDADE_INDICE_DINAMICO_PADRAO_MIN,
   );
   assertEquals(cfgPadrao.urlIndiceDinamico, URL_INDICE_DINAMICO_PADRAO);
+  assertEquals(cfgPadrao.dockerApiUrl, URL_DOCKER_API_PADRAO);
   assertEquals(cfgPadrao.containersEsperados, [
     "ntfy",
     "waha",
     "cloudflared",
     "open-meteo-proxy",
+    "docker-socket-proxy",
   ]);
 
   const envCustom: Record<string, string> = {
@@ -721,4 +725,39 @@ Deno.test("monitor_saude: sentinela externo verifica frescor de indice.binarypb 
     "vm-servicos-saude",
     "pipeline_dinamico_parado",
   ]);
+});
+
+Deno.test("monitor_saude: consulta containers via HTTP somente leitura no docker-socket-proxy sem acesso direto ao docker.sock", async () => {
+  let urlSolicitada = "";
+  let sinalRecebido: AbortSignal | null | undefined;
+  const containers = await consultarContainersViaHttp(
+    "http://docker-socket-proxy:2375/",
+    {
+      fetchFn: (input, init) => {
+        urlSolicitada = String(input);
+        sinalRecebido = init?.signal;
+        return Promise.resolve(
+          new Response(
+            JSON.stringify([
+              { Names: ["/ntfy"], State: "running", Status: "Up 3 days" },
+              { Names: ["/docker-socket-proxy"], State: "running", Status: "Up 3 days" },
+            ]),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      },
+    },
+  );
+  assertEquals(urlSolicitada, "http://docker-socket-proxy:2375/containers/json?all=1");
+  assertEquals(sinalRecebido instanceof AbortSignal, true);
+  assertEquals(containers.length, 2);
+
+  await assertRejects(
+    () =>
+      consultarContainersViaHttp("http://docker-socket-proxy:2375", {
+        fetchFn: () => Promise.resolve(new Response("Forbidden", { status: 403 })),
+      }),
+    Error,
+    "HTTP 403",
+  );
 });

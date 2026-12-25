@@ -239,12 +239,17 @@ Deno.test("coletor_previsao_open_meteo: usa proxy autenticado com fallback diret
   let chamadasProxy = 0;
   let chamadasDiretas = 0;
   let authRecebidaProxy = "";
+  let cfClientIdProxy = "";
+  let cfClientSecretProxy = "";
+  let cfClientIdDireto = "";
 
   const servidor = http.createServer((req, res) => {
     const u = new URL(req.url ?? "/", "http://127.0.0.1");
     if (u.pathname === "/proxy/v1/forecast") {
       chamadasProxy++;
       authRecebidaProxy = String(req.headers.authorization ?? "");
+      cfClientIdProxy = String(req.headers["cf-access-client-id"] ?? "");
+      cfClientSecretProxy = String(req.headers["cf-access-client-secret"] ?? "");
       if (modoProxy === "erro_502") {
         res.writeHead(502).end("Tunnel down");
         return;
@@ -269,6 +274,7 @@ Deno.test("coletor_previsao_open_meteo: usa proxy autenticado com fallback diret
     }
     if (u.pathname === "/direto/v1/forecast") {
       chamadasDiretas++;
+      cfClientIdDireto = String(req.headers["cf-access-client-id"] ?? "");
       res.writeHead(200, { "content-type": "application/json" });
       res.end(
         JSON.stringify({
@@ -291,7 +297,7 @@ Deno.test("coletor_previsao_open_meteo: usa proxy autenticado com fallback diret
     const sentryFake = new RelatorSentryFake();
     const dsn = "https://pub@o1.ingest.sentry.io/999";
 
-    // 1. Proxy saudável: envia Bearer token, 0 chamadas diretas, 0 eventos Sentry
+    // 1. Proxy saudável: envia Bearer token + Service Token CF Access, 0 chamadas diretas, 0 eventos Sentry
     const resProxyOk = await coletarPrevisaoOpenMeteo({
       fonteId: "open_meteo_gfs",
       picos: [PICOS[0]],
@@ -299,6 +305,8 @@ Deno.test("coletor_previsao_open_meteo: usa proxy autenticado com fallback diret
       urlBase: `${base}/direto/v1/forecast`,
       urlProxy: `${base}/proxy/v1/forecast`,
       tokenProxy: "segredo-vm",
+      cfAccessClientId: "svc-id-openmeteo.access",
+      cfAccessClientSecret: "svc-secret-openmeteo",
       relatorSentry: sentryFake,
       dsnSentry: dsn,
     });
@@ -306,10 +314,12 @@ Deno.test("coletor_previsao_open_meteo: usa proxy autenticado com fallback diret
     assertEquals(chamadasProxy, 1);
     assertEquals(chamadasDiretas, 0);
     assertEquals(authRecebidaProxy, "Bearer segredo-vm");
+    assertEquals(cfClientIdProxy, "svc-id-openmeteo.access");
+    assertEquals(cfClientSecretProxy, "svc-secret-openmeteo");
     assertEquals(sentryFake.eventos.length, 0);
     assertEquals(resProxyOk.seriesPorPico.br_mg_cipo.temp_c, [21.5]);
 
-    // 2. Proxy falha (HTTP 502): reporta ao Sentry e cai para chamada direta (escape hatch autorizado)
+    // 2. Proxy falha (HTTP 502): reporta ao Sentry e cai para chamada direta (sem vazar CF Access para Open-Meteo)
     modoProxy = "erro_502";
     const resFallback = await coletarPrevisaoOpenMeteo({
       fonteId: "open_meteo_gfs",
@@ -318,12 +328,15 @@ Deno.test("coletor_previsao_open_meteo: usa proxy autenticado com fallback diret
       urlBase: `${base}/direto/v1/forecast`,
       urlProxy: `${base}/proxy/v1/forecast`,
       tokenProxy: "segredo-vm",
+      cfAccessClientId: "svc-id-openmeteo.access",
+      cfAccessClientSecret: "svc-secret-openmeteo",
       relatorSentry: sentryFake,
       dsnSentry: dsn,
     });
     assertEquals(resFallback.status, "ok");
     assertEquals(resFallback.usouFallbackDireto, true);
     assertEquals(chamadasDiretas, 1);
+    assertEquals(cfClientIdDireto, "");
     assertEquals(resFallback.seriesPorPico.br_mg_cipo.temp_c, [22.5]);
     assertEquals(sentryFake.eventos.length, 1);
     assertEquals(sentryFake.eventos[0].fingerprint, ["open-meteo-proxy-fallback"]);

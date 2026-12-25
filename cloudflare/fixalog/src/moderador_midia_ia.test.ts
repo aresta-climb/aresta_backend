@@ -1,7 +1,10 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
 // SPDX-License-Identifier: MPL-2.0
 
-import { assertEquals } from "https://deno.land/std@0.192.0/testing/asserts.ts";
+import {
+  assertEquals,
+  assertRejects,
+} from "https://deno.land/std@0.192.0/testing/asserts.ts";
 import { construirZipEpubEmMemoria } from "./extrator_indice_epub.ts";
 import { AmbienteFixalogFake } from "./fakes/ambiente_fixalog_fake.ts";
 import {
@@ -82,7 +85,7 @@ Deno.test("moderador_midia_ia: aprova fotos, poster e keyframes de vídeo (_kf_*
     idSessao: "sessao_ok",
     versao: 1,
     caminho: "OEBPS/midias/foto_1.webp",
-    segredo: env.SENTRY_DSN,
+    segredo: env.FIXALOG_INTERNAL_HMAC_SECRET,
   });
   assertEquals(
     await verificarTokenHmacCsamScan({
@@ -90,7 +93,7 @@ Deno.test("moderador_midia_ia: aprova fotos, poster e keyframes de vídeo (_kf_*
       versao: 1,
       caminho: "OEBPS/midias/foto_1.webp",
       token: tokenValido,
-      segredo: env.SENTRY_DSN,
+      segredo: env.FIXALOG_INTERNAL_HMAC_SECRET,
     }),
     true,
   );
@@ -100,7 +103,34 @@ Deno.test("moderador_midia_ia: aprova fotos, poster e keyframes de vídeo (_kf_*
       versao: 1,
       caminho: "OEBPS/midias/foto_1.webp",
       token: "invalido",
-      segredo: env.SENTRY_DSN,
+      segredo: env.FIXALOG_INTERNAL_HMAC_SECRET,
+    }),
+    false,
+  );
+  // Fail-closed: exige segredo dedicado >= 16 chars e rejeita token expirado
+  await assertRejects(() =>
+    gerarTokenHmacCsamScan({
+      idSessao: "sessao_ok",
+      versao: 1,
+      caminho: "OEBPS/midias/foto_1.webp",
+      segredo: "",
+    })
+  );
+  const tokenExpirado = await gerarTokenHmacCsamScan({
+    idSessao: "sessao_ok",
+    versao: 1,
+    caminho: "OEBPS/midias/foto_1.webp",
+    segredo: env.FIXALOG_INTERNAL_HMAC_SECRET,
+    ttlSegundos: 60,
+    agoraMs: Date.now() - 120_000,
+  });
+  assertEquals(
+    await verificarTokenHmacCsamScan({
+      idSessao: "sessao_ok",
+      versao: 1,
+      caminho: "OEBPS/midias/foto_1.webp",
+      token: tokenExpirado,
+      segredo: env.FIXALOG_INTERNAL_HMAC_SECRET,
     }),
     false,
   );
@@ -167,6 +197,11 @@ Deno.test("moderador_midia_ia: bloqueia versão e dispara alerta para alertas.ar
     r.url.includes("alertas.arestaclimb.com")
   );
   assertEquals(alertas.length, 1);
+  const headersAlerta = new Headers(alertas[0].init?.headers);
+  assertEquals(
+    headersAlerta.get("Authorization"),
+    `Bearer ${env.ALERTAS_INTERNAL_TOKEN}`,
+  );
 
   // Teste de bloqueio imediato pela camada 1 (Cloudflare CSAM Scanning Tool HTTP 451)
   env.statusSubrequisicaoCsam = 451;
@@ -530,14 +565,14 @@ Deno.test("moderador_midia_ia: processa em lotes curtos (maximoImagensPorExecuca
   const tokenMod = await gerarTokenHmacModeracaoInterna({
     idSessao: "sessao_lotes_curtos",
     versao: 1,
-    segredo: env.SENTRY_DSN,
+    segredo: env.FIXALOG_INTERNAL_HMAC_SECRET,
   });
   assertEquals(
     await verificarTokenHmacModeracaoInterna({
       idSessao: "sessao_lotes_curtos",
       versao: 1,
       token: tokenMod,
-      segredo: env.SENTRY_DSN,
+      segredo: env.FIXALOG_INTERNAL_HMAC_SECRET,
     }),
     true,
   );
@@ -546,7 +581,7 @@ Deno.test("moderador_midia_ia: processa em lotes curtos (maximoImagensPorExecuca
       idSessao: "sessao_lotes_curtos",
       versao: 1,
       token: "token_adulterado",
-      segredo: env.SENTRY_DSN,
+      segredo: env.FIXALOG_INTERNAL_HMAC_SECRET,
     }),
     false,
   );

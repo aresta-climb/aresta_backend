@@ -41,6 +41,16 @@ Deno.test({
         email: "escalador@teste.com",
         nomeCompleto: "Escalador Teste",
       }),
+      obterRegistroBranch: async (branch: string) => ({
+        id: `reg-${branch}`,
+        branch_name: branch,
+        author_id: "user-123",
+        author_email: "escalador@teste.com",
+        author_name: "Escalador Teste",
+        pr_number: null,
+        pr_url: null,
+        status: "open",
+      }),
       obterArquivosModificadosBranch: async (_branch: string) => [
         "database/lapinha/croqui.yaml",
         ".github/workflows/deploy.yml", // Arquivo fora de database/
@@ -82,6 +92,16 @@ Deno.test({
         idUsuario: "user-123",
         email: "escalador@teste.com",
         nomeCompleto: "Escalador Teste",
+      }),
+      obterRegistroBranch: async (branch: string) => ({
+        id: `reg-${branch}`,
+        branch_name: branch,
+        author_id: "user-123",
+        author_email: "escalador@teste.com",
+        author_name: "Escalador Teste",
+        pr_number: null,
+        pr_url: null,
+        status: "open",
       }),
       obterArquivosModificadosBranch: async (_branch: string) => [
         "database/lapinha/croqui.yaml",
@@ -137,6 +157,16 @@ Deno.test({
         idUsuario: "user-123",
         email: "escalador@teste.com",
         nomeCompleto: "Escalador Teste",
+      }),
+      obterRegistroBranch: async (branch: string) => ({
+        id: `reg-${branch}`,
+        branch_name: branch,
+        author_id: "user-123",
+        author_email: "escalador@teste.com",
+        author_name: "Escalador Teste",
+        pr_number: null,
+        pr_url: null,
+        status: "open",
       }),
       obterArquivosModificadosBranch: async (_branch: string) => [
         "database/lapinha/croqui.yaml",
