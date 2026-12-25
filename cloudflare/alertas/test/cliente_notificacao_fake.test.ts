@@ -568,8 +568,11 @@ Deno.test("ClienteGithubAppFake: sincroniza paleta de labels e executa ciclo com
   assertEquals(c3.acaoRealizada, "comentada_aberta");
   assertEquals(fakeCorrida.comentariosAdicionados.length, 1);
 
-  // Simulacao de outro isolate criando a issue durante o atrasoAntesDeCriarMs
-  const clsOutraIssue = await classificarOcorrenciaSentry({
+  // 8b. Persistencia no RepositorioIssuesCoordenadorSql, exclusao de duplicata fechada not_planned e listagem de issues abertas
+  const { EstadoDurableObjectSqlFake } = await import("../src/coordenador_alertas_fake.ts");
+  const { RepositorioIssuesCoordenadorSql } = await import("../src/coordenador_alertas_do.ts");
+  const repoSql = new RepositorioIssuesCoordenadorSql(new EstadoDurableObjectSqlFake().storage.sql);
+  const clsDuplicata = await classificarOcorrenciaSentry({
     evento: {
       issue_id: "7909",
       project: 4511980560515072,
@@ -578,28 +581,41 @@ Deno.test("ClienteGithubAppFake: sincroniza paleta de labels e executa ciclo com
       environment: "robo_caotico",
     },
   });
-  fakeCorrida.aoAguardarAntesDeCriar = async () => {
-    await fakeCorrida.registrarOuPromoverIssueSentry({
-      clientId: "cid",
-      privateKey: "pk",
-      installationId: "inst",
-      classificacao: clsOutraIssue,
-    });
-  };
+
   const c4 = await fakeCorrida.registrarOuPromoverIssueSentry({
     clientId: "cid",
     privateKey: "pk",
     installationId: "inst",
-    classificacao: clsOutraIssue,
-    atrasoAntesDeCriarMs: 2500,
-    janelaSupressaoDuplicataMs: 120_000,
+    classificacao: clsDuplicata,
+    repositorioIssuesCoordenador: repoSql,
   });
-  assertEquals(c4.acaoRealizada, "ignorada_duplicata_recente");
-  assertEquals(fakeCorrida.atrasosAplicadosMs, [2500]);
-  assertEquals(
-    fakeCorrida.issuesCriadas.filter((i) => i.corpo.includes("issues/7909")).length,
-    1,
-  );
+  assertEquals(c4.acaoRealizada, "criada");
+  const chaveSql = "sentry:aresta-climb/aresta_db:7909";
+  assertEquals(repoSql.obter(chaveSql)?.numeroIssue, c4.numeroIssue);
+
+  // Marca a issue criada como fechada not_planned -> nova ocorrencia NAO a reabre e cria nova issue limpa
+  fakeCorrida.fecharIssueSimulada(c4.numeroIssue!, "not_planned");
+  const c5 = await fakeCorrida.registrarOuPromoverIssueSentry({
+    clientId: "cid",
+    privateKey: "pk",
+    installationId: "inst",
+    classificacao: clsDuplicata,
+    repositorioIssuesCoordenador: repoSql,
+  });
+  assertEquals(c5.acaoRealizada, "criada");
+  assertEquals(c5.numeroIssue !== c4.numeroIssue, true);
+  assertEquals(repoSql.obter(chaveSql)?.numeroIssue, c5.numeroIssue);
+
+  // Listagem de issues abertas por ID Sentry (sucesso e falha)
+  const abertas = await fakeCorrida.listarIssuesAbertasPorIdSentry({
+    clientId: "cid",
+    privateKey: "pk",
+    installationId: "inst",
+    repositorio: "aresta-climb/aresta_db",
+    idIssueSentry: "7909",
+  });
+  assertEquals(abertas.sucesso, true);
+  assertEquals(abertas.numerosIssuesAbertas, [c5.numeroIssue!]);
 
   // 9. Falha simulada
   githubFake.deveFalhar = true;
@@ -610,6 +626,14 @@ Deno.test("ClienteGithubAppFake: sincroniza paleta de labels e executa ciclo com
     classificacao: clsProdErro,
   });
   assertEquals(rFalha.sucesso, false);
+  const rFalhaAbertas = await githubFake.listarIssuesAbertasPorIdSentry({
+    clientId: "cid",
+    privateKey: "pk",
+    installationId: "inst",
+    repositorio: "aresta-climb/aresta_app",
+    idIssueSentry: "4242",
+  });
+  assertEquals(rFalhaAbertas.sucesso, false);
 });
 
 Deno.test("FilaRetentativasFake: enfileira, lista e remove itens pendentes em memoria", async () => {
