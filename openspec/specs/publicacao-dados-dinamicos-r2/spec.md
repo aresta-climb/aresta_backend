@@ -24,6 +24,13 @@ O sistema SHALL montar e publicar `v1/indice.binarypb` (`IndiceDinamico`) a cada
 - **WHEN** um pico possui séries válidas com `checksum_sha256_previsao_publicado` confirmado e outro pico ainda não possui previsão publicada no R2
 - **THEN** o sistema SHALL filtrar em `D+0` apenas horas `>= truncarParaHoraUtc(agora)`, contar em `modelos_com_chuva` modelos com acumulado `>= 1,0 mm`, gravar `NaN` em `ResumoDiaPrevisao` sem dados válidos e em `Chuva24hPicoDinamico.mm`/`distancia_km` quando ausentes (nunca `0`), preencher `arquivos` com `{ tipo: PREVISAO, caminho_relativo: "v1/picos/{pico_id}/previsao.binarypb", checksum_sha256 }` para o pico publicado e manter `arquivos: []` para o pico ainda sem previsão publicada
 
+### Requirement: Sanitização de grandezas físicas não-negativas antes da serialização Protobuf
+Antes de serializar qualquer artefato dinâmico público (`.binarypb` ou `.yaml`), o montador SHALL clampar grandezas físicas não-negativas oriundas de modelos numéricos ou de IA externos (ex.: precipitação `>= 0` em séries como `open_meteo_ecmwf_aifs`), impedindo que ruído numérico negativo invalide o índice global nos validadores Fail-Fast dos clientes.
+
+#### Scenario: Clamp de precipitação negativa oriunda de modelo externo antes da serialização Protobuf
+- **WHEN** um modelo numérico ou de IA externo emite ruído negativo de precipitação (ex.: `-0,02 mm/h` resultando em `-0,12 mm` no dia)
+- **THEN** o montador SHALL clampar o valor para `>= 0` antes de gravar `v1/indice.{binarypb,yaml}` e `v1/picos/{pico_id}/previsao.{binarypb,yaml}`, preservando a validade Fail-Fast dos artefatos publicados no R2
+
 ### Requirement: Publicação imediata de previsões detalhadas condicionada a confirmação de SHA-256
 O sistema SHALL manter `estado_picos` e `PrevisaoPicoDetalhada` recortados internamente em até `120 h` (5 dias), montar `PrevisaoPicoDetalhada` colunar UTC somente para picos alterados ou sem checksum, publicar `v1/picos/{pico_id}/previsao.binarypb` e seu espelho YAML quando o SHA-256 diferir do confirmado no R2 e atualizar `checksum_sha256_previsao_publicado` somente após `HTTP 200` confirmado.
 
