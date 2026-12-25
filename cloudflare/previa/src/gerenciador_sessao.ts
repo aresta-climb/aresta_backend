@@ -6,7 +6,7 @@ import { SessaoAtiva, MetadadosEditor, RespostaProxy } from "./tipos.ts";
 const CARACTERES_BASE36 = "0123456789abcdefghijklmnopqrstuvwxyz";
 const PADRAO_IPV4_PRIVADO_RFC1918 =
   /^(?:10(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}|172\.(?:1[6-9]|2[0-9]|3[0-1])(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){2}|192\.168(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){2})$/;
-const PADRAO_URL_LOCAL_LIMPA = /^http:\/\/([0-9.]+):([0-9]+)$/;
+const PADRAO_URL_LOCAL_LIMPA = /^http:\/\/([0-9.]+):([0-9]+)\/?$/;
 
 function ehIpv4PrivadoRfc1918(ip: unknown): ip is string {
   return typeof ip === "string" && PADRAO_IPV4_PRIVADO_RFC1918.test(ip.trim());
@@ -20,6 +20,7 @@ export class GerenciadorSessao {
   private sessoes = new Map<string, SessaoAtiva>();
   private readonly tempoLimiteInatividadeMs = 30 * 60 * 1000; // 30 minutos
   public aoEncerrarSessao?: (sessao: SessaoAtiva, motivo: string, duracaoSegundos: number) => void;
+  public aoAtualizarMetadados?: (sessao: SessaoAtiva) => void;
 
   /**
    * Sanitiza metadados de descoberta LAN anunciados pelo Editor Desktop, aceitando
@@ -30,12 +31,7 @@ export class GerenciadorSessao {
    */
   public sanitizarMetadadosEditor(metadadosBrutos: MetadadosEditor = {}): MetadadosEditor {
     const limpos: Record<string, any> = { ...metadadosBrutos };
-    const urlCandidata =
-      typeof limpos.urlLocal === "string"
-        ? limpos.urlLocal.trim()
-        : typeof limpos.local_url === "string"
-          ? limpos.local_url.trim()
-          : undefined;
+    const urlCandidata = typeof limpos.urlLocal === "string" ? limpos.urlLocal.trim() : undefined;
     const ipCandidato = typeof limpos.ipLocal === "string" ? limpos.ipLocal.trim() : undefined;
     const portaCandidata = limpos.portaLocal;
 
@@ -198,12 +194,12 @@ export class GerenciadorSessao {
     if (!sessao) return undefined;
     sessao.metadados = this.mesclarMetadadosSanitizados(sessao.metadados, novosMetadados);
     sessao.ultimoAcessoEm = Date.now();
+    this.aoAtualizarMetadados?.(sessao);
     return sessao;
   }
 
   private mesclarMetadadosSanitizados(atuais: MetadadosEditor, novos: MetadadosEditor): MetadadosEditor {
-    const tocaLan =
-      "ipLocal" in novos || "portaLocal" in novos || "urlLocal" in novos || "local_url" in (novos as any);
+    const tocaLan = "ipLocal" in novos || "portaLocal" in novos || "urlLocal" in novos;
     if (!tocaLan) {
       return this.sanitizarMetadadosEditor({ ...atuais, ...novos });
     }

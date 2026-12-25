@@ -1207,6 +1207,10 @@ Deno.test("Worker HTTP - roteia /<codigo_pr>/* e /resumo/<codigo_pr> de forma st
   const jsonMeta: any = await resMeta.json();
   expect(jsonMeta.codigo).toBe("pr000042");
   expect(jsonMeta.local_url).toBeNull();
+  expect(jsonMeta.ipLocal).toBeNull();
+  expect(jsonMeta.portaLocal).toBeNull();
+  expect(jsonMeta.urlLocal).toBeNull();
+  expect(jsonMeta.editorConectado).toBe(false);
 
   const resEvents = await worker.fetch(
     new Request("https://previa.arestaclimb.com/pr00-0042/events", { headers: { Upgrade: "websocket" } }),
@@ -1312,13 +1316,116 @@ Deno.test("Segurança RFC-1918 - deve preservar atalho LAN privado válido e des
   expect(jsonInvalido.editorConectado).toBe(true);
 
   gerenciador.atualizarMetadados("META-SSRF", {
-    urlLocal: "http://10.0.0.25:8421",
+    urlLocal: "http://10.0.0.25:8421/",
   });
   const resMetaValida = await worker.fetch(new Request("https://previa.arestaclimb.com/META-SSRF/meta"));
   const jsonValido: any = await resMetaValida.json();
   expect(jsonValido.ipLocal).toBe("10.0.0.25");
   expect(jsonValido.portaLocal).toBe(8421);
   expect(jsonValido.urlLocal).toBe("http://10.0.0.25:8421");
+
+  // 4. Campo legado local_url não é aceito (corte limpo para o contrato canônico urlLocal/ipLocal/portaLocal)
+  const sessaoLegada = gerenciadorLocal.criarSessao(
+    "usr_legado",
+    "legado@aresta.com",
+    { local_url: "http://192.168.1.42:8765" } as any,
+    undefined,
+    undefined,
+    undefined,
+    "legado01",
+  );
+  expect(sessaoLegada.metadados.ipLocal).toBeUndefined();
+  expect(sessaoLegada.metadados.portaLocal).toBeUndefined();
+  expect(sessaoLegada.metadados.urlLocal).toBeUndefined();
+  expect((sessaoLegada.metadados as any).local_url).toBeUndefined();
+});
+
+Deno.test("SessaoDurableObject - deve persistir metadados sanitizados do frame WebSocket registro no state.storage após hibernação", async () => {
+  const storageMap = new Map<string, any>();
+  const mockState = {
+    storage: {
+      put: async (key: string, val: any) => { storageMap.set(key, val); },
+      get: async (key: string) => storageMap.get(key),
+      delete: async (key: string) => storageMap.delete(key),
+      list: async () => storageMap,
+    },
+  };
+
+  const { SessaoDurableObject } = await import("../src/index.ts");
+  const mockEnv = {
+    validarJwt: async () => ({ idUsuario: "usr_ws_do", email: "ws@aresta.com" }),
+  };
+  const doInstancia = new SessaoDurableObject(mockState as any, mockEnv);
+  const jwt = criarJwtMock({ sub: "usr_ws_do", email: "ws@aresta.com" });
+
+  // 1. POST /sessoes inicial com 127.0.0.1 e porta 0 (cenário real do Editor antes de subir HTTP local)
+  const resPost = await doInstancia.fetch(
+    new Request("https://previa.arestaclimb.com/sessoes?codigo_reservado=wsdo918a", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${jwt}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ ipLocal: "127.0.0.1", portaLocal: 0 }),
+    }),
+  );
+  expect(resPost.status).toBe(201);
+  expect(storageMap.get("sessao_meta:wsdo918a")?.metadados?.urlLocal).toBeUndefined();
+
+  // 2. Editor conecta via /ws e envia frame "registro" com IP RFC-1918 válido e barra final opcional
+  const resWs = await doInstancia.fetch(
+    new Request(`https://previa.arestaclimb.com/ws?sessao=wsdo918a&token=${jwt}`, {
+      headers: { Upgrade: "websocket" },
+    }),
+  );
+  expect(resWs.status).toBe(101);
+
+  const sessaoWs = doInstancia.gerenciador.obterSessao("wsdo918a")!;
+  const socketEditor = sessaoWs.socketEditor as any;
+  socketEditor.dispatchEvent(
+    new MessageEvent("message", {
+      data: JSON.stringify({
+        tipo: "registro",
+        dados: {
+          ipLocal: "192.168.15.42",
+          portaLocal: 8765,
+          urlLocal: "http://192.168.15.42:8765/",
+        },
+      }),
+    }),
+  );
+  await Promise.resolve();
+
+  // 3. Nova instância do DO (simulando hibernação) deve recuperar o atalho LAN sanitizado do storage
+  const doReiniciado = new SessaoDurableObject(mockState as any, mockEnv);
+  const resMetaRecuperada = await doReiniciado.fetch(
+    new Request("https://previa.arestaclimb.com/wsdo918a/meta"),
+  );
+  expect(resMetaRecuperada.status).toBe(200);
+  const jsonRecuperado: any = await resMetaRecuperada.json();
+  expect(jsonRecuperado.ipLocal).toBe("192.168.15.42");
+  expect(jsonRecuperado.portaLocal).toBe(8765);
+  expect(jsonRecuperado.urlLocal).toBe("http://192.168.15.42:8765");
+
+  // 4. Frame "registro" posterior com endereço proibido limpa o atalho LAN também no storage
+  socketEditor.dispatchEvent(
+    new MessageEvent("message", {
+      data: JSON.stringify({
+        tipo: "registro",
+        dados: { urlLocal: "http://169.254.169.254:8080" },
+      }),
+    }),
+  );
+  await Promise.resolve();
+
+  const doPosLimpeza = new SessaoDurableObject(mockState as any, mockEnv);
+  const resMetaLimpa = await doPosLimpeza.fetch(
+    new Request("https://previa.arestaclimb.com/wsdo918a/meta"),
+  );
+  const jsonLimpo: any = await resMetaLimpa.json();
+  expect(jsonLimpo.ipLocal).toBeNull();
+  expect(jsonLimpo.portaLocal).toBeNull();
+  expect(jsonLimpo.urlLocal).toBeNull();
 });
 
 

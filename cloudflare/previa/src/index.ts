@@ -11,7 +11,7 @@ import {
   URL_SERVIDOR_PADRAO,
 } from "../../../aresta_api/openapi/generated/ts/previa.ts";
 import { GerenciadorSessao } from "./gerenciador_sessao.ts";
-import { MensagemEvento, RequisicaoProxy, RespostaProxy, MetadadosEditor } from "./tipos.ts";
+import { MensagemEvento, RequisicaoProxy, RespostaProxy, MetadadosEditor, SessaoAtiva } from "./tipos.ts";
 import { validarTokenJwt, extrairJwtDeCabecalho } from "./validador_jwt.ts";
 import { registrarInicioSessao, registrarFimSessao, obterQuantidadeSessoesAtivasBanco } from "./cliente_auditoria_supabase.ts";
 import {
@@ -1037,6 +1037,10 @@ export async function tratarRequisicao(
         return criarRespostaJson({
           codigo: codigoSessao,
           metadados: {},
+          ipLocal: null,
+          portaLocal: null,
+          urlLocal: null,
+          editorConectado: false,
           local_url: null,
         });
       }
@@ -1232,6 +1236,9 @@ export class SessaoDurableObject {
     this.state = state;
     this.env = env;
     this.gerenciador = new GerenciadorSessao();
+    this.gerenciador.aoAtualizarMetadados = (sessao) => {
+      void this.persistirSessaoNoStorage(sessao);
+    };
     this.gerenciador.aoEncerrarSessao = (sessao, motivo, duracaoSegundos) => {
       registrarFimSessao(sessao.idAuditoria || sessao.codigo, {
         encerradoEm: new Date().toISOString(),
@@ -1257,6 +1264,24 @@ export class SessaoDurableObject {
         } catch {}
       }
     };
+  }
+
+  private async persistirSessaoNoStorage(sessaoAtiva: SessaoAtiva): Promise<void> {
+    if (!this.state?.storage?.put) return;
+    try {
+      await this.state.storage.put(`sessao_meta:${sessaoAtiva.codigo}`, {
+        codigo: sessaoAtiva.codigo,
+        usuarioId: sessaoAtiva.usuarioId,
+        usuarioEmail: sessaoAtiva.usuarioEmail,
+        metadados: sessaoAtiva.metadados,
+        ipOrigem: sessaoAtiva.ipOrigem,
+        userAgent: sessaoAtiva.userAgent,
+        idAuditoria: sessaoAtiva.idAuditoria,
+        criadoEm: sessaoAtiva.criadoEm,
+      });
+    } catch (erro) {
+      console.warn(`[DO ${sessaoAtiva.codigo}] Falha ao persistir sessao_meta no storage: ${erro}`);
+    }
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -1354,18 +1379,7 @@ export class SessaoDurableObject {
       const normalizado = this.gerenciador.normalizarCodigo(codigoSessao);
       const sessaoAtiva = this.gerenciador.obterSessao(normalizado);
       if (sessaoAtiva) {
-        try {
-          await this.state.storage.put(`sessao_meta:${normalizado}`, {
-            codigo: sessaoAtiva.codigo,
-            usuarioId: sessaoAtiva.usuarioId,
-            usuarioEmail: sessaoAtiva.usuarioEmail,
-            metadados: sessaoAtiva.metadados,
-            ipOrigem: sessaoAtiva.ipOrigem,
-            userAgent: sessaoAtiva.userAgent,
-            idAuditoria: sessaoAtiva.idAuditoria,
-            criadoEm: sessaoAtiva.criadoEm,
-          });
-        } catch {}
+        await this.persistirSessaoNoStorage(sessaoAtiva);
       }
     }
 
