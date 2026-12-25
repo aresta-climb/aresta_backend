@@ -21,14 +21,18 @@ export const INTERVALO_BATIMENTO_PERSISTENCIA_SENTRY_MS = 6 * 60 * 60 * 1000;
  * - `cemaden` exige `3` ciclos reais consecutivos (~`30 min` contínuos em falha total considerando o
  *   backoff anti-drift `9 -> 19 min`, ou ~`20 min` em falha parcial), absorvendo oscilações/manutenções
  *   noturnas curtas do `gov.br` sem comprometer a janela de `1 h` do fechamento diário (`PEA-0015`).
- * - `pardig` e leituras internas de snapshots estáticos no PostgREST exigem `2` ciclos seguidos,
- *   evitando ruído de *flapping* sem mascarar indisponibilidades reais.
+ * - `pardig`, `weathernext_3`, `arquivamento_r2_historico` e leituras internas de snapshots
+ *   estáticos no PostgREST exigem `2` ciclos seguidos, evitando ruído de *flapping* e duplicação
+ *   com alertas diretos (como fechamento incompleto, lacuna permanente ou falha de upload R2)
+ *   sem mascarar indisponibilidades reais.
  */
 export const CICLOS_MINIMOS_ALERTA_SENTRY_POR_FONTE: Readonly<
   Record<string, number>
 > = {
   cemaden: 3,
   pardig: 2,
+  weathernext_3: 2,
+  arquivamento_r2_historico: 2,
   leitura_altimetria_supabase: 2,
   leitura_malha_viaria_supabase: 2,
 };

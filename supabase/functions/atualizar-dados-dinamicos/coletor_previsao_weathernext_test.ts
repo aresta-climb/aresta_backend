@@ -422,6 +422,63 @@ Deno.test("coletor_previsao_weathernext: pula lacuna permanente e coleta rodada 
   assertEquals(saude.paraJson().weathernext_3.status, "parcial");
 });
 
+Deno.test("coletor_previsao_weathernext: aguarda rodada principal (06Z) até 4h após janela mesmo quando intermediária (07Z) já superou 2h, e pula após > 4h", async () => {
+  const { sa, fake, cacheTokens } = await criarCenarioFake();
+  fake.definirRodadasDisponiveis([
+    {
+      initTimeUtc: "2026-12-22T07:00:00Z",
+      horizonteHoras: 48,
+      celulas: [
+        { lat: -19.3, lon: -43.6, horas: criarHorasFake(48) },
+        { lat: -22.9, lon: -43.2, horas: criarHorasFake(48) },
+      ],
+    },
+  ]);
+
+  // 06Z abre 13:55Z (+4h = 17:55Z); 07Z abre 14:10Z (+2h = 16:10Z).
+  // Às 16:30Z: 07Z já tem > 2h, mas 06Z tem apenas 2h35 (< 4h) -> deve aguardar!
+  const resAguardando = await coletarPrevisaoWeatherNext({
+    picos: PICOS_BR,
+    credenciaisJson: sa.credenciaisJson,
+    ultimoInitWeatherNextUtc: "2026-12-22T05:00:00Z",
+    ultimaDataArquivadaUtc: "2026-12-21",
+    agora: new Date("2026-12-22T16:30:00Z"),
+    saude: new RegistroSaudeFontes(),
+    fetchFn: fake.criarFetchFn(),
+    cacheTokens,
+  });
+
+  assertEquals(resAguardando.rodadasColetadas.length, 0);
+  assertEquals(resAguardando.lacunasPuladas.length, 0);
+  assertEquals(resAguardando.ultimoInitCandidatoUtc, "2026-12-22T05:00:00Z");
+
+  // Às 18:00Z: 06Z superou 4h após sua janela (13:55Z + 4h = 17:55Z) e 07Z já está madura (> 2h) -> pula 06Z e coleta 07Z!
+  const sentry = new RelatorSentryFake();
+  const saudePulo = new RegistroSaudeFontes();
+  const resPulando = await coletarPrevisaoWeatherNext({
+    picos: PICOS_BR,
+    credenciaisJson: sa.credenciaisJson,
+    ultimoInitWeatherNextUtc: "2026-12-22T05:00:00Z",
+    ultimaDataArquivadaUtc: "2026-12-21",
+    agora: new Date("2026-12-22T18:00:00Z"),
+    saude: saudePulo,
+    relatorSentry: sentry,
+    dsnSentry: "https://pub@o1.ingest.sentry.io/1",
+    fetchFn: fake.criarFetchFn(),
+    cacheTokens,
+  });
+
+  assertEquals(resPulando.lacunasPuladas, ["2026-12-22T06:00:00Z"]);
+  assertEquals(resPulando.rodadasColetadas.length, 1);
+  assertEquals(resPulando.ultimoInitCandidatoUtc, "2026-12-22T07:00:00Z");
+  assertEquals(saudePulo.paraJson().weathernext_3.status, "parcial");
+  assert(
+    sentry.eventos.some((e) =>
+      e.fingerprint?.includes("weathernext-lacuna-permanente")
+    ),
+  );
+});
+
 Deno.test("coletor_previsao_weathernext: marca lacuna permanente e avança 1h quando Passo 1 permanece vazio por mais de 12h", async () => {
   const { sa, fake, cacheTokens } = await criarCenarioFake();
   const saude = new RegistroSaudeFontes();
