@@ -1459,7 +1459,9 @@ test(
   },
 );
 
-async function criarAmbienteIntegracaoPea0035() {
+async function criarAmbienteIntegracaoPea0035(
+  opcoes: { chuvaOpenMeteoPorHora?: (indice: number) => number } = {},
+) {
   const sentryFake = new RelatorSentryFake();
   const cronsFake = new RelatorSentryCronsFake();
   const r2Fake = new PublicadorR2Fake();
@@ -1620,7 +1622,9 @@ async function criarAmbienteIntegracaoPea0035() {
         hourly: {
           time: tempos,
           temperature_2m: tempos.map(() => 22.0),
-          precipitation: tempos.map(() => 0.1),
+          precipitation: tempos.map((_, i) =>
+            opcoes.chuvaOpenMeteoPorHora ? opcoes.chuvaOpenMeteoPorHora(i) : 0.1
+          ),
           cloud_cover: tempos.map(() => 45.0),
           pressure_msl: tempos.map(() => 1013.5),
         },
@@ -2321,6 +2325,160 @@ test(
       );
     } finally {
       amb.encerrar();
+    }
+  },
+);
+
+test(
+  "index: sanitiza ruído -0.02 e anomalia grosseira -999 na fronteira pública preservando dado bruto no Data Lake e reportando warning deduplicado ao Sentry",
+  async () => {
+    const amb = await criarAmbienteIntegracaoPea0035({
+      chuvaOpenMeteoPorHora: (i) => {
+        if (i < 6) return -0.02;
+        if (i === 6) return -999;
+        return 0.0;
+      },
+    });
+    try {
+      const r1 = await amb.executar();
+      assert.equal(r1.status, 200);
+
+      // R2 público: previsão saneada (0 nos 6 primeiros, NaN no -999) e índice sem chuva negativa
+      const prevDec = decodificarPrevisaoPicoDetalhada(
+        amb.r2Fake.obterObjeto(
+          "aresta-dinamico",
+          "v1/picos/br_mg_serra_do_cipo/previsao.binarypb",
+        )!.corpo,
+      );
+      assert.deepEqual(prevDec.series[0].chuva_mm.slice(0, 6), [0, 0, 0, 0, 0, 0]);
+      assert.ok(Number.isNaN(prevDec.series[0].chuva_mm[6]));
+      assert.equal(prevDec.series[0].chuva_mm[7], 0);
+
+      const idxDec = decodificarIndiceDinamico(
+        amb.r2Fake.obterObjeto("aresta-dinamico", "v1/indice.binarypb")!.corpo,
+      );
+      const d0 = idxDec.resumos_picos[0].dias_previsao[0];
+      assert.equal(d0.chuva_min_mm, 0);
+      assert.equal(d0.chuva_mediana_mm, 0);
+      assert.equal(d0.chuva_max_mm, 0);
+
+      // Data Lake privado: preserva os valores brutos originais intactos
+      const chamadasBufHoje = amb.bufferPorData.get("2026-12-22") ?? [];
+      const rodadasHoje = chamadasBufHoje.flatMap((c) =>
+        c.p_rodadas as Array<{
+          fonte_id: string;
+          previsoes_por_pico: Record<string, { chuva_mm?: (number | null)[] }>;
+        }>
+      );
+      const rodadaIfs = rodadasHoje.find((r) => r.fonte_id === "open_meteo_ecmwf_ifs")!;
+      assert.deepEqual(
+        rodadaIfs.previsoes_por_pico.br_mg_serra_do_cipo.chuva_mm?.slice(0, 8),
+        [-0.02, -0.02, -0.02, -0.02, -0.02, -0.02, -999, 0],
+      );
+
+      // Sentry: exatamente 1 warning deduplicado para a anomalia grosseira -999
+      const alertasAnomalia = amb.sentryFake.eventos.filter((e) =>
+        e.fingerprint?.[0] === "clima-anomalia-fisica-fonte"
+      );
+      assert.equal(alertasAnomalia.length, 1);
+      assert.equal(alertasAnomalia[0].nivel, "warning");
+      assert.deepEqual(alertasAnomalia[0].fingerprint, [
+        "clima-anomalia-fisica-fonte",
+        "open_meteo_ecmwf_ifs",
+        "chuva_mm",
+      ]);
+    } finally {
+      await amb.encerrar();
+    }
+  },
+);
+
+test(
+  "index: guarda pré-publicação bloqueia escrita R2 e reporta ao Sentry em violação de contrato de PrevisaoPicoDetalhada ou IndiceDinamico",
+  async () => {
+    const amb = await criarAmbienteIntegracaoPea0035();
+    try {
+      // Estado com alerta INMET corrompido (evento vazio) -> bloqueia publicação de previsao.binarypb e reporta ao Sentry
+      amb.definirEstadoOrq({
+        chave: "principal",
+        ultima_atualizacao_por_fonte: {},
+        ultimo_quadro_pardig_utc: null,
+        ultima_data_arquivada_utc: null,
+        backoff_por_fonte: {},
+        saude_fontes: {},
+        cache_met_norway_por_pico: {},
+        cache_estado_tempo_real: {},
+        estado_picos: {
+          br_mg_serra_do_cipo: {
+            checksum_sha256_previsao_publicado: "",
+            atualizado_em: "",
+            alertas_atualizados_em: "2026-12-22T06:00:00Z",
+            series_por_fonte: {},
+            alertas_inmet: [
+              {
+                id_aviso: "aviso-1",
+                nivel: 2,
+                evento: "",
+                inicio_utc: "2026-12-22T00:00:00Z",
+                fim_utc: "2026-12-23T00:00:00Z",
+                descricao: "",
+                riscos: [],
+              },
+            ],
+          },
+        },
+      });
+      // Pula inmet_avisos para manter o alerta corrompido no estado
+      (amb.lerEstado().ultima_atualizacao_por_fonte as Record<string, string>).inmet_avisos =
+        "2026-12-22T06:00:00.000Z";
+
+      const r1 = await amb.executar();
+      assert.equal(r1.status, 200);
+      const j1 = await r1.json();
+      assert.equal(j1.saude_fontes.publicacao_r2_dinamico.status, "parcial");
+      assert.equal(
+        amb.r2Fake.obterObjeto(
+          "aresta-dinamico",
+          "v1/picos/br_mg_serra_do_cipo/previsao.binarypb",
+        ),
+        undefined,
+      );
+      assert.ok(
+        amb.sentryFake.eventos.some((e) =>
+          e.fingerprint?.[0] === "publicacao-r2-previsao-pico-erro"
+        ),
+      );
+
+      // Estado com checksum comunitário inválido -> guarda bloqueia escrita de v1/indice.binarypb preservando o anterior no R2
+      const indiceValidoAnterior = amb.r2Fake.obterObjeto(
+        "aresta-dinamico",
+        "v1/indice.binarypb",
+      )!.corpo;
+      const estadoCorrompido = amb.lerEstado();
+      (
+        estadoCorrompido.estado_picos as Record<
+          string,
+          { checksum_sha256_comunidade_publicado?: string; alertas_inmet: unknown[] }
+        >
+      ).br_mg_serra_do_cipo.checksum_sha256_comunidade_publicado = "sha-corrompido";
+      (
+        estadoCorrompido.estado_picos as Record<
+          string,
+          { alertas_inmet: unknown[] }
+        >
+      ).br_mg_serra_do_cipo.alertas_inmet = [];
+      amb.definirRelogio("2026-12-22T06:13:00.000Z");
+
+      const r2 = await amb.executar();
+      assert.equal(r2.status, 200);
+      const j2 = await r2.json();
+      assert.equal(j2.saude_fontes.publicacao_r2_dinamico.status, "falha");
+      assert.deepEqual(
+        amb.r2Fake.obterObjeto("aresta-dinamico", "v1/indice.binarypb")!.corpo,
+        indiceValidoAnterior,
+      );
+    } finally {
+      await amb.encerrar();
     }
   },
 );

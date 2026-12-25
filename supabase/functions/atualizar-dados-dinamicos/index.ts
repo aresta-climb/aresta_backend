@@ -129,6 +129,7 @@ import {
   obterDefinicaoFonte,
   selecionarFontesParaTick,
 } from "./registro_fontes_clima.ts";
+import { AcumuladorAnomaliasFisicas } from "./sanitizador_fisico_previsao.ts";
 import {
   INTERVALO_BATIMENTO_PERSISTENCIA_SENTRY_MS,
   RegistroSaudeFontes,
@@ -905,6 +906,7 @@ export function criarManipuladorAtualizarDadosDinamicos(
       for (const pico of picos) garantirEstadoPico(pico.id);
 
       const picosComAlteracaoPrevisao = new Set<string>();
+      const acumuladorAnomaliasFisicas = new AcumuladorAnomaliasFisicas();
       const rodadasColetadasHoje: RodadaPrevisaoPicoR2[] = [];
       let alertasHistoricoHoje: AlertaInmetHistoricoR2[] = [];
       let quadrosPardigColetados: QuadroPardigObservacaoR2[] = [];
@@ -1009,7 +1011,10 @@ export function criarManipuladorAtualizarDadosDinamicos(
           estadoOrq.cache_met_norway_por_pico = resMet.cacheAtualizado;
           for (const [picoId, serie] of Object.entries(resMet.seriesPorPico)) {
             garantirEstadoPico(picoId).series_por_fonte.met_norway =
-              recortarSerieParaPublicacaoPublica(serie);
+              recortarSerieParaPublicacaoPublica(serie, {
+                acumulador: acumuladorAnomaliasFisicas,
+                picoId,
+              });
           }
           for (const picoId of Object.keys(resMet.seriesAtualizadasPorPico)) {
             picosComAlteracaoPrevisao.add(picoId);
@@ -1053,7 +1058,10 @@ export function criarManipuladorAtualizarDadosDinamicos(
         });
         for (const [picoId, serie] of Object.entries(resOm.seriesPorPico)) {
           garantirEstadoPico(picoId).series_por_fonte[fonteId] =
-            recortarSerieParaPublicacaoPublica(serie);
+            recortarSerieParaPublicacaoPublica(serie, {
+              acumulador: acumuladorAnomaliasFisicas,
+              picoId,
+            });
           picosComAlteracaoPrevisao.add(picoId);
         }
         if (Object.keys(resOm.seriesPorPico).length > 0) {
@@ -1153,20 +1161,21 @@ export function criarManipuladorAtualizarDadosDinamicos(
             while (idxPub < picosParaPublicar.length) {
               const pico = picosParaPublicar[idxPub++];
               const ep = garantirEstadoPico(pico.id);
-              const serializada = await montarPrevisaoPicoDetalhadaBinario({
-                picoId: pico.id,
-                seriesPorFonte: ep.series_por_fonte,
-                alertasInmet: ep.alertas_inmet,
-                alertasAtualizadosEm: ep.alertas_atualizados_em,
-              });
-              if (
-                serializada.checksumSha256 ===
-                  ep.checksum_sha256_previsao_publicado
-              ) {
-                ep.atualizado_em = serializada.mensagem.gerado_em;
-                continue;
-              }
               try {
+                const serializada = await montarPrevisaoPicoDetalhadaBinario({
+                  picoId: pico.id,
+                  seriesPorFonte: ep.series_por_fonte,
+                  alertasInmet: ep.alertas_inmet,
+                  alertasAtualizadosEm: ep.alertas_atualizados_em,
+                  acumuladorAnomalias: acumuladorAnomaliasFisicas,
+                });
+                if (
+                  serializada.checksumSha256 ===
+                    ep.checksum_sha256_previsao_publicado
+                ) {
+                  ep.atualizado_em = serializada.mensagem.gerado_em;
+                  continue;
+                }
                 const chaveBinaria = chavePrevisaoPicoR2(pico.id);
                 await Promise.all([
                   publicadorR2.publicarObjeto({
@@ -1189,8 +1198,23 @@ export function criarManipuladorAtualizarDadosDinamicos(
                   serializada.checksumSha256;
                 ep.atualizado_em = serializada.mensagem.gerado_em;
                 previsoesPublicadas++;
-              } catch {
+              } catch (erroPubPrevisao) {
                 falhasPublicacaoPrevisao++;
+                await relatarErroSentry(
+                  erroPubPrevisao,
+                  {
+                    dsn: dsnSentry,
+                    servico: NOME_SERVICO_SENTRY,
+                    ambiente: ambienteSentry,
+                    nivel: "error",
+                    fingerprint: ["publicacao-r2-previsao-pico-erro", pico.id],
+                    tags: {
+                      origem: "publicacao_r2_previsao",
+                      pico_id: pico.id,
+                    },
+                  },
+                  opcoes.relatorSentry,
+                );
               }
             }
           },
@@ -1217,6 +1241,7 @@ export function criarManipuladorAtualizarDadosDinamicos(
           saudeFontes: saudeParaIndicePublico,
           ultimaAtualizacaoPorFonte: estadoOrq.ultima_atualizacao_por_fonte,
           estadoPicos: estadoOrq.estado_picos,
+          acumuladorAnomalias: acumuladorAnomaliasFisicas,
         });
         await Promise.all([
           publicadorR2.publicarObjeto({
@@ -1250,6 +1275,38 @@ export function criarManipuladorAtualizarDadosDinamicos(
         }
       } catch (erroR2Dinamico) {
         saude.registrarFalha("publicacao_r2_dinamico", erroR2Dinamico);
+      }
+
+      // 7a-obs. Reporta anomalias físicas grosseiras descartadas na fronteira pública (warning deduplicado)
+      for (const anomalia of acumuladorAnomaliasFisicas.listarResumos()) {
+        await relatarErroSentry(
+          new Error(
+            `Anomalia física grosseira descartada na fronteira pública (${anomalia.fonteId}.${anomalia.variavel}: ${anomalia.ocorrencias} ocorrência(s), faixa [${anomalia.menorValor}, ${anomalia.maiorValor}]).`,
+          ),
+          {
+            dsn: dsnSentry,
+            servico: NOME_SERVICO_SENTRY,
+            ambiente: ambienteSentry,
+            nivel: "warning",
+            fingerprint: [
+              "clima-anomalia-fisica-fonte",
+              anomalia.fonteId,
+              anomalia.variavel,
+            ],
+            tags: {
+              fonte: anomalia.fonteId,
+              variavel: anomalia.variavel,
+              origem: "sanitizador_fisico_previsao",
+            },
+            extras: {
+              ocorrencias: anomalia.ocorrencias,
+              menor_valor: anomalia.menorValor,
+              maior_valor: anomalia.maiorValor,
+              picos_amostra: anomalia.picosAmostra,
+            },
+          },
+          opcoes.relatorSentry,
+        );
       }
 
       // 7b. Google DeepMind WeatherNext 3 (PRIVADO_DATALAKE — executa após R2 público para nunca atrasar celulares)

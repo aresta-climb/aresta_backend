@@ -42,7 +42,16 @@ import { arredondar } from "./geometria_contornos.ts";
 import { deslocarDataIso } from "./historico_chuva_cemaden.ts";
 import { calcularSha256Hex } from "./publicador_r2_sigv4.ts";
 import { ehFontePublicaDinamica } from "./registro_fontes_clima.ts";
+import {
+  type AcumuladorAnomaliasFisicas,
+  sanitizarSerieParaFronteiraPublica,
+  sanitizarValorChuvaMm,
+} from "./sanitizador_fisico_previsao.ts";
 import { limparCarimboAlertaSentry } from "./saude_fontes.ts";
+import {
+  validarIndiceDinamicoParaPublicacao,
+  validarPrevisaoPicoParaPublicacao,
+} from "./validador_contrato_dinamico.ts";
 import type {
   BolhaChuvaJson,
   BolhaIncendioJson,
@@ -148,51 +157,21 @@ function validarFontePublicaPermitida(
   }
 }
 
-const CHAVES_VETORES_PUBLICOS: ReadonlyArray<keyof SeriePrevisaoHistoricoR2> = [
-  "temp_c",
-  "ponto_orvalho_c",
-  "umidade_pct",
-  "chuva_mm",
-  "prob_chuva_pct",
-  "vento_kmh",
-  "rajada_kmh",
-  "vento_dir_graus",
-  "radiacao_solar_wm2",
-  "codigo_wmo",
-  "indice_uv",
-  "indice_uv_ceu_limpo",
-  "neblina_pct",
-];
-
 /**
- * Recorta uma série de fonte pública para no máximo `120 h` e mantém apenas os campos
- * suportados pelo contrato público (`PrevisaoPicoDetalhada`), mantendo `estado_picos` enxuto.
+ * Recorta uma série de fonte pública para no máximo `120 h`, sanitiza grandezas físicas na
+ * fronteira pública e mantém apenas os campos suportados pelo contrato público (`PrevisaoPicoDetalhada`),
+ * preservando a série original intacta para o Data Lake privado.
  */
 export function recortarSerieParaPublicacaoPublica(
   serie: SeriePrevisaoHistoricoR2,
+  contexto?: { acumulador?: AcumuladorAnomaliasFisicas; picoId?: string },
 ): SeriePrevisaoHistoricoR2 {
   validarFontePublicaPermitida(serie.fonte_id, serie);
-  const horizonte = Math.min(HORIZONTE_PUBLICO_MAX_HORAS, serie.horizonte_horas);
-  const recortada: SeriePrevisaoHistoricoR2 = {
-    fonte_id: serie.fonte_id,
-    nome_fonte: serie.nome_fonte,
-    coletado_em: serie.coletado_em,
-    rodada_modelo_utc: serie.rodada_modelo_utc,
-    inicio_utc: serie.inicio_utc,
-    passo_horas: serie.passo_horas,
-    horizonte_horas: horizonte,
-    resolucao_nativa_horas: serie.resolucao_nativa_horas,
-  };
-  for (const chave of CHAVES_VETORES_PUBLICOS) {
-    const vetor = serie[chave];
-    if (Array.isArray(vetor)) {
-      (recortada as unknown as Record<string, unknown>)[chave] = vetor.slice(
-        0,
-        horizonte,
-      );
-    }
-  }
-  return recortada;
+  return sanitizarSerieParaFronteiraPublica(
+    serie,
+    HORIZONTE_PUBLICO_MAX_HORAS,
+    contexto,
+  );
 }
 
 function normalizarAlertasOrdenados(
@@ -224,30 +203,36 @@ export function alertasInmetIguais(
 
 function converterSerieParaProto(
   serie: SeriePrevisaoHistoricoR2,
+  contexto?: { acumulador?: AcumuladorAnomaliasFisicas; picoId?: string },
 ): SeriePrevisaoFonte {
-  const horizonte = Math.min(HORIZONTE_PUBLICO_MAX_HORAS, serie.horizonte_horas);
+  const saneada = sanitizarSerieParaFronteiraPublica(
+    serie,
+    HORIZONTE_PUBLICO_MAX_HORAS,
+    contexto,
+  );
+  const horizonte = saneada.horizonte_horas;
   return {
-    fonte_id: serie.fonte_id,
-    nome_fonte: serie.nome_fonte,
-    coletado_em: serie.coletado_em,
-    rodada_modelo_utc: serie.rodada_modelo_utc,
-    inicio_utc: serie.inicio_utc,
-    passo_horas: serie.passo_horas,
+    fonte_id: saneada.fonte_id,
+    nome_fonte: saneada.nome_fonte,
+    coletado_em: saneada.coletado_em,
+    rodada_modelo_utc: saneada.rodada_modelo_utc,
+    inicio_utc: saneada.inicio_utc,
+    passo_horas: saneada.passo_horas,
     horizonte_horas: horizonte,
-    resolucao_nativa_horas: serie.resolucao_nativa_horas,
-    temp_c: paraVetorFloatProto(serie.temp_c, horizonte),
-    ponto_orvalho_c: paraVetorFloatProto(serie.ponto_orvalho_c, horizonte),
-    umidade_pct: paraVetorFloatProto(serie.umidade_pct, horizonte),
-    chuva_mm: paraVetorFloatProto(serie.chuva_mm, horizonte),
-    prob_chuva_pct: paraVetorFloatProto(serie.prob_chuva_pct, horizonte),
-    vento_kmh: paraVetorFloatProto(serie.vento_kmh, horizonte),
-    rajada_kmh: paraVetorFloatProto(serie.rajada_kmh, horizonte),
-    vento_dir_graus: paraVetorFloatProto(serie.vento_dir_graus, horizonte),
-    radiacao_solar_wm2: paraVetorFloatProto(serie.radiacao_solar_wm2, horizonte),
-    codigo_wmo: paraVetorWmoProto(serie.codigo_wmo, horizonte),
-    indice_uv: paraVetorFloatProto(serie.indice_uv, horizonte),
-    indice_uv_ceu_limpo: paraVetorFloatProto(serie.indice_uv_ceu_limpo, horizonte),
-    neblina_pct: paraVetorFloatProto(serie.neblina_pct, horizonte),
+    resolucao_nativa_horas: saneada.resolucao_nativa_horas,
+    temp_c: paraVetorFloatProto(saneada.temp_c, horizonte),
+    ponto_orvalho_c: paraVetorFloatProto(saneada.ponto_orvalho_c, horizonte),
+    umidade_pct: paraVetorFloatProto(saneada.umidade_pct, horizonte),
+    chuva_mm: paraVetorFloatProto(saneada.chuva_mm, horizonte),
+    prob_chuva_pct: paraVetorFloatProto(saneada.prob_chuva_pct, horizonte),
+    vento_kmh: paraVetorFloatProto(saneada.vento_kmh, horizonte),
+    rajada_kmh: paraVetorFloatProto(saneada.rajada_kmh, horizonte),
+    vento_dir_graus: paraVetorFloatProto(saneada.vento_dir_graus, horizonte),
+    radiacao_solar_wm2: paraVetorFloatProto(saneada.radiacao_solar_wm2, horizonte),
+    codigo_wmo: paraVetorWmoProto(saneada.codigo_wmo, horizonte),
+    indice_uv: paraVetorFloatProto(saneada.indice_uv, horizonte),
+    indice_uv_ceu_limpo: paraVetorFloatProto(saneada.indice_uv_ceu_limpo, horizonte),
+    neblina_pct: paraVetorFloatProto(saneada.neblina_pct, horizonte),
   };
 }
 
@@ -256,6 +241,7 @@ export interface EntradaMontarPrevisaoPico {
   seriesPorFonte: Readonly<Record<string, SeriePrevisaoHistoricoR2>>;
   alertasInmet: ReadonlyArray<AlertaOficialInmet>;
   alertasAtualizadosEm: string;
+  acumuladorAnomalias?: AcumuladorAnomaliasFisicas;
 }
 
 export interface PrevisaoPicoSerializada {
@@ -266,8 +252,8 @@ export interface PrevisaoPicoSerializada {
 
 /**
  * Monta e serializa `PrevisaoPicoDetalhada` de forma 100% determinística (séries ordenadas por
- * `fonte_id`, alertas ordenados por `id_aviso`, `gerado_em` derivado do maior timestamp efetivo)
- * e calcula seu digest SHA-256 canônico.
+ * `fonte_id`, alertas ordenados por `id_aviso`, `gerado_em` derivado do maior timestamp efetivo),
+ * aplica sanitização física + guarda pré-publicação Fail-Fast e calcula seu digest SHA-256 canônico.
  */
 export async function montarPrevisaoPicoDetalhadaBinario(
   entrada: EntradaMontarPrevisaoPico,
@@ -278,7 +264,12 @@ export async function montarPrevisaoPicoDetalhadaBinario(
       return serie;
     })
     .sort((a, b) => a.fonte_id.localeCompare(b.fonte_id))
-    .map(converterSerieParaProto);
+    .map((serie) =>
+      converterSerieParaProto(serie, {
+        acumulador: entrada.acumuladorAnomalias,
+        picoId: entrada.picoId,
+      })
+    );
   const alertasOrdenados = normalizarAlertasOrdenados(entrada.alertasInmet);
 
   const candidatosTimestamp = [
@@ -294,6 +285,7 @@ export async function montarPrevisaoPicoDetalhadaBinario(
     alertas_inmet: alertasOrdenados,
     series: seriesOrdenadas,
   };
+  validarPrevisaoPicoParaPublicacao(mensagem);
   const bytes = codificarPrevisaoPicoDetalhada(mensagem);
   const checksumSha256 = await calcularSha256Hex(bytes);
   return { mensagem, bytes, checksumSha256 };
@@ -313,6 +305,7 @@ export function calcularResumoDiasPrevisao(
   seriesPorFonte: Readonly<Record<string, SeriePrevisaoHistoricoR2>>,
   agora: Date,
   cacheDatas: Map<string, string> = new Map(),
+  acumuladorAnomalias?: AcumuladorAnomaliasFisicas,
 ): ResumoDiaPrevisao[] {
   const fuso = resolverFusoHorarioPico(picoId);
   const dataHoje = dataCivilNoFusoMs(agora.getTime(), fuso, cacheDatas);
@@ -343,8 +336,12 @@ export function calcularResumoDiasPrevisao(
       // Em D+0, compara apenas horas restantes (>= hora atual UTC) entre modelos coletados em slots distintos
       if (dataLocal === dataHoje && instanteMs < horaAtualUtcMs) continue;
 
-      const c = serie.chuva_mm?.[i];
-      if (typeof c === "number" && Number.isFinite(c)) {
+      const c = sanitizarValorChuvaMm(serie.chuva_mm?.[i], {
+        acumulador: acumuladorAnomalias,
+        fonteId: serie.fonte_id,
+        picoId,
+      });
+      if (c !== null) {
         possuiChuvaModeloPorDia.add(dataLocal);
         somaChuvaModeloPorDia.set(
           dataLocal,
@@ -429,6 +426,7 @@ export interface EntradaMontarIndiceDinamico {
   saudeFontes: Readonly<Record<string, EstadoFonteJson>>;
   ultimaAtualizacaoPorFonte: Readonly<Record<string, string>>;
   estadoPicos: Readonly<Record<string, EstadoPicoPersistido>>;
+  acumuladorAnomalias?: AcumuladorAnomaliasFisicas;
 }
 
 /** Monta o índice global `IndiceDinamico` retornando tanto a mensagem estruturada quanto os bytes Protobuf. */
@@ -536,6 +534,7 @@ export function montarIndiceDinamicoCompleto(
           series,
           entrada.agora,
           cacheDatasCivis,
+          entrada.acumuladorAnomalias,
         ),
         arquivos,
       };
@@ -551,6 +550,7 @@ export function montarIndiceDinamicoCompleto(
     resumos_picos: resumosPicos,
   };
 
+  validarIndiceDinamicoParaPublicacao(mensagem);
   return { bytes: codificarIndiceDinamico(mensagem), mensagem };
 }
 
