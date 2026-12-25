@@ -90,7 +90,7 @@ As Edge Functions utilizam as seguintes variáveis de ambiente:
 * `R2_SERVING_ACCOUNT_ID` / `R2_SERVING_ACCESS_KEY_ID` / `R2_SERVING_SECRET_ACCESS_KEY`: **(Obrigatórios — `processar-exclusoes-agendadas`)** Credenciais S3 (AWS SigV4) do token R2 dedicado para remoção privada de mídias em `perfil/{autor_id_publico}/` no bucket `aresta-serving` (`R2_BUCKET_SERVING`, opcional).
 * `R2_SERVING_ENDPOINT_URL` / `RESEND_API_URL`: **(Opcionais — somente testes/smoke locais)** Sobrescrevem o endpoint S3 do R2 e da API Resend na Edge Function `processar-exclusoes-agendadas`.
 * `RESEND_API_KEY`: **(Obrigatório — `processar-exclusoes-agendadas`)** Chave dedicada do Resend (*Sending access* em `arestaclimb.com`) para envio dos e-mails transacionais de confirmação de exclusão de conta (`conta@arestaclimb.com`).
-* `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY`: **(Automáticos)** Injetadas automaticamente pelo runtime do Supabase nas Edge Functions (e também configuradas no Supabase Vault como `supabase_url` e `service_role_key` para o `pg_cron` diário).
+* `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY`: **(Automáticos)** Injetadas automaticamente pelo runtime do Supabase nas Edge Functions (em projetos com chaves modernas, o runtime injeta a chave `default` do tipo `secret`, prefixo `sb_secret_*`). Também devem ser configuradas no **Supabase Vault** como `supabase_url` e `service_role_key` (usando o mesmo valor `sb_secret_*`, **não** o JWT legado `eyJ...`) para os disparos `pg_cron` (`atualizar-dados-dinamicos-10m` e `processar-exclusoes-agendadas-diario`). No GitHub Actions, o smoke pós-deploy resolve dinamicamente a chave `default` (`type: "secret"`) via Supabase Management API usando `SUPABASE_ACCESS_TOKEN` e `SUPABASE_PROJECT_ID`.
 
 ---
 

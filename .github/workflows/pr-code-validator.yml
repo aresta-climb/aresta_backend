@@ -138,11 +138,13 @@ jobs:
 
       - name: Iniciar Supabase Local e Executar Smoke Test de Exclusão
         run: |
+          set -euo pipefail
           supabase start -x studio,realtime,imgproxy,mailpit,logflare,vector,supavisor,edge-runtime,postgres-meta
           eval "$(supabase status -o env)"
           SUPABASE_URL="$API_URL" \
-          SUPABASE_ANON_KEY="${ANON_KEY:-$PUBLISHABLE_KEY}" \
-          SUPABASE_SERVICE_ROLE_KEY="${SERVICE_ROLE_KEY:-$SECRET_KEY}" \
+          SUPABASE_PUBLISHABLE_KEY="$PUBLISHABLE_KEY" \
+          SUPABASE_SECRET_KEY="$SECRET_KEY" \
+          SUPABASE_LEGACY_SERVICE_ROLE_KEY="${SERVICE_ROLE_KEY:-}" \
           SUPABASE_DB_URL="$DB_URL" \
             deno test -A --config supabase/functions/deno.json \
               supabase/tests/smoke_exclusao_conta_docker_test.ts

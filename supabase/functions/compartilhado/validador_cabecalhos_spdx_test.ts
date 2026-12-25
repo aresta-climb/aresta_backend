@@ -268,13 +268,34 @@ Deno.test("validador_cabecalhos_spdx: workflow deploy-functions.yml testa migrac
   assertStringIncludes(conteudoWorkflow, '{"dry_run":true}');
   assert(
     !conteudoWorkflow.includes("secrets.SUPABASE_SERVICE_ROLE_KEY"),
-    "smoke-pos-deploy-exclusao não deve exigir secret duplicada SUPABASE_SERVICE_ROLE_KEY; deve resolver service_role via Supabase Management API usando SUPABASE_ACCESS_TOKEN.",
+    "smoke-pos-deploy-exclusao não deve exigir secret duplicada SUPABASE_SERVICE_ROLE_KEY; deve resolver a chave secreta via Supabase Management API usando SUPABASE_ACCESS_TOKEN.",
+  );
+  assert(
+    !conteudoWorkflow.includes('select(.name == "service_role")'),
+    "smoke-pos-deploy-exclusao não deve selecionar a chave JWT legada 'service_role'; o runtime das Edge Functions injeta a chave moderna type='secret' (sb_secret_*).",
   );
   assertStringIncludes(
     conteudoWorkflow,
     "https://api.supabase.com/v1/projects/${PROJECT_ID}/api-keys?reveal=true",
   );
-  assertStringIncludes(conteudoWorkflow, '::add-mask::${CHAVE_SERVICE_ROLE}');
+  assertStringIncludes(
+    conteudoWorkflow,
+    'select(.type == "secret" and .name == "default") | .api_key',
+  );
+  assertStringIncludes(conteudoWorkflow, '[[ "$CHAVE_SECRETA" != sb_secret_* ]]');
+  assertStringIncludes(conteudoWorkflow, '::add-mask::${CHAVE_SECRETA}');
+
+  // Smoke Docker presubmit (pr-code-validator.yml) deve usar corte limpo com chaves modernas sb_publishable_*/sb_secret_*
+  const conteudoPrValidator = await Deno.readTextFile(
+    `${RAIZ_REPOSITORIO}/.github/workflows/pr-code-validator.yml`,
+  );
+  assert(
+    !conteudoPrValidator.includes("${ANON_KEY:-$PUBLISHABLE_KEY}") &&
+      !conteudoPrValidator.includes("${SERVICE_ROLE_KEY:-$SECRET_KEY}"),
+    "pr-code-validator.yml não deve priorizar chaves JWT legadas ANON_KEY/SERVICE_ROLE_KEY no smoke Docker.",
+  );
+  assertStringIncludes(conteudoPrValidator, 'SUPABASE_PUBLISHABLE_KEY="$PUBLISHABLE_KEY"');
+  assertStringIncludes(conteudoPrValidator, 'SUPABASE_SECRET_KEY="$SECRET_KEY"');
 
   // Deve manter supabase/config.toml sem chaves depreciadas no Supabase CLI v3+ e com atualizar-dados-dinamicos
   const conteudoConfigToml = await Deno.readTextFile(

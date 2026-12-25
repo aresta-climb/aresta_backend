@@ -96,8 +96,8 @@ async function executarSqlPsql(
 
 async function criarELogarUsuario(opcoes: {
   supabaseUrl: string;
-  anonKey: string;
-  serviceRoleKey: string;
+  chavePublicavel: string;
+  chaveSecreta: string;
   email: string;
   senha: string;
   autorIdPublico: string;
@@ -105,8 +105,8 @@ async function criarELogarUsuario(opcoes: {
   const resCriar = await fetch(`${opcoes.supabaseUrl}${ROTA_TESTE_CRIAR_USUARIO_ADMIN_GOTRUE}`, {
     method: "POST",
     headers: {
-      apikey: opcoes.serviceRoleKey,
-      Authorization: `Bearer ${opcoes.serviceRoleKey}`,
+      apikey: opcoes.chaveSecreta,
+      Authorization: `Bearer ${opcoes.chaveSecreta}`,
       "Content-Type": "application/json",
     },
     body: JSON.stringify({
@@ -127,7 +127,7 @@ async function criarELogarUsuario(opcoes: {
     {
       method: "POST",
       headers: {
-        apikey: opcoes.anonKey,
+        apikey: opcoes.chavePublicavel,
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
@@ -162,9 +162,21 @@ function criarBytesWebpMinimo(): Uint8Array<ArrayBuffer> {
 
 Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 7 dias, RLS, Worker R2, purga total e e-mail localizado", async () => {
   const supabaseUrl = exigirEnv("SUPABASE_URL").replace(/\/+$/, "");
-  const anonKey = exigirEnv("SUPABASE_ANON_KEY");
-  const serviceRoleKey = exigirEnv("SUPABASE_SERVICE_ROLE_KEY");
+  const chavePublicavel = exigirEnv("SUPABASE_PUBLISHABLE_KEY");
+  const chaveSecreta = exigirEnv("SUPABASE_SECRET_KEY");
+  const chaveLegadaServiceRole = (
+    Deno.env.get("SUPABASE_LEGACY_SERVICE_ROLE_KEY") ?? ""
+  ).trim() || "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.legado.assinatura";
   const dbUrl = exigirEnv("SUPABASE_DB_URL");
+
+  assert(
+    chavePublicavel.startsWith("sb_publishable_"),
+    "O smoke Docker deve exercitar a chave moderna SUPABASE_PUBLISHABLE_KEY (sb_publishable_*).",
+  );
+  assert(
+    chaveSecreta.startsWith("sb_secret_"),
+    "O smoke Docker deve exercitar a chave moderna SUPABASE_SECRET_KEY (sb_secret_*), espelhando o runtime de produção.",
+  );
 
   const bucketR2 = new BucketR2MidiaFake();
   bucketR2.tamanhoPaginaListagem = 2;
@@ -177,7 +189,7 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
       processarRequisicaoMidiaPerfil(req, {
         SERVING_BUCKET: bucketR2,
         SUPABASE_URL: supabaseUrl,
-        SUPABASE_PUBLISHABLE_KEY: anonKey,
+        SUPABASE_PUBLISHABLE_KEY: chavePublicavel,
         SENTRY_DSN: "https://public@o1.ingest.sentry.io/99",
         relatorSentry: relatorSentryWorker,
       }),
@@ -310,7 +322,7 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
       const resRpc = await fetch(`${supabaseUrl}${rpcProibida}`, {
         method: rpcProibida.includes("/rpc/") ? "POST" : "GET",
         headers: {
-          apikey: anonKey,
+          apikey: chavePublicavel,
           "Content-Type": "application/json",
         },
         body: rpcProibida.includes("/rpc/") ? "{}" : undefined,
@@ -328,7 +340,7 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
       `${supabaseUrl}${ROTA_LISTAR_INTERACOES_COMUNIDADE}?select=*`,
       {
         method: "GET",
-        headers: { apikey: anonKey, Accept: "application/json" },
+        headers: { apikey: chavePublicavel, Accept: "application/json" },
       },
     );
     await resAnonInteracoes.body?.cancel();
@@ -342,31 +354,31 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
     // -------------------------------------------------------------------------
     const usuarioA = await criarELogarUsuario({
       supabaseUrl,
-      anonKey,
-      serviceRoleKey,
+      chavePublicavel,
+      chaveSecreta,
       email: "smoke.a@arestaclimb.com",
       senha: "SenhaSmokeA#2026",
       autorIdPublico: "AUTORSMOKEAAA1",
     });
     const usuarioB = await criarELogarUsuario({
       supabaseUrl,
-      anonKey,
-      serviceRoleKey,
+      chavePublicavel,
+      chaveSecreta,
       email: "smoke.b@arestaclimb.com",
       senha: "SenhaSmokeB#2026",
       autorIdPublico: "AUTORSMOKEBBB2",
     });
     const usuarioC = await criarELogarUsuario({
       supabaseUrl,
-      anonKey,
-      serviceRoleKey,
+      chavePublicavel,
+      chaveSecreta,
       email: "smoke.c@arestaclimb.com",
       senha: "SenhaSmokeC#2026",
       autorIdPublico: "AUTORSMOKECCC3",
     });
 
     const headersUsuario = (jwt: string) => ({
-      apikey: anonKey,
+      apikey: chavePublicavel,
       Authorization: `Bearer ${jwt}`,
       "Content-Type": "application/json",
       Accept: "application/json",
@@ -703,7 +715,7 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
         {
           method: "GET",
           headers: {
-            apikey: anonKey,
+            apikey: chavePublicavel,
             Authorization: `Bearer ${jwt}`,
             Accept: "application/json",
           },
@@ -767,7 +779,7 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
 
     const resComCarencia = await publicarComunidadePicosPendentes({
       supabaseUrl,
-      chaveServiceRole: serviceRoleKey,
+      chaveServiceRole: chaveSecreta,
       bucketDinamico,
       geradoEm: "2026-12-24T04:00:00.000Z",
       picosOficiais: new Set([PICO_ID_SMOKE]),
@@ -779,7 +791,7 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
     assertEquals(resComCarencia.falhas, 0);
     await limparPicosComunidadeConfirmados({
       supabaseUrl,
-      chaveServiceRole: serviceRoleKey,
+      chaveServiceRole: chaveSecreta,
       picosConfirmados: resComCarencia.picosConfirmadosParaLimparFila,
     });
 
@@ -854,7 +866,7 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
 
     const resComRestaurado = await publicarComunidadePicosPendentes({
       supabaseUrl,
-      chaveServiceRole: serviceRoleKey,
+      chaveServiceRole: chaveSecreta,
       bucketDinamico,
       geradoEm: "2026-12-24T04:10:00.000Z",
       picosOficiais: new Set([PICO_ID_SMOKE]),
@@ -865,7 +877,7 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
     assertEquals(resComRestaurado.picosPublicados, 1);
     await limparPicosComunidadeConfirmados({
       supabaseUrl,
-      chaveServiceRole: serviceRoleKey,
+      chaveServiceRole: chaveSecreta,
       picosConfirmados: resComRestaurado.picosConfirmadosParaLimparFila,
     });
     const comRestauradoDec = decodificarComunidadePico(
@@ -906,8 +918,8 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
       {
         method: "PATCH",
         headers: {
-          apikey: serviceRoleKey,
-          Authorization: `Bearer ${serviceRoleKey}`,
+          apikey: chaveSecreta,
+          Authorization: `Bearer ${chaveSecreta}`,
           "Content-Type": "application/json",
         },
         body: JSON.stringify({ exclusao_agendada_em: "2026-01-01T00:00:00Z" }),
@@ -922,7 +934,7 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
       obterVariavelAmbiente: (chave) =>
         ({
           SUPABASE_URL: supabaseUrl,
-          SUPABASE_SERVICE_ROLE_KEY: serviceRoleKey,
+          SUPABASE_SERVICE_ROLE_KEY: chaveSecreta,
           R2_SERVING_ACCOUNT_ID: "conta-smoke-r2",
           R2_SERVING_ACCESS_KEY_ID: "ak-smoke-r2",
           R2_SERVING_SECRET_ACCESS_KEY: "sk-smoke-r2-secreta",
@@ -935,12 +947,25 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
       relatorSentryCrons: relatorCronsFn,
     });
 
-    // 6a. dry_run: true -> 200 modo saude
+    // 6a. JWT legado rejeitado com 401; chave moderna sb_secret_* retorna 200 modo saude
+    const resDryRunLegado = await manipuladorFn(
+      new Request(`${supabaseUrl}${ROTA_PROCESSAR_EXCLUSOES_AGENDADAS}`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${chaveLegadaServiceRole}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ dry_run: true }),
+      }),
+    );
+    assertEquals(resDryRunLegado.status, 401);
+    assertEquals((await resDryRunLegado.json()).erro, "nao_autorizado");
+
     const resDryRun = await manipuladorFn(
       new Request(`${supabaseUrl}${ROTA_PROCESSAR_EXCLUSOES_AGENDADAS}`, {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${serviceRoleKey}`,
+          Authorization: `Bearer ${chaveSecreta}`,
           "Content-Type": "application/json",
         },
         body: JSON.stringify({ dry_run: true }),
@@ -954,7 +979,7 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
     const resAdiado = await manipuladorFn(
       new Request(`${supabaseUrl}${ROTA_PROCESSAR_EXCLUSOES_AGENDADAS}`, {
         method: "POST",
-        headers: { Authorization: `Bearer ${serviceRoleKey}` },
+        headers: { Authorization: `Bearer ${chaveSecreta}` },
         body: "{}",
       }),
     );
@@ -969,7 +994,7 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
     const resPurga = await manipuladorFn(
       new Request(`${supabaseUrl}${ROTA_PROCESSAR_EXCLUSOES_AGENDADAS}`, {
         method: "POST",
-        headers: { Authorization: `Bearer ${serviceRoleKey}` },
+        headers: { Authorization: `Bearer ${chaveSecreta}` },
         body: "{}",
       }),
     );
@@ -988,13 +1013,13 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
       0,
     );
 
-    // Verifica banco pós-purga via service_role
+    // Verifica banco pós-purga via chave secreta
     const resPerfisB = await fetch(
       `${supabaseUrl}${ROTA_CONSULTAR_PERFIS}?user_id=eq.${usuarioB.id}`,
       {
         headers: {
-          apikey: serviceRoleKey,
-          Authorization: `Bearer ${serviceRoleKey}`,
+          apikey: chaveSecreta,
+          Authorization: `Bearer ${chaveSecreta}`,
         },
       },
     );
@@ -1004,8 +1029,8 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
       `${supabaseUrl}${ROTA_LISTAR_CADENAS}?user_id=eq.${usuarioB.id}`,
       {
         headers: {
-          apikey: serviceRoleKey,
-          Authorization: `Bearer ${serviceRoleKey}`,
+          apikey: chaveSecreta,
+          Authorization: `Bearer ${chaveSecreta}`,
         },
       },
     );
@@ -1015,8 +1040,8 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
       `${supabaseUrl}${ROTA_LISTAR_INTERACOES_COMUNIDADE}?select=*`,
       {
         headers: {
-          apikey: serviceRoleKey,
-          Authorization: `Bearer ${serviceRoleKey}`,
+          apikey: chaveSecreta,
+          Authorization: `Bearer ${chaveSecreta}`,
         },
       },
     );
@@ -1070,7 +1095,7 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
     // purgar_conta_agendada marcou picos_comunidade_pendentes; republicação remove 100% de B do R2
     const resComPosPurga = await publicarComunidadePicosPendentes({
       supabaseUrl,
-      chaveServiceRole: serviceRoleKey,
+      chaveServiceRole: chaveSecreta,
       bucketDinamico,
       geradoEm: "2026-12-24T04:20:00.000Z",
       picosOficiais: new Set([PICO_ID_SMOKE]),
@@ -1081,7 +1106,7 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
     assertEquals(resComPosPurga.picosPublicados, 1);
     await limparPicosComunidadeConfirmados({
       supabaseUrl,
-      chaveServiceRole: serviceRoleKey,
+      chaveServiceRole: chaveSecreta,
       picosConfirmados: resComPosPurga.picosConfirmadosParaLimparFila,
     });
     const comPosPurgaDec = decodificarComunidadePico(

@@ -196,16 +196,16 @@ jobs:
             echo "::error::Falha ao consultar api-keys no Supabase Management API (HTTP ${API_KEYS_STATUS})."
             exit 1
           fi
-          CHAVE_SERVICE_ROLE=$(jq -r '.[] | select(.name == "service_role") | .api_key' "$CHAVES_ARQ" | head -n 1)
+          CHAVE_SECRETA=$(jq -r '.[] | select(.type == "secret" and .name == "default") | .api_key' "$CHAVES_ARQ" | head -n 1)
           rm -f "$CHAVES_ARQ"
-          if [ -z "$CHAVE_SERVICE_ROLE" ] || [ "$CHAVE_SERVICE_ROLE" = "null" ]; then
-            echo "::error::Chave service_role ausente na resposta do Supabase Management API."
+          if [ -z "$CHAVE_SECRETA" ] || [ "$CHAVE_SECRETA" = "null" ] || [[ "$CHAVE_SECRETA" != sb_secret_* ]]; then
+            echo "::error::Chave secreta default (type=secret, prefixo sb_secret_*) ausente na resposta do Supabase Management API."
             exit 1
           fi
-          echo "::add-mask::${CHAVE_SERVICE_ROLE}"
+          echo "::add-mask::${CHAVE_SECRETA}"
           HTTP_STATUS=$(curl -sS -o "$CORPO" -w "%{http_code}" \
             -X POST "https://${PROJECT_ID}.supabase.co/functions/v1/processar-exclusoes-agendadas" \
-            -H "Authorization: Bearer ${CHAVE_SERVICE_ROLE}" \
+            -H "Authorization: Bearer ${CHAVE_SECRETA}" \
             -H "Content-Type: application/json" \
             -d '{"dry_run":true}')
           echo "HTTP $HTTP_STATUS"
