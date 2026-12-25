@@ -215,3 +215,82 @@ jobs:
             echo "::error::Smoke test pós-deploy de processar-exclusoes-agendadas falhou."
             exit 1
           fi
+
+  smoke-pos-deploy-vault-crons:
+    name: Smoke Test Pós-Deploy Vault e pg_cron (Somente Leitura)
+    needs:
+      - migrate-database
+      - deploy
+    if: github.event_name != 'pull_request' && needs.migrate-database.result == 'success' && needs.deploy.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      PROJECT_ID: ${{ secrets.SUPABASE_PROJECT_ID }}
+    steps:
+      - name: Auditar nomes no Vault e saúde dos jobs pg_cron
+        run: |
+          set -euo pipefail
+          if [ -z "$PROJECT_ID" ] || [ -z "$SUPABASE_ACCESS_TOKEN" ]; then
+            echo "::error::Secrets SUPABASE_PROJECT_ID ou SUPABASE_ACCESS_TOKEN ausentes."
+            exit 1
+          fi
+          CORPO=$(mktemp)
+          trap 'rm -f "$CORPO"' EXIT
+          SQL_AUDITORIA=$(cat <<'SQL'
+          SELECT jsonb_build_object(
+            'vault_nomes', COALESCE((
+              SELECT jsonb_agg(name ORDER BY name)
+              FROM vault.secrets
+              WHERE name IN ('supabase_url', 'service_role_key')
+            ), '[]'::jsonb),
+            'jobs_ativos', COALESCE((
+              SELECT jsonb_agg(jobname ORDER BY jobname)
+              FROM cron.job
+              WHERE active = true
+                AND jobname IN ('atualizar-dados-dinamicos-10m', 'processar-exclusoes-agendadas-diario')
+            ), '[]'::jsonb),
+            'ultimas_falhas', COALESCE((
+              SELECT jsonb_agg(jsonb_build_object(
+                'jobname', j.jobname,
+                'runid', ult.runid,
+                'status', ult.status,
+                'start_time', ult.start_time,
+                'return_message', left(COALESCE(ult.return_message, ''), 200)
+              ))
+              FROM cron.job j
+              JOIN LATERAL (
+                SELECT runid, status, start_time, return_message
+                FROM cron.job_run_details d
+                WHERE d.jobid = j.jobid
+                ORDER BY d.runid DESC
+                LIMIT 1
+              ) ult ON true
+              WHERE j.jobname IN ('atualizar-dados-dinamicos-10m', 'processar-exclusoes-agendadas-diario')
+                AND lower(COALESCE(ult.status, '')) = 'failed'
+            ), '[]'::jsonb)
+          ) AS auditoria;
+          SQL
+          )
+          PAYLOAD=$(jq -n --arg query "$SQL_AUDITORIA" '{query: $query}')
+          HTTP_STATUS=$(curl -sS -o "$CORPO" -w "%{http_code}" \
+            -X POST "https://api.supabase.com/v1/projects/${PROJECT_ID}/database/query" \
+            -H "Authorization: Bearer ${SUPABASE_ACCESS_TOKEN}" \
+            -H "Content-Type: application/json" \
+            -d "$PAYLOAD")
+          echo "HTTP $HTTP_STATUS"
+          cat "$CORPO"
+          echo ""
+          if [ "$HTTP_STATUS" -lt 200 ] || [ "$HTTP_STATUS" -ge 300 ]; then
+            echo "::error::Falha ao consultar auditoria de Vault e pg_cron via Supabase Management API (HTTP ${HTTP_STATUS})."
+            exit 1
+          fi
+          if ! jq -e '.[0].auditoria |
+            ((.vault_nomes | index("supabase_url")) != null) and
+            ((.vault_nomes | index("service_role_key")) != null) and
+            ((.jobs_ativos | index("atualizar-dados-dinamicos-10m")) != null) and
+            ((.jobs_ativos | index("processar-exclusoes-agendadas-diario")) != null) and
+            ((.ultimas_falhas | length) == 0)' "$CORPO" >/dev/null; then
+            echo "::error::Auditoria pós-deploy de Vault/pg_cron reprovada: verifique supabase_url/service_role_key em vault.secrets, jobs ativos em cron.job e falhas recentes em cron.job_run_details."
+            exit 1
+          fi

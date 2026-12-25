@@ -1456,18 +1456,27 @@ export function criarManipuladorAtualizarDadosDinamicos(
         saude.registrarFalha("arquivamento_r2_historico", erroDataLake);
       }
 
-      // 9. Auditoria leve de saúde de infraestrutura Supabase (`net._http_response` 5xx/546 + tamanho do banco)
+      // 9. Auditoria leve de saúde de infraestrutura Supabase (`net._http_response` >= 400, `cron.job_run_details` failed + tamanho do banco)
       try {
         const cursorAnterior =
           estadoOrq.cache_estado_tempo_real.ultimo_http_response_auditado_id ??
           0;
+        const cursorCronAnterior =
+          estadoOrq.cache_estado_tempo_real.ultimo_cron_run_auditado_id;
+        // Em upgrade de banco já operacional (cursor HTTP > 0 sem cursor cron), faz bootstrap sem reenviar falhas históricas já resolvidas
+        const cursorCronConsulta = cursorCronAnterior !== undefined
+          ? cursorCronAnterior
+          : (cursorAnterior > 0 ? null : 0);
         const auditoriaInfra = await auditarSaudeInfraClimaSupabase(
           supabaseUrl,
           chaveServiceRole,
           cursorAnterior,
+          cursorCronConsulta,
         );
         estadoOrq.cache_estado_tempo_real.ultimo_http_response_auditado_id =
           Math.max(cursorAnterior, auditoriaInfra.maior_id_http_response);
+        estadoOrq.cache_estado_tempo_real.ultimo_cron_run_auditado_id =
+          Math.max(cursorCronAnterior ?? 0, auditoriaInfra.maior_runid_cron);
 
         for (const falhaHttp of auditoriaInfra.falhas_http) {
           const codigoRotulo = falhaHttp.timed_out
@@ -1496,6 +1505,36 @@ export function criarManipuladorAtualizarDadosDinamicos(
                 error_msg: falhaHttp.error_msg,
                 content: falhaHttp.content,
                 created: falhaHttp.created,
+              },
+            },
+            opcoes.relatorSentry,
+          );
+        }
+
+        for (const falhaCron of auditoriaInfra.falhas_cron) {
+          await relatarErroSentry(
+            new Error(
+              `Falha SQL no pg_cron '${falhaCron.jobname}' (runid=${falhaCron.runid}): ${
+                falhaCron.return_message || "sem detalhe"
+              }`,
+            ),
+            {
+              dsn: dsnSentry,
+              servico: NOME_SERVICO_SENTRY,
+              ambiente: ambienteSentry,
+              nivel: "error",
+              fingerprint: ["supabase-infra-pg-cron-falha", falhaCron.jobname],
+              tags: {
+                origem: "pg_cron_auditoria",
+                jobname: falhaCron.jobname,
+              },
+              extras: {
+                runid: falhaCron.runid,
+                jobid: falhaCron.jobid,
+                jobname: falhaCron.jobname,
+                status: falhaCron.status,
+                return_message: falhaCron.return_message,
+                start_time: falhaCron.start_time,
               },
             },
             opcoes.relatorSentry,

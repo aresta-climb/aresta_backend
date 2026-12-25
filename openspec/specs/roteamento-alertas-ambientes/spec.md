@@ -78,7 +78,7 @@ O repositório SHALL disponibilizar documentação clara em português explicand
 - **THEN** o `README.md` SHALL conter link direto para o guia de acompanhamento no celular detalhando a URL do servidor `ntfy.arestaclimb.com`, os três tópicos (`incidentes-prod`, `bugs-pre-prod`, `comunidade-e-prs`), o significado das prioridades/cores e o passo a passo para Android e iOS
 
 ### Requirement: Monitoramento Sentry Crons no gatilho agendado do Worker de alertas
-O handler `scheduled` do `aresta-alertas-worker` SHALL emitir check-ins Sentry Crons (`in_progress` no início e `ok` ao concluir ou `error` em caso de exceção não tratada) com o slug de monitor configurável (`SENTRY_CRONS_MONITOR_SLUG`, padrão `aresta-alertas-worker`) e expressão cron `*/5 * * * *`, reportando falhas não tratadas ao Sentry via `relatarErroSentry` antes de propagar a exceção (Fail-Fast).
+O handler `scheduled` do `aresta-alertas-worker` SHALL emitir check-ins Sentry Crons (`in_progress` → `ok`/`error`, `*/5 * * * *`, `failure_issue_threshold` padrão `1`) usando `sentry_crons` com retry exponencial curto em falhas transitórias (`429`/`5xx`/rede) e diagnóstico explícito sem vazar DSN, SHALL impor `AbortSignal.timeout` em todas as chamadas HTTP externas do Worker e SHALL reportar exceções não tratadas via `relatarErroSentry` antes de propagá-las (Fail-Fast).
 
 #### Scenario: Execução bem-sucedida do reprocessamento agendado emite check-ins `in_progress` e `ok`
 - **WHEN** o handler `scheduled` do `aresta-alertas-worker` é acionado com `SENTRY_DSN` configurado e `processarFilaRetentativas` conclui sem erros
@@ -87,6 +87,14 @@ O handler `scheduled` do `aresta-alertas-worker` SHALL emitir check-ins Sentry C
 #### Scenario: Falha no reprocessamento agendado reporta ao Sentry, emite check-in `error` e propaga exceção
 - **WHEN** ocorre uma exceção inesperada durante o reprocessamento da fila no handler `scheduled`
 - **THEN** o sistema SHALL reportar o erro via `relatarErroSentry`, enviar check-in `error` com o mesmo `checkInId` ao Sentry Crons e relançar a exceção sem engoli-la silenciosamente
+
+#### Scenario: Retry exponencial em falhas transitórias de check-in e diagnóstico explícito sem vazar DSN
+- **WHEN** o envio de check-in ao Sentry Crons recebe `HTTP 429`, `HTTP 5xx` ou erro de rede/timeout, ou recebe `HTTP 4xx` definitivo
+- **THEN** o cliente SHALL retentar até `3` vezes com backoff exponencial (`500 ms`, `1.000 ms`) apenas para `429`/`5xx`/rede, SHALL falhar imediatamente sem retentar em `4xx` definitivos e SHALL registrar diagnóstico explícito da falha sem expor credenciais do DSN
+
+#### Scenario: Chamadas HTTP externas do Worker de alertas impõem AbortSignal.timeout contra travamento do cron
+- **WHEN** qualquer cliente HTTP externo do `aresta-alertas-worker` (`Discord`, `ntfy`, `WAHA`, `Resend`, `Sentry`, `GitHub App` ou verificador de lojas) realiza uma requisição `fetch`
+- **THEN** o cliente SHALL anexar um `AbortSignal` com timeout limitado (padrão `10 s`) à requisição para impedir que um serviço externo lento (como reinício de `ntfy`/VM) trave `processarFilaRetentativas` e aborte o check-in `ok` do gatilho `scheduled`
 
 ### Requirement: Filtragem determinística de recusas legítimas de PR pelo prefixo `[VALIDACAO_PR]`
 Para falhas nos workflows de PR do `aresta_db`, o sistema SHALL ignorar a falha somente quando a conclusão não for `startup_failure` nem `timed_out`, houver ao menos um step falho e todos iniciarem com `[VALIDACAO_PR]`. Em falha na consulta de steps ao GitHub, SHALL reportar ao Sentry, registrar o erro no alerta/Issue e abrir `P0`.

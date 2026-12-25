@@ -16,6 +16,8 @@ export interface KvCacheLojasCompativel {
   get(chave: string): Promise<string | null>;
 }
 
+export const TIMEOUT_LOJAS_HTTP_PADRAO_MS = 10_000;
+
 /**
  * Parâmetros de configuração do cliente HTTP real de verificação nas lojas mobile.
  */
@@ -28,6 +30,7 @@ export interface ConfiguracaoVerificadorLojasHttp {
   kvCache?: KvCacheLojasCompativel;
   ttlSegundos?: number;
   fetchImpl?: typeof fetch;
+  timeoutMs?: number;
 }
 
 interface DadosProducaoCacheKv {
@@ -144,7 +147,13 @@ export class VerificadorLojasPublicacaoHttp implements InterfaceVerificadorLojas
 
   constructor(cfg: ConfiguracaoVerificadorLojasHttp) {
     this.cfg = cfg;
-    this.fetchImpl = cfg.fetchImpl ?? globalThis.fetch.bind(globalThis);
+    const fetchBase = cfg.fetchImpl ?? globalThis.fetch.bind(globalThis);
+    const timeoutMs = cfg.timeoutMs ?? TIMEOUT_LOJAS_HTTP_PADRAO_MS;
+    this.fetchImpl = (input, init) =>
+      fetchBase(input, {
+        ...init,
+        signal: AbortSignal.timeout(timeoutMs),
+      });
     this.ttlSegundos = cfg.ttlSegundos ?? 900;
   }
 

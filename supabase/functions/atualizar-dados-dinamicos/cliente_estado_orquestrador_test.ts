@@ -183,6 +183,7 @@ Deno.test("cliente_estado_orquestrador: lê/salva cache_cadastro_cemaden e execu
   let cacheArmazenado: Record<string, unknown> | null = null;
   let falhar = false;
   let cursorRecebido = -1;
+  let cursorCronRecebido: number | null | undefined = -1;
 
   const servidor = http.createServer(async (req, res) => {
     const u = new URL(req.url ?? "/", "http://127.0.0.1");
@@ -214,6 +215,7 @@ Deno.test("cliente_estado_orquestrador: lê/salva cache_cadastro_cemaden e execu
     if (u.pathname === "/rest/v1/rpc/auditar_saude_infra_clima") {
       const p = JSON.parse(texto);
       cursorRecebido = p.p_ultimo_id_auditado;
+      cursorCronRecebido = p.p_ultimo_runid_cron;
       res.writeHead(200, { "content-type": "application/json" });
       res.end(
         JSON.stringify({
@@ -222,13 +224,26 @@ Deno.test("cliente_estado_orquestrador: lê/salva cache_cadastro_cemaden e execu
           falhas_http: [
             {
               id: 42,
-              status_code: 546,
+              status_code: 401,
               timed_out: false,
               error_msg: "",
-              content: '{"code":"WORKER_LIMIT","message":"CPUTime"}',
-              created: "2026-12-20T12:33:32.000Z",
+              content: '{"erro":"Não autorizado."}',
+              created: "2026-12-25T03:53:00.000Z",
             },
           ],
+          maior_runid_cron: 3143,
+          falhas_cron: cursorCronRecebido === null
+            ? []
+            : [
+              {
+                runid: 3143,
+                jobid: 8,
+                jobname: "atualizar-dados-dinamicos-10m",
+                status: "failed",
+                return_message: "ERROR: Segredo obrigatório supabase_url ausente no Supabase Vault.",
+                start_time: "2026-12-25T03:53:00.000Z",
+              },
+            ],
         }),
       );
       return;
@@ -256,12 +271,21 @@ Deno.test("cliente_estado_orquestrador: lê/salva cache_cadastro_cemaden e execu
       estacoes: [[3064, -19.85, -43.97, "MG", "Pampulha"]],
     });
 
-    const auditoria = await auditarSaudeInfraClimaSupabase(base, "sr", 40);
+    const auditoria = await auditarSaudeInfraClimaSupabase(base, "sr", 40, 3100);
     assertEquals(cursorRecebido, 40);
+    assertEquals(cursorCronRecebido, 3100);
     assertEquals(auditoria.tamanho_banco_bytes, 123_456_789);
     assertEquals(auditoria.maior_id_http_response, 42);
     assertEquals(auditoria.falhas_http.length, 1);
-    assertEquals(auditoria.falhas_http[0].status_code, 546);
+    assertEquals(auditoria.falhas_http[0].status_code, 401);
+    assertEquals(auditoria.maior_runid_cron, 3143);
+    assertEquals(auditoria.falhas_cron.length, 1);
+    assertEquals(auditoria.falhas_cron[0].jobname, "atualizar-dados-dinamicos-10m");
+
+    const auditoriaBootstrap = await auditarSaudeInfraClimaSupabase(base, "sr", 42, null);
+    assertEquals(cursorCronRecebido, null);
+    assertEquals(auditoriaBootstrap.maior_runid_cron, 3143);
+    assertEquals(auditoriaBootstrap.falhas_cron, []);
 
     falhar = true;
     await assertRejects(

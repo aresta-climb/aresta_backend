@@ -212,6 +212,19 @@ export function formatarTextoMuralDiscord(texto: string): string {
     : textoLimpo;
 }
 
+export const TIMEOUT_HTTP_ALERTAS_PADRAO_MS = 10_000;
+
+function criarFetchComTimeout(
+  fetchImpl: typeof fetch,
+  timeoutMs: number,
+): typeof fetch {
+  return (input, init) =>
+    fetchImpl(input, {
+      ...init,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+}
+
 /**
  * Implementação HTTP real do cliente Discord Incoming Webhook (`POST <webhook_url>?wait=true`).
  */
@@ -219,8 +232,11 @@ export class ClienteDiscordHttp implements InterfaceClienteDiscord {
   private readonly fetchImpl: typeof fetch;
   private readonly cacheGuildIdPorWebhook = new Map<string, string>();
 
-  constructor(fetchImpl: typeof fetch = globalThis.fetch.bind(globalThis)) {
-    this.fetchImpl = fetchImpl;
+  constructor(
+    fetchImpl: typeof fetch = globalThis.fetch.bind(globalThis),
+    timeoutMs: number = TIMEOUT_HTTP_ALERTAS_PADRAO_MS,
+  ) {
+    this.fetchImpl = criarFetchComTimeout(fetchImpl, timeoutMs);
   }
 
   private async obterGuildIdWebhook(urlWebhookBase: string): Promise<string | null> {
@@ -302,8 +318,11 @@ export class ClienteDiscordHttp implements InterfaceClienteDiscord {
 export class ClienteNtfyHttp implements InterfaceClienteNtfy {
   private readonly fetchImpl: typeof fetch;
 
-  constructor(fetchImpl: typeof fetch = globalThis.fetch.bind(globalThis)) {
-    this.fetchImpl = fetchImpl;
+  constructor(
+    fetchImpl: typeof fetch = globalThis.fetch.bind(globalThis),
+    timeoutMs: number = TIMEOUT_HTTP_ALERTAS_PADRAO_MS,
+  ) {
+    this.fetchImpl = criarFetchComTimeout(fetchImpl, timeoutMs);
   }
 
   async enviarNotificacaoPush(opcoes: OpcoesEnvioNtfy): Promise<ResultadoEnvioNtfy> {
@@ -368,8 +387,11 @@ export class ClienteNtfyHttp implements InterfaceClienteNtfy {
 export class ClienteWahaHttp implements InterfaceClienteWaha {
   private readonly fetchImpl: typeof fetch;
 
-  constructor(fetchImpl: typeof fetch = globalThis.fetch.bind(globalThis)) {
-    this.fetchImpl = fetchImpl;
+  constructor(
+    fetchImpl: typeof fetch = globalThis.fetch.bind(globalThis),
+    timeoutMs: number = TIMEOUT_HTTP_ALERTAS_PADRAO_MS,
+  ) {
+    this.fetchImpl = criarFetchComTimeout(fetchImpl, timeoutMs);
   }
 
   async enviarMensagemGrupo(opcoes: OpcoesEnvioWaha): Promise<ResultadoEnvioWaha> {
@@ -420,8 +442,11 @@ export class ClienteWahaHttp implements InterfaceClienteWaha {
 export class ClienteResendHttp implements InterfaceClienteResend {
   private readonly fetchImpl: typeof fetch;
 
-  constructor(fetchImpl: typeof fetch = globalThis.fetch.bind(globalThis)) {
-    this.fetchImpl = fetchImpl;
+  constructor(
+    fetchImpl: typeof fetch = globalThis.fetch.bind(globalThis),
+    timeoutMs: number = TIMEOUT_HTTP_ALERTAS_PADRAO_MS,
+  ) {
+    this.fetchImpl = criarFetchComTimeout(fetchImpl, timeoutMs);
   }
 
   async enviarEmailFallback(opcoes: OpcoesEnvioResend): Promise<ResultadoEnvioResend> {
@@ -467,8 +492,11 @@ export class ClienteResendHttp implements InterfaceClienteResend {
 export class ClienteSentryHttp implements InterfaceClienteSentry {
   private readonly fetchImpl: typeof fetch;
 
-  constructor(fetchImpl: typeof fetch = globalThis.fetch.bind(globalThis)) {
-    this.fetchImpl = fetchImpl;
+  constructor(
+    fetchImpl: typeof fetch = globalThis.fetch.bind(globalThis),
+    timeoutMs: number = TIMEOUT_HTTP_ALERTAS_PADRAO_MS,
+  ) {
+    this.fetchImpl = criarFetchComTimeout(fetchImpl, timeoutMs);
   }
 
   async atualizarStatusIssue(
@@ -665,8 +693,9 @@ export class ClienteGithubAppHttp implements InterfaceClienteGithubApp {
   constructor(
     fetchImpl: typeof fetch = globalThis.fetch.bind(globalThis),
     agoraMsFn: () => number = () => Date.now(),
+    timeoutMs: number = TIMEOUT_HTTP_ALERTAS_PADRAO_MS,
   ) {
-    this.fetchImpl = fetchImpl;
+    this.fetchImpl = criarFetchComTimeout(fetchImpl, timeoutMs);
     this.agoraMsFn = agoraMsFn;
   }
 

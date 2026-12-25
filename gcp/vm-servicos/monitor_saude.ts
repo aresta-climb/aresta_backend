@@ -5,7 +5,8 @@
  * Monitor leve de saúde da VM dedicada de serviços no Google Cloud (`gcp/vm-servicos`).
  *
  * Mede periodicamente RAM (`/host/proc/meminfo`), disco (`df -Pk /host/root`),
- * média de carga (`/host/proc/loadavg`) e status dos contêineres Docker via Unix socket,
+ * média de carga (`/host/proc/loadavg`), status dos contêineres Docker via Unix socket
+ * e frescor externo do índice dinâmico público (`HEAD dinamico.arestaclimb.com/v1/indice.binarypb`),
  * reportando check-ins periódicos no Sentry Crons (`vm-servicos-saude`) e alertas
  * deduplicados por transição de estado (+ batimento a cada 6 horas) ao Sentry.
  */
@@ -30,6 +31,10 @@ export const CONTAINERS_ESPERADOS_PADRAO = [
 ] as const;
 export const MONITOR_SLUG_PADRAO = "vm-servicos-saude";
 export const SERVICO_SENTRY_PADRAO = "gcp-vm-servicos-monitor";
+export const URL_INDICE_DINAMICO_PADRAO =
+  "https://dinamico.arestaclimb.com/v1/indice.binarypb";
+export const LIMITE_IDADE_INDICE_DINAMICO_PADRAO_MIN = 30;
+export const TIMEOUT_PIPELINE_DINAMICO_PADRAO_MS = 5_000;
 
 export interface MetricasMemoriaVm {
   totalKb: number;
@@ -67,17 +72,37 @@ export interface ResultadoContainersDocker {
   degradados: ContainerDegradadoVm[];
 }
 
+export type MetricasPipelineDinamico =
+  | {
+    url: string;
+    disponivel: true;
+    statusHttp: number;
+    ultimoModificadoIso: string;
+    idadeMinutos: number;
+    erro: null;
+  }
+  | {
+    url: string;
+    disponivel: false;
+    statusHttp: number | null;
+    ultimoModificadoIso: null;
+    idadeMinutos: null;
+    erro: string;
+  };
+
 export interface MetricasVm {
   memoria: MetricasMemoriaVm;
   disco: MetricasDiscoVm;
   carga: MetricasCargaVm;
   containers: ResultadoContainersDocker;
+  pipelineDinamico?: MetricasPipelineDinamico;
 }
 
 export interface LimitesSaudeVm {
   ramPct: number;
   discoPct: number;
   load1m: number;
+  idadeIndiceDinamicoMin?: number;
 }
 
 export interface AlertaSaudeVm {
@@ -101,6 +126,7 @@ export interface ConfiguracaoMonitorVm {
   caminhoRaizDisco: string;
   socketDocker: string;
   containersEsperados: string[];
+  urlIndiceDinamico: string;
   limites: LimitesSaudeVm;
 }
 
@@ -345,6 +371,79 @@ export function avaliarContainersDocker(
 }
 
 /**
+ * Verifica externamente o frescor do índice dinâmico na CDN via `HEAD` com `AbortSignal.timeout`.
+ * Nunca lança exceção: erros de rede, timeout, HTTP != 200 ou `Last-Modified` inválido são retornados
+ * em `disponivel = false` para gerar alerta deduplicado sem abortar o ciclo local da VM.
+ */
+export async function coletarSaudePipelineDinamico(
+  urlIndice: string,
+  opcoes?: {
+    fetchFn?: typeof fetch;
+    agoraMs?: () => number;
+    timeoutMs?: number;
+  },
+): Promise<MetricasPipelineDinamico> {
+  const fetchFn = opcoes?.fetchFn ?? fetch;
+  const agoraMs = opcoes?.agoraMs ?? Date.now;
+  const timeoutMs = opcoes?.timeoutMs ?? TIMEOUT_PIPELINE_DINAMICO_PADRAO_MS;
+
+  try {
+    const resp = await fetchFn(urlIndice, {
+      method: "HEAD",
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    await resp.body?.cancel();
+
+    if (resp.status !== 200) {
+      return {
+        url: urlIndice,
+        disponivel: false,
+        statusHttp: resp.status,
+        ultimoModificadoIso: null,
+        idadeMinutos: null,
+        erro: `HTTP ${resp.status}`,
+      };
+    }
+
+    const cabecalho = resp.headers.get("Last-Modified");
+    const ultimoModMs = cabecalho ? Date.parse(cabecalho) : Number.NaN;
+    if (!Number.isFinite(ultimoModMs)) {
+      return {
+        url: urlIndice,
+        disponivel: false,
+        statusHttp: resp.status,
+        ultimoModificadoIso: null,
+        idadeMinutos: null,
+        erro: "Cabeçalho Last-Modified ausente ou inválido",
+      };
+    }
+
+    const idadeMinutos = Math.max(
+      0,
+      Math.round(((agoraMs() - ultimoModMs) / 60_000) * 10) / 10,
+    );
+    return {
+      url: urlIndice,
+      disponivel: true,
+      statusHttp: resp.status,
+      ultimoModificadoIso: new Date(ultimoModMs).toISOString(),
+      idadeMinutos,
+      erro: null,
+    };
+  } catch (erro) {
+    const mensagem = erro instanceof Error ? erro.message : String(erro);
+    return {
+      url: urlIndice,
+      disponivel: false,
+      statusHttp: null,
+      ultimoModificadoIso: null,
+      idadeMinutos: null,
+      erro: mensagem,
+    };
+  }
+}
+
+/**
  * Avalia as métricas coletadas da VM frente aos limites configurados e retorna os alertas ativos.
  */
 export function avaliarSaudeVm(
@@ -353,6 +452,7 @@ export function avaliarSaudeVm(
     ramPct: LIMITE_RAM_PADRAO_PCT,
     discoPct: LIMITE_DISCO_PADRAO_PCT,
     load1m: LIMITE_LOAD_1M_PADRAO,
+    idadeIndiceDinamicoMin: LIMITE_IDADE_INDICE_DINAMICO_PADRAO_MIN,
   },
 ): AlertaSaudeVm[] {
   const alertas: AlertaSaudeVm[] = [];
@@ -419,6 +519,42 @@ export function avaliarSaudeVm(
         status: container.status,
       },
     });
+  }
+
+  const pipeline = metricas.pipelineDinamico;
+  if (pipeline) {
+    const limiteIdadeMin = limites.idadeIndiceDinamicoMin ??
+      LIMITE_IDADE_INDICE_DINAMICO_PADRAO_MIN;
+    if (!pipeline.disponivel) {
+      alertas.push({
+        chave: "pipeline_dinamico_parado",
+        nivel: "error",
+        mensagem:
+          `Índice dinâmico indisponível na CDN (${pipeline.url}): ${pipeline.erro}`,
+        tags: { recurso: "pipeline_dinamico" },
+        extras: {
+          url: pipeline.url,
+          status_http: pipeline.statusHttp,
+          ultimo_modificado_iso: pipeline.ultimoModificadoIso,
+          erro: pipeline.erro,
+        },
+      });
+    } else if (pipeline.idadeMinutos > limiteIdadeMin) {
+      alertas.push({
+        chave: "pipeline_dinamico_parado",
+        nivel: "error",
+        mensagem:
+          `Pipeline dinâmico congelado há ${pipeline.idadeMinutos} min (limite ${limiteIdadeMin} min): ${pipeline.url}`,
+        tags: { recurso: "pipeline_dinamico" },
+        extras: {
+          url: pipeline.url,
+          status_http: pipeline.statusHttp,
+          ultimo_modificado_iso: pipeline.ultimoModificadoIso,
+          idade_minutos: pipeline.idadeMinutos,
+          limite_idade_min: limiteIdadeMin,
+        },
+      });
+    }
   }
 
   return alertas;
@@ -615,6 +751,8 @@ export function carregarConfiguracaoMonitorEnv(
     caminhoRaizDisco: obterEnv("MONITOR_CAMINHO_RAIZ_DISCO")?.trim() || "/host/root",
     socketDocker: obterEnv("MONITOR_SOCKET_DOCKER")?.trim() || "/var/run/docker.sock",
     containersEsperados,
+    urlIndiceDinamico: obterEnv("MONITOR_URL_INDICE_DINAMICO")?.trim() ||
+      URL_INDICE_DINAMICO_PADRAO,
     limites: {
       ramPct: lerNumeroPositivoEnv(
         obterEnv("MONITOR_LIMITE_RAM_PCT"),
@@ -627,6 +765,10 @@ export function carregarConfiguracaoMonitorEnv(
       load1m: lerNumeroPositivoEnv(
         obterEnv("MONITOR_LIMITE_LOAD"),
         LIMITE_LOAD_1M_PADRAO,
+      ),
+      idadeIndiceDinamicoMin: lerNumeroPositivoEnv(
+        obterEnv("MONITOR_LIMITE_IDADE_INDICE_MIN"),
+        LIMITE_IDADE_INDICE_DINAMICO_PADRAO_MIN,
       ),
     },
   };
@@ -644,16 +786,23 @@ export function criarOpcoesComandoDf(caminhoRaiz: string): Deno.CommandOptions {
 }
 
 /**
- * Coleta as métricas reais do host Linux (`/proc/meminfo`, `/proc/loadavg`, `df -Pk` e socket Docker).
+ * Coleta as métricas reais do host Linux (`/proc/meminfo`, `/proc/loadavg`, `df -Pk`, socket Docker)
+ * e o frescor externo do índice dinâmico público na CDN.
  */
 export async function coletarMetricasHostVm(
   cfg: Pick<
     ConfiguracaoMonitorVm,
-    "caminhoProc" | "caminhoRaizDisco" | "socketDocker" | "containersEsperados"
+    | "caminhoProc"
+    | "caminhoRaizDisco"
+    | "socketDocker"
+    | "containersEsperados"
+    | "urlIndiceDinamico"
   >,
   adaptadores?: {
     executarDf?: (caminhoRaiz: string) => Promise<string>;
     conectarDocker?: (caminhoSocket: string) => Promise<Deno.Conn>;
+    fetchPipeline?: typeof fetch;
+    agoraMs?: () => number;
   },
 ): Promise<MetricasVm> {
   const lerDf = adaptadores?.executarDf ?? (async (caminhoRaiz: string) => {
@@ -669,18 +818,24 @@ export async function coletarMetricasHostVm(
   const abrirConexaoDocker = adaptadores?.conectarDocker ?? ((caminhoSocket: string) =>
     Deno.connect({ transport: "unix", path: caminhoSocket }));
 
-  const [meminfoTexto, loadavgTexto, saidaDf, listaContainers] = await Promise.all([
-    Deno.readTextFile(`${cfg.caminhoProc}/meminfo`),
-    Deno.readTextFile(`${cfg.caminhoProc}/loadavg`),
-    lerDf(cfg.caminhoRaizDisco),
-    abrirConexaoDocker(cfg.socketDocker).then(consultarContainersViaConexao),
-  ]);
+  const [meminfoTexto, loadavgTexto, saidaDf, listaContainers, pipelineDinamico] =
+    await Promise.all([
+      Deno.readTextFile(`${cfg.caminhoProc}/meminfo`),
+      Deno.readTextFile(`${cfg.caminhoProc}/loadavg`),
+      lerDf(cfg.caminhoRaizDisco),
+      abrirConexaoDocker(cfg.socketDocker).then(consultarContainersViaConexao),
+      coletarSaudePipelineDinamico(cfg.urlIndiceDinamico, {
+        fetchFn: adaptadores?.fetchPipeline,
+        agoraMs: adaptadores?.agoraMs,
+      }),
+    ]);
 
   return {
     memoria: analisarMemoriaProcMeminfo(meminfoTexto),
     carga: analisarLoadAvgProc(loadavgTexto),
     disco: analisarSaidaDf(saidaDf),
     containers: avaliarContainersDocker(listaContainers, cfg.containersEsperados),
+    pipelineDinamico,
   };
 }
 

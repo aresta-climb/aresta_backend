@@ -12,6 +12,7 @@ import {
   avaliarSaudeVm,
   carregarConfiguracaoMonitorEnv,
   coletarMetricasHostVm,
+  coletarSaudePipelineDinamico,
   consultarContainersViaConexao,
   ControladorAlertasTransicao,
   criarExecutorSemSobreposicao,
@@ -19,7 +20,9 @@ import {
   executarCicloMonitoramento,
   executarTickSeguro,
   INTERVALO_BATIMENTO_PERSISTENCIA_MS,
+  LIMITE_IDADE_INDICE_DINAMICO_PADRAO_MIN,
   type MetricasVm,
+  URL_INDICE_DINAMICO_PADRAO,
 } from "./monitor_saude.ts";
 
 Deno.test("monitor_saude: analisa /proc/meminfo corretamente e rejeita formatos invalidos", () => {
@@ -340,6 +343,11 @@ Deno.test("monitor_saude: carregarConfiguracaoMonitorEnv aplica padroes e falha 
   assertEquals(cfgPadrao.limites.ramPct, 85);
   assertEquals(cfgPadrao.limites.discoPct, 85);
   assertEquals(cfgPadrao.limites.load1m, 2.0);
+  assertEquals(
+    cfgPadrao.limites.idadeIndiceDinamicoMin,
+    LIMITE_IDADE_INDICE_DINAMICO_PADRAO_MIN,
+  );
+  assertEquals(cfgPadrao.urlIndiceDinamico, URL_INDICE_DINAMICO_PADRAO);
   assertEquals(cfgPadrao.containersEsperados, [
     "ntfy",
     "waha",
@@ -356,11 +364,19 @@ Deno.test("monitor_saude: carregarConfiguracaoMonitorEnv aplica padroes e falha 
     MONITOR_LIMITE_LOAD: "1.5",
     MONITOR_CONTAINERS_ESPERADOS: "ntfy, open-meteo-proxy",
     MONITOR_SLUG_CRONS: "vm-custom",
+    MONITOR_URL_INDICE_DINAMICO: "https://dinamico.teste.local/v1/indice.binarypb",
+    MONITOR_LIMITE_IDADE_INDICE_MIN: "25",
   };
   const cfgCustom = carregarConfiguracaoMonitorEnv((k) => envCustom[k]);
   assertEquals(cfgCustom.intervaloSegundos, 120);
   assertEquals(cfgCustom.ambiente, "homologacao");
-  assertEquals(cfgCustom.limites, { ramPct: 90, discoPct: 80, load1m: 1.5 });
+  assertEquals(cfgCustom.limites, {
+    ramPct: 90,
+    discoPct: 80,
+    load1m: 1.5,
+    idadeIndiceDinamicoMin: 25,
+  });
+  assertEquals(cfgCustom.urlIndiceDinamico, "https://dinamico.teste.local/v1/indice.binarypb");
   assertEquals(cfgCustom.containersEsperados, ["ntfy", "open-meteo-proxy"]);
   assertEquals(cfgCustom.monitorSlug, "vm-custom");
 
@@ -403,6 +419,7 @@ Deno.test("monitor_saude: coletarMetricasHostVm le /proc real e socket Docker e 
         caminhoRaizDisco: "/",
         socketDocker: "/var/run/docker.sock",
         containersEsperados: ["ntfy", "waha"],
+        urlIndiceDinamico: "https://dinamico.arestaclimb.com/v1/indice.binarypb",
       },
       {
         executarDf: () =>
@@ -410,6 +427,14 @@ Deno.test("monitor_saude: coletarMetricasHostVm le /proc real e socket Docker e 
             "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 10000 3000 7000 30% /\n",
           ),
         conectarDocker: () => Deno.connect({ hostname: "127.0.0.1", port: porta }),
+        fetchPipeline: () =>
+          Promise.resolve(
+            new Response(null, {
+              status: 200,
+              headers: { "Last-Modified": "Fri, 25 Dec 2026 04:13:17 GMT" },
+            }),
+          ),
+        agoraMs: () => Date.parse("2026-12-25T04:18:17.000Z"),
       },
     );
     await servidor;
@@ -421,6 +446,8 @@ Deno.test("monitor_saude: coletarMetricasHostVm le /proc real e socket Docker e 
     assertEquals(metricas.containers.degradados, [
       { nome: "waha", estado: "restarting", status: "restarting" },
     ]);
+    assertEquals(metricas.pipelineDinamico?.disponivel, true);
+    assertEquals(metricas.pipelineDinamico?.idadeMinutos, 5);
 
     const logsInfo: string[] = [];
     const logsErro: string[] = [];
@@ -568,4 +595,130 @@ Deno.test("monitor_saude: criarExecutorSemSobreposicao bloqueia execucao concorr
   assertEquals(await p1, true);
   assertEquals(await executar(), true);
   assertEquals(chamadas, 2);
+});
+
+Deno.test("monitor_saude: sentinela externo verifica frescor de indice.binarypb via HEAD sob AbortSignal.timeout e alerta congelamento sem abortar ciclo", async () => {
+  const agora = Date.parse("2026-12-25T05:00:00.000Z");
+  const url = "https://dinamico.arestaclimb.com/v1/indice.binarypb";
+  let metodoRecebido: string | undefined;
+  let sinalRecebido: AbortSignal | null | undefined;
+
+  // 1. Saudável (Last-Modified há 10 min) -> zero alertas
+  const saudeOk = await coletarSaudePipelineDinamico(url, {
+    agoraMs: () => agora,
+    fetchFn: (_input, init) => {
+      metodoRecebido = init?.method;
+      sinalRecebido = init?.signal;
+      return Promise.resolve(
+        new Response(null, {
+          status: 200,
+          headers: { "Last-Modified": "Fri, 25 Dec 2026 04:50:00 GMT" },
+        }),
+      );
+    },
+  });
+  assertEquals(metodoRecebido, "HEAD");
+  assertEquals(sinalRecebido instanceof AbortSignal, true);
+  assertEquals(saudeOk.disponivel, true);
+  assertEquals(saudeOk.statusHttp, 200);
+  assertEquals(saudeOk.idadeMinutos, 10);
+
+  const metricasBase: MetricasVm = {
+    memoria: { totalKb: 1_000_000, disponivelKb: 600_000, percentualUso: 40 },
+    disco: { totalKb: 20_000_000, usadoKb: 5_000_000, disponivelKb: 15_000_000, percentualUso: 25 },
+    carga: { media1m: 0.2, media5m: 0.2, media15m: 0.1 },
+    containers: { saudaveis: ["ntfy"], degradados: [] },
+    pipelineDinamico: saudeOk,
+  };
+  assertEquals(avaliarSaudeVm(metricasBase), []);
+
+  // 2. Congelado (> 30 min: 45 min) -> alerta error pipeline_dinamico_parado sem abortar check-in ok
+  const saudeCongelada = await coletarSaudePipelineDinamico(url, {
+    agoraMs: () => agora,
+    fetchFn: () =>
+      Promise.resolve(
+        new Response(null, {
+          status: 200,
+          headers: { "Last-Modified": "Fri, 25 Dec 2026 04:15:00 GMT" },
+        }),
+      ),
+  });
+  assertEquals(saudeCongelada.idadeMinutos, 45);
+  const alertasCongelado = avaliarSaudeVm({
+    ...metricasBase,
+    pipelineDinamico: saudeCongelada,
+  });
+  assertEquals(alertasCongelado.length, 1);
+  assertEquals(alertasCongelado[0].chave, "pipeline_dinamico_parado");
+  assertEquals(alertasCongelado[0].nivel, "error");
+  assertEquals(alertasCongelado[0].tags.recurso, "pipeline_dinamico");
+
+  // 3. HTTP != 200 (com corpo cancelado), Last-Modified ausente/invalido e falha de rede -> disponivel=false e alerta error
+  const saudeHttp503 = await coletarSaudePipelineDinamico(url, {
+    agoraMs: () => agora,
+    fetchFn: () => Promise.resolve(new Response("indisponivel", { status: 503 })),
+  });
+  assertEquals(saudeHttp503.disponivel, false);
+  assertEquals(saudeHttp503.statusHttp, 503);
+
+  const saudeSemHeader = await coletarSaudePipelineDinamico(url, {
+    agoraMs: () => agora,
+    fetchFn: () => Promise.resolve(new Response(null, { status: 200 })),
+  });
+  assertEquals(saudeSemHeader.disponivel, false);
+
+  const saudeHeaderInvalido = await coletarSaudePipelineDinamico(url, {
+    agoraMs: () => agora,
+    fetchFn: () =>
+      Promise.resolve(
+        new Response(null, {
+          status: 200,
+          headers: { "Last-Modified": "data-invalida" },
+        }),
+      ),
+  });
+  assertEquals(saudeHeaderInvalido.disponivel, false);
+
+  // Limite customizado sem idadeIndiceDinamicoMin aplica o padrao de 30 min
+  assertEquals(
+    avaliarSaudeVm(
+      { ...metricasBase, pipelineDinamico: saudeCongelada },
+      { ramPct: 85, discoPct: 85, load1m: 2.0 },
+    ).length,
+    1,
+  );
+
+  const saudeErroRede = await coletarSaudePipelineDinamico(url, {
+    agoraMs: () => agora,
+    fetchFn: () => Promise.reject(new Error("timeout CDN")),
+  });
+  assertEquals(saudeErroRede.disponivel, false);
+  assertEquals(saudeErroRede.erro, "timeout CDN");
+
+  const saudeErroString = await coletarSaudePipelineDinamico(url, {
+    agoraMs: () => agora,
+    fetchFn: () => Promise.reject("queda bruta"),
+  });
+  assertEquals(saudeErroString.disponivel, false);
+  assertEquals(saudeErroString.erro, "queda bruta");
+
+  const sentryFake = new ClienteSentryVmFake();
+  const controlador = new ControladorAlertasTransicao();
+  const resCiclo = await executarCicloMonitoramento({
+    dsnSentry: "https://chave@o123.ingest.sentry.io/456",
+    clienteSentry: sentryFake,
+    controladorAlertas: controlador,
+    agoraMs: () => agora,
+    coletarMetricas: () =>
+      Promise.resolve({
+        ...metricasBase,
+        pipelineDinamico: saudeErroRede,
+      }),
+  });
+  assertEquals(resCiclo.alertasEnviados, 1);
+  assertEquals(sentryFake.checkIns.map((c) => c.status), ["in_progress", "ok"]);
+  assertEquals(sentryFake.eventos[0].fingerprint, [
+    "vm-servicos-saude",
+    "pipeline_dinamico_parado",
+  ]);
 });

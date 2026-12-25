@@ -15,6 +15,13 @@ export type {
 };
 
 export const TIMEOUT_SENTRY_CRONS_PADRAO_MS = 5_000;
+export const MAX_TENTATIVAS_SENTRY_CRONS_PADRAO = 3;
+export const ATRASO_BASE_RETRY_SENTRY_CRONS_MS = 500;
+
+/** Indica se o status HTTP do Sentry representa falha transitória elegível para nova tentativa. */
+export function deveRetentarStatusHttpSentryCrons(status: number): boolean {
+  return status === 429 || status >= 500;
+}
 
 /** Gera um identificador hexadecimal de 32 caracteres exigido pelo protocolo Sentry Crons. */
 export function gerarIdCheckInSentry(): string {
@@ -23,7 +30,9 @@ export function gerarIdCheckInSentry(): string {
 
 /**
  * Cliente HTTP leve para Sentry Crons (`type: "check_in"` via protocolo Envelope).
- * Permite detectar mortes abruptas de isolate (`hard-kill` / `504` / `WORKER_LIMIT`) fora do `catch`.
+ * Permite detectar mortes abruptas de isolate (`hard-kill` / `504` / `WORKER_LIMIT`) fora do `catch`,
+ * com retry exponencial curto em falhas transitórias (`429`, `5xx`, rede) e diagnóstico explícito
+ * (sem silenciar perdas de check-in que geram falsos `missed`).
  */
 export class RelatorSentryCrons implements InterfaceRelatorSentryCrons {
   public async enviarCheckIn(opcoes: OpcoesCheckInSentry): Promise<boolean> {
@@ -32,56 +41,87 @@ export class RelatorSentryCrons implements InterfaceRelatorSentryCrons {
       return false;
     }
 
-    try {
-      const enviadoEm = new Date().toISOString();
-      const cabecalhoEnvelope = JSON.stringify({
-        sent_at: enviadoEm,
-        dsn: configDsn.dsn,
-      });
-      const cabecalhoItem = JSON.stringify({
-        type: "check_in",
-        content_type: "application/json",
-      });
-      const payload: Record<string, unknown> = {
-        check_in_id: opcoes.checkInId,
-        monitor_slug: opcoes.monitorSlug,
-        status: opcoes.status,
-        environment: opcoes.ambiente ?? "producao",
-        ...(opcoes.duracaoSegundos !== undefined
-          ? { duration: opcoes.duracaoSegundos }
-          : {}),
-        ...(opcoes.expressaoCron
-          ? {
-            monitor_config: {
-              schedule: {
-                type: "crontab",
-                value: opcoes.expressaoCron,
-              },
-              checkin_margin: 5,
-              max_runtime: 5,
-              timezone: "UTC",
+    const enviadoEm = new Date().toISOString();
+    const cabecalhoEnvelope = JSON.stringify({
+      sent_at: enviadoEm,
+      dsn: configDsn.dsn,
+    });
+    const cabecalhoItem = JSON.stringify({
+      type: "check_in",
+      content_type: "application/json",
+    });
+    const payload: Record<string, unknown> = {
+      check_in_id: opcoes.checkInId,
+      monitor_slug: opcoes.monitorSlug,
+      status: opcoes.status,
+      environment: opcoes.ambiente ?? "producao",
+      ...(opcoes.duracaoSegundos !== undefined
+        ? { duration: opcoes.duracaoSegundos }
+        : {}),
+      ...(opcoes.expressaoCron
+        ? {
+          monitor_config: {
+            schedule: {
+              type: "crontab",
+              value: opcoes.expressaoCron,
             },
-          }
-          : {}),
-      };
+            checkin_margin: 5,
+            max_runtime: 5,
+            timezone: "UTC",
+          },
+        }
+        : {}),
+    };
 
-      const corpo = `${cabecalhoEnvelope}\n${cabecalhoItem}\n${
-        JSON.stringify(payload)
-      }\n`;
-      const fetchFn = opcoes.fetchFn ?? fetch;
-      const resp = await fetchFn(configDsn.urlEnvelope, {
-        method: "POST",
-        headers: { "Content-Type": "application/x-sentry-envelope" },
-        body: corpo,
-        signal: AbortSignal.timeout(
-          opcoes.timeoutMs ?? TIMEOUT_SENTRY_CRONS_PADRAO_MS,
-        ),
-      });
-      await resp.body?.cancel();
-      return resp.ok;
-    } catch {
-      return false;
+    const corpo = `${cabecalhoEnvelope}\n${cabecalhoItem}\n${
+      JSON.stringify(payload)
+    }\n`;
+    const fetchFn = opcoes.fetchFn ?? fetch;
+    const timeoutMs = opcoes.timeoutMs ?? TIMEOUT_SENTRY_CRONS_PADRAO_MS;
+    const totalTentativas = Math.max(
+      1,
+      opcoes.maxTentativas ?? MAX_TENTATIVAS_SENTRY_CRONS_PADRAO,
+    );
+    const esperar = opcoes.esperarMs ??
+      ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+    const registrar = opcoes.registrarDiagnostico ?? console.error;
+
+    for (let tentativa = 1; tentativa <= totalTentativas; tentativa++) {
+      try {
+        const resp = await fetchFn(configDsn.urlEnvelope, {
+          method: "POST",
+          headers: { "Content-Type": "application/x-sentry-envelope" },
+          body: corpo,
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        await resp.body?.cancel();
+        if (resp.ok) {
+          return true;
+        }
+        if (!deveRetentarStatusHttpSentryCrons(resp.status)) {
+          registrar(
+            `[sentry-crons] Falha HTTP definitiva ${resp.status} ao enviar check-in '${opcoes.status}' para '${opcoes.monitorSlug}'.`,
+          );
+          return false;
+        }
+        registrar(
+          `[sentry-crons] Falha HTTP transitória ${resp.status} ao enviar check-in '${opcoes.status}' para '${opcoes.monitorSlug}' (tentativa ${tentativa}/${totalTentativas}).`,
+        );
+      } catch (erro) {
+        const detalhe = erro instanceof Error ? erro.message : String(erro);
+        registrar(
+          `[sentry-crons] Erro de rede ao enviar check-in '${opcoes.status}' para '${opcoes.monitorSlug}' (tentativa ${tentativa}/${totalTentativas}): ${detalhe}.`,
+        );
+      }
+
+      if (tentativa < totalTentativas) {
+        await esperar(
+          ATRASO_BASE_RETRY_SENTRY_CRONS_MS * (2 ** (tentativa - 1)),
+        );
+      }
     }
+
+    return false;
   }
 }
 

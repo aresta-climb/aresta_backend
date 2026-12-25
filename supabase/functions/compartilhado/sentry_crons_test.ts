@@ -4,6 +4,8 @@
 import { assert, assertEquals } from "@std/assert";
 import http from "node:http";
 import {
+  ATRASO_BASE_RETRY_SENTRY_CRONS_MS,
+  deveRetentarStatusHttpSentryCrons,
   enviarCheckInSentryCrons,
   gerarIdCheckInSentry,
   RelatorSentryCrons,
@@ -92,6 +94,8 @@ Deno.test("sentry_crons: envia envelope HTTP type=check_in com monitor_config e 
       monitorSlug: "atualizar-dados-dinamicos",
       checkInId: id,
       status: "error",
+      maxTentativas: 1,
+      registrarDiagnostico: () => {},
     });
     assertEquals(erroHttp, false);
 
@@ -101,6 +105,8 @@ Deno.test("sentry_crons: envia envelope HTTP type=check_in com monitor_config e 
       monitorSlug: "atualizar-dados-dinamicos",
       checkInId: id,
       status: "error",
+      maxTentativas: 1,
+      registrarDiagnostico: () => {},
       fetchFn: (_input, init) => {
         sinalRecebido = init?.signal;
         return Promise.reject(new Error("sem rede"));
@@ -124,4 +130,137 @@ Deno.test("sentry_crons: envia envelope HTTP type=check_in com monitor_config e 
   } finally {
     servidor.close();
   }
+});
+
+Deno.test("sentry_crons: deveRetentarStatusHttpSentryCrons identifica apenas 429 e 5xx como transitórios", () => {
+  assertEquals(deveRetentarStatusHttpSentryCrons(400), false);
+  assertEquals(deveRetentarStatusHttpSentryCrons(401), false);
+  assertEquals(deveRetentarStatusHttpSentryCrons(403), false);
+  assertEquals(deveRetentarStatusHttpSentryCrons(404), false);
+  assertEquals(deveRetentarStatusHttpSentryCrons(429), true);
+  assertEquals(deveRetentarStatusHttpSentryCrons(500), true);
+  assertEquals(deveRetentarStatusHttpSentryCrons(503), true);
+});
+
+Deno.test("sentry_crons: retenta falhas HTTP transitórias (429 e 5xx) com backoff exponencial até obter sucesso", async () => {
+  const relator = new RelatorSentryCrons();
+  const esperas: number[] = [];
+  const logs: string[] = [];
+  const statusSeq = [429, 503, 200];
+  let chamadas = 0;
+
+  const enviado = await relator.enviarCheckIn({
+    dsn: "https://chavepub@o123.ingest.sentry.io/99",
+    monitorSlug: "aresta-alertas-worker",
+    checkInId: "a".repeat(32),
+    status: "ok",
+    esperarMs: (ms) => {
+      esperas.push(ms);
+      return Promise.resolve();
+    },
+    registrarDiagnostico: (m) => logs.push(m),
+    fetchFn: () => {
+      const status = statusSeq[chamadas++];
+      return Promise.resolve(new Response(null, { status }));
+    },
+  });
+
+  assertEquals(enviado, true);
+  assertEquals(chamadas, 3);
+  assertEquals(esperas, [
+    ATRASO_BASE_RETRY_SENTRY_CRONS_MS,
+    ATRASO_BASE_RETRY_SENTRY_CRONS_MS * 2,
+  ]);
+  assertEquals(logs.length, 2);
+  assert(logs[0].includes("429"));
+  assert(logs[1].includes("503"));
+});
+
+Deno.test("sentry_crons: falha rápido sem retentar em HTTP 4xx definitivo e registra diagnóstico sem vazar DSN", async () => {
+  const relator = new RelatorSentryCrons();
+  const esperas: number[] = [];
+  const logs: string[] = [];
+  let chamadas = 0;
+
+  const enviado = await relator.enviarCheckIn({
+    dsn: "https://segredochave@o123.ingest.sentry.io/99",
+    monitorSlug: "aresta-alertas-worker",
+    checkInId: "b".repeat(32),
+    status: "in_progress",
+    esperarMs: (ms) => {
+      esperas.push(ms);
+      return Promise.resolve();
+    },
+    registrarDiagnostico: (m) => logs.push(m),
+    fetchFn: () => {
+      chamadas++;
+      return Promise.resolve(new Response(null, { status: 400 }));
+    },
+  });
+
+  assertEquals(enviado, false);
+  assertEquals(chamadas, 1);
+  assertEquals(esperas, []);
+  assertEquals(logs.length, 1);
+  assert(logs[0].includes("400"));
+  assert(!logs[0].includes("segredochave"));
+});
+
+Deno.test("sentry_crons: retenta erros de rede com backoff e retorna false após esgotar tentativas", async () => {
+  const relator = new RelatorSentryCrons();
+  const esperas: number[] = [];
+  const logs: string[] = [];
+  let chamadas = 0;
+
+  const enviado = await relator.enviarCheckIn({
+    dsn: "https://chavepub@o123.ingest.sentry.io/99",
+    monitorSlug: "aresta-alertas-worker",
+    checkInId: "c".repeat(32),
+    status: "error",
+    esperarMs: (ms) => {
+      esperas.push(ms);
+      return Promise.resolve();
+    },
+    registrarDiagnostico: (m) => logs.push(m),
+    fetchFn: () => {
+      chamadas++;
+      return Promise.reject(
+        chamadas === 1 ? new Error("timeout de rede") : "falha bruta",
+      );
+    },
+  });
+
+  assertEquals(enviado, false);
+  assertEquals(chamadas, 3);
+  assertEquals(esperas, [
+    ATRASO_BASE_RETRY_SENTRY_CRONS_MS,
+    ATRASO_BASE_RETRY_SENTRY_CRONS_MS * 2,
+  ]);
+  assertEquals(logs.length, 3);
+  assert(logs[0].includes("tentativa 1/3"));
+  assert(logs[0].includes("timeout de rede"));
+  assert(logs[2].includes("falha bruta"));
+});
+
+Deno.test("sentry_crons: aguarda backoff real quando esperarMs não é informado em falha transitória", async () => {
+  const relator = new RelatorSentryCrons();
+  let chamadas = 0;
+
+  const enviado = await relator.enviarCheckIn({
+    dsn: "https://chavepub@o123.ingest.sentry.io/99",
+    monitorSlug: "aresta-alertas-worker",
+    checkInId: "d".repeat(32),
+    status: "ok",
+    maxTentativas: 2,
+    registrarDiagnostico: () => {},
+    fetchFn: () => {
+      chamadas++;
+      return Promise.resolve(
+        new Response(null, { status: chamadas === 1 ? 500 : 200 }),
+      );
+    },
+  });
+
+  assertEquals(enviado, true);
+  assertEquals(chamadas, 2);
 });

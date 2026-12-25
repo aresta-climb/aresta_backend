@@ -42,6 +42,7 @@ import worker, {
   executarCronAlertas,
   processarFilaRetentativas,
   sanitizarEventoProprioSentry,
+  TIMEOUT_HTTP_ALERTAS_PADRAO_MS,
 } from "../src/index.ts";
 
 function criarAmbientePadrao(
@@ -3097,4 +3098,114 @@ Deno.test("alertas-worker: guarda anti-cascata impede resolver Sentry ao fechar 
   assertEquals(rReopen.status, 200);
   assertEquals(sentryFake.atualizacoesStatus.at(-1)?.novoStatus, "unresolved");
   assertEquals(repoDo.obter("sentry:aresta-climb/aresta_db:7916645167")?.numeroIssue, 1);
+});
+
+Deno.test("alertas-worker: clientes HTTP externos aplicam AbortSignal.timeout e evitam travamento do cron em destino lento", async () => {
+  assertEquals(TIMEOUT_HTTP_ALERTAS_PADRAO_MS, 10_000);
+  const sinaisCapturados: Array<AbortSignal | null | undefined> = [];
+  const fetchCapturandoSinal: typeof fetch = (_input, init) => {
+    sinaisCapturados.push(init?.signal);
+    return Promise.resolve(new Response(JSON.stringify({ id: "1", channel_id: "2", guild_id: "3", token: "tok" }), { status: 200 }));
+  };
+
+  const discord = new ClienteDiscordHttp(fetchCapturandoSinal, 2_000);
+  await discord.enviarMensagemWebhook({ urlWebhook: "https://discord.com/api/webhooks/1/a", texto: "teste" });
+
+  const ntfy = new ClienteNtfyHttp(fetchCapturandoSinal, 2_000);
+  await ntfy.enviarNotificacaoPush({
+    urlBase: "https://ntfy.arestaclimb.com",
+    topico: "incidentes-prod",
+    titulo: "t",
+    mensagem: "m",
+    prioridade: 4,
+    tags: [],
+    iconeUrl: "https://alertas.arestaclimb.com/icones/incidentes_prod.webp",
+  });
+
+  const waha = new ClienteWahaHttp(fetchCapturandoSinal, 2_000);
+  await waha.enviarMensagemGrupo({
+    urlBase: "https://waha.arestaclimb.com",
+    chaveApi: "k",
+    sessao: "default",
+    chatId: "123@g.us",
+    texto: "oi",
+  });
+
+  const resend = new ClienteResendHttp(fetchCapturandoSinal, 2_000);
+  await resend.enviarEmailFallback({
+    chaveApi: "re_1",
+    remetente: "alerta@arestaclimb.com",
+    destinatario: "dest@arestaclimb.com",
+    assunto: "a",
+    texto: "t",
+    motivoFalhaWaha: "erro",
+  });
+
+  const sentry = new ClienteSentryHttp(fetchCapturandoSinal, 2_000);
+  await sentry.atualizarStatusIssue({ tokenApi: "t", idIssueSentry: "1", novoStatus: "resolved" });
+  await sentry.obterEventoMaisRecenteIssue({ tokenApi: "t", idIssueSentry: "1" });
+
+  const parRsa = await crypto.subtle.generateKey(
+    {
+      name: "RSASSA-PKCS1-v1_5",
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: "SHA-256",
+    },
+    true,
+    ["sign", "verify"],
+  );
+  const derRsa = new Uint8Array(await crypto.subtle.exportKey("pkcs8", parRsa.privateKey));
+  const pemRsa = `-----BEGIN PRIVATE KEY-----\n${btoa(String.fromCharCode(...derRsa))}\n-----END PRIVATE KEY-----`;
+  const github = new ClienteGithubAppHttp(fetchCapturandoSinal, () => 0, 2_000);
+  await github.obterStepsFalhosWorkflowRun({
+    clientId: "cid",
+    privateKey: pemRsa,
+    installationId: "1",
+    repositorio: "aresta-climb/aresta_backend",
+    runId: 99,
+  });
+
+  assertEquals(sinaisCapturados.length >= 8, true);
+  for (const sinal of sinaisCapturados) {
+    assertEquals(sinal instanceof AbortSignal, true);
+  }
+
+  // Simula ntfy travado (ex.: reinicio da VM): AbortSignal.timeout aborta rapido e cron emite ok sem travar
+  const filaFake = new FilaRetentativasFake();
+  await filaFake.enfileirar({
+    id: "ntfy-lento",
+    tipo: "enviar_notificacao_ntfy",
+    criadoEmIso: "2026-12-25T00:00:00Z",
+    tentativas: 1,
+    dadosNtfy: {
+      urlBase: "https://ntfy.arestaclimb.com",
+      topico: "incidentes-prod",
+      titulo: "Alerta",
+      mensagem: "Corpo",
+      prioridade: 4,
+      tags: [],
+      iconeUrl: "https://alertas.arestaclimb.com/icones/incidentes_prod.webp",
+    },
+  });
+  const fetchTravado: typeof fetch = (_input, init) =>
+    new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => {
+        reject(init.signal?.reason ?? new Error("AbortError"));
+      });
+    });
+  const relatorCronsFake = new RelatorSentryCronsFake();
+  const envCron: AmbienteAlertas = {
+    ...criarAmbientePadrao(),
+    SENTRY_DSN: "https://chave@o123.ingest.sentry.io/456",
+    SENTRY_ENVIRONMENT: "producao",
+    filaRetentativas: filaFake,
+    clienteNtfy: new ClienteNtfyHttp(fetchTravado, 30),
+    relatorSentryCrons: relatorCronsFake,
+  };
+
+  await executarCronAlertas(envCron, { cron: "*/5 * * * *" });
+
+  assertEquals(relatorCronsFake.checkIns.map((c) => c.status), ["in_progress", "ok"]);
+  assertEquals((await filaFake.listarPendentes()).length, 1);
 });

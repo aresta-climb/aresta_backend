@@ -10,16 +10,22 @@ Deno.test("sentry_crons_fake: registra check-ins in_progress, ok e error com con
 
   const semDsn = await fake.enviarCheckIn({
     dsn: "",
-    monitorSlug: "sincronizar-clima-picos",
+    monitorSlug: "atualizar-dados-dinamicos",
     checkInId: "abc123",
     status: "in_progress",
   });
   assertEquals(semDsn, false);
+  const dsnIndefinido = await fake.enviarCheckIn({
+    monitorSlug: "atualizar-dados-dinamicos",
+    checkInId: "abc123",
+    status: "in_progress",
+  });
+  assertEquals(dsnIndefinido, false);
   assertEquals(fake.checkIns.length, 0);
 
   const okInicio = await fake.enviarCheckIn({
     dsn,
-    monitorSlug: "sincronizar-clima-picos",
+    monitorSlug: "atualizar-dados-dinamicos",
     checkInId: "abc123",
     status: "in_progress",
     ambiente: "producao",
@@ -29,7 +35,7 @@ Deno.test("sentry_crons_fake: registra check-ins in_progress, ok e error com con
 
   const okFim = await fake.enviarCheckIn({
     dsn,
-    monitorSlug: "sincronizar-clima-picos",
+    monitorSlug: "atualizar-dados-dinamicos",
     checkInId: "abc123",
     status: "ok",
     duracaoSegundos: 1.42,
@@ -45,7 +51,7 @@ Deno.test("sentry_crons_fake: registra check-ins in_progress, ok e error com con
   fake.simularFalhaRede = true;
   const falhou = await fake.enviarCheckIn({
     dsn,
-    monitorSlug: "sincronizar-clima-picos",
+    monitorSlug: "atualizar-dados-dinamicos",
     checkInId: "abc123",
     status: "error",
   });

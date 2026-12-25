@@ -6,7 +6,10 @@ import {
   assertEquals,
   assertStringIncludes,
 } from "https://deno.land/std@0.224.0/assert/mod.ts";
-import { VerificadorLojasPublicacaoHttp } from "../src/verificador_lojas_publicacao.ts";
+import {
+  TIMEOUT_LOJAS_HTTP_PADRAO_MS,
+  VerificadorLojasPublicacaoHttp,
+} from "../src/verificador_lojas_publicacao.ts";
 
 class KvMemoriaTeste {
   public readonly dados = new Map<string, { valor: string; ttl?: number }>();
@@ -350,4 +353,68 @@ Deno.test("VerificadorLojasPublicacaoHttp: reporta falhas explicitas de OAuth, H
   assertEquals(resRede.sucesso, false);
   assertEquals(resRede.statusHttp, 0);
   assertStringIncludes(resRede.erro ?? "", "Timeout de conexão TLS");
+});
+
+Deno.test("VerificadorLojasPublicacaoHttp: anexa AbortSignal.timeout em todas as chamadas Google Play e App Store Connect", async () => {
+  assertEquals(TIMEOUT_LOJAS_HTTP_PADRAO_MS, 10_000);
+  const rsaPem = await gerarPemPkcs8RsaTeste();
+  const ecPem = await gerarPemPkcs8EcdsaP256Teste();
+  const sinais: Array<AbortSignal | null | undefined> = [];
+
+  const vAndroid = new VerificadorLojasPublicacaoHttp({
+    googlePlayServiceAccountJson: JSON.stringify({
+      client_email: "play@aresta.iam.gserviceaccount.com",
+      private_key: rsaPem,
+    }),
+    timeoutMs: 2_000,
+    fetchImpl: (input, init) => {
+      sinais.push(init?.signal);
+      const url = String(input);
+      if (url.includes("oauth2")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ access_token: "tok" }), { status: 200 }),
+        );
+      }
+      if (url.endsWith("/edits") && init?.method === "POST") {
+        return Promise.resolve(
+          new Response(JSON.stringify({ id: "ed-sig" }), { status: 200 }),
+        );
+      }
+      if (url.includes("/tracks/production")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ releases: [] }), { status: 200 }),
+        );
+      }
+      return Promise.resolve(new Response(null, { status: 204 }));
+    },
+  });
+  await vAndroid.verificarBuildEmProducao({
+    plataforma: "android",
+    identificadorApp: "app.escalada.croquis",
+    build: "1",
+  });
+
+  const vIos = new VerificadorLojasPublicacaoHttp({
+    appStoreKeyId: "K1",
+    appStoreIssuerId: "I1",
+    appStorePrivateKey: ecPem,
+    appStoreIdsPorBundle: { "app.escalada.croquis": "12345" },
+    timeoutMs: 2_000,
+    fetchImpl: (_input, init) => {
+      sinais.push(init?.signal);
+      return Promise.resolve(
+        new Response(JSON.stringify({ data: [], included: [] }), { status: 200 }),
+      );
+    },
+  });
+  await vIos.verificarBuildEmProducao({
+    plataforma: "ios",
+    identificadorApp: "app.escalada.croquis",
+    versao: "1.0.0",
+  });
+
+  assertEquals(sinais.length, 5);
+  for (const sinal of sinais) {
+    assert(sinal instanceof AbortSignal);
+  }
 });

@@ -56,7 +56,7 @@ export interface CacheCadastroCemaden {
   estacoes: TuplaEstacaoCemaden[];
 }
 
-/** Falha HTTP 5xx/546/timeout registrada em `net._http_response` (`pg_net`). */
+/** Falha HTTP `>= 400`/timeout registrada em `net._http_response` (`pg_net`). */
 export interface FalhaHttpPgNetAuditoria {
   id: number;
   status_code: number | null;
@@ -66,11 +66,23 @@ export interface FalhaHttpPgNetAuditoria {
   created: string;
 }
 
+/** Falha SQL registrada em `cron.job_run_details` (`status = 'failed'`). */
+export interface FalhaCronPgAuditoria {
+  runid: number;
+  jobid: number;
+  jobname: string;
+  status: string;
+  return_message: string;
+  start_time: string;
+}
+
 /** Retorno estruturado da RPC `auditar_saude_infra_clima`. */
 export interface ResultadoAuditoriaInfraClima {
   tamanho_banco_bytes: number;
   maior_id_http_response: number;
   falhas_http: FalhaHttpPgNetAuditoria[];
+  maior_runid_cron: number;
+  falhas_cron: FalhaCronPgAuditoria[];
 }
 
 /** Cache persistido do estado de tempo real entre ticks (preserva incêndios de 58 min, backoff, cursores de auditoria e cadência de 24 h de snapshots estáticos). */
@@ -80,6 +92,7 @@ export interface CacheEstadoTempoReal {
   chuva_24h_por_pico?: Record<string, Chuva24hPicoJson>;
   picos_sob_radar?: string[];
   ultimo_http_response_auditado_id?: number;
+  ultimo_cron_run_auditado_id?: number;
   ultimo_alerta_tamanho_banco_em?: string;
   altimetria_verificada_em?: string;
   altimetria_hash_picos?: string;
@@ -400,11 +413,12 @@ export async function salvarCacheCadastroCemadenSupabase(
   await resp.body?.cancel();
 }
 
-/** Audita falhas `5xx/546/timeout` recentes em `net._http_response` e tamanho atual do banco PostgreSQL. */
+/** Audita falhas `>= 400`/timeout em `net._http_response`, falhas SQL em `cron.job_run_details` e tamanho atual do banco PostgreSQL. */
 export async function auditarSaudeInfraClimaSupabase(
   supabaseUrl: string,
   chaveServiceRole: string,
   ultimoIdAuditado: number,
+  ultimoRunIdCron: number | null = 0,
   timeoutMs: number = TIMEOUT_ORQUESTRADOR_SUPABASE_MS,
 ): Promise<ResultadoAuditoriaInfraClima> {
   const resp = await fetch(
@@ -414,6 +428,9 @@ export async function auditarSaudeInfraClimaSupabase(
       headers: cabecalhosServiceRole(chaveServiceRole),
       body: JSON.stringify({
         p_ultimo_id_auditado: Math.max(0, Math.trunc(ultimoIdAuditado)),
+        p_ultimo_runid_cron: ultimoRunIdCron === null
+          ? null
+          : Math.max(0, Math.trunc(ultimoRunIdCron)),
       }),
       signal: AbortSignal.timeout(timeoutMs),
     },
@@ -430,5 +447,7 @@ export async function auditarSaudeInfraClimaSupabase(
       dados?.maior_id_http_response ?? ultimoIdAuditado,
     ),
     falhas_http: Array.isArray(dados?.falhas_http) ? dados.falhas_http : [],
+    maior_runid_cron: Number(dados?.maior_runid_cron ?? (ultimoRunIdCron ?? 0)),
+    falhas_cron: Array.isArray(dados?.falhas_cron) ? dados.falhas_cron : [],
   };
 }

@@ -285,6 +285,21 @@ Deno.test("validador_cabecalhos_spdx: workflow deploy-functions.yml testa migrac
   assertStringIncludes(conteudoWorkflow, '[[ "$CHAVE_SECRETA" != sb_secret_* ]]');
   assertStringIncludes(conteudoWorkflow, '::add-mask::${CHAVE_SECRETA}');
 
+  // Smoke pós-deploy somente-leitura de Vault e pg_cron (sem jamais expor decrypted_secret)
+  assertStringIncludes(conteudoWorkflow, "smoke-pos-deploy-vault-crons:");
+  assertStringIncludes(
+    conteudoWorkflow,
+    "https://api.supabase.com/v1/projects/${PROJECT_ID}/database/query",
+  );
+  assertStringIncludes(conteudoWorkflow, "vault.secrets");
+  assertStringIncludes(conteudoWorkflow, "cron.job_run_details");
+  assertStringIncludes(conteudoWorkflow, "atualizar-dados-dinamicos-10m");
+  assertStringIncludes(conteudoWorkflow, "processar-exclusoes-agendadas-diario");
+  assert(
+    !conteudoWorkflow.includes("decrypted_secret"),
+    "smoke-pos-deploy-vault-crons nunca deve consultar decrypted_secret em logs/CI; deve auditar apenas nomes em vault.secrets.",
+  );
+
   // Smoke Docker presubmit (pr-code-validator.yml) deve usar corte limpo com chaves modernas sb_publishable_*/sb_secret_*
   const conteudoPrValidator = await Deno.readTextFile(
     `${RAIZ_REPOSITORIO}/.github/workflows/pr-code-validator.yml`,
