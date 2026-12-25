@@ -23,6 +23,22 @@
       "id": "aefdb70a72d7490590aa081f4da2a596"
     }
   ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "COORDENADOR_ALERTAS_DO",
+        "class_name": "CoordenadorAlertasDurableObject"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "CoordenadorAlertasDurableObject"
+      ]
+    }
+  ],
   "triggers": {
     "crons": [
       "*/5 * * * *"

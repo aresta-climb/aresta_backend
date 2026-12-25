@@ -47,6 +47,7 @@ import {
   OpcoesEnvioResend,
   OpcoesEnvioWaha,
   OpcoesFecharIssuesOperacionais,
+  OpcoesListarIssuesAbertasSentry,
   OpcoesObterEventoRecenteSentry,
   OpcoesObterStepsWorkflowGithub,
   OpcoesRegistrarOuPromoverIssueSentry,
@@ -58,11 +59,22 @@ import {
   ResultadoEnvioResend,
   ResultadoEnvioWaha,
   ResultadoFecharIssuesOperacionais,
+  ResultadoListarIssuesAbertasSentry,
   ResultadoObterEventoRecenteSentry,
   ResultadoObterStepsWorkflowGithub,
   ResultadoRegistrarOuPromoverIssueSentry,
   ResultadoSincronizarEstadoIssueGithub,
 } from "./cliente_notificacao_fake.ts";
+import {
+  CoordenadorAlertasDurableObject as CoordenadorAlertasDurableObjectBase,
+  deveSincronizarFechamentoParaSentry,
+  ehMotivoFechamentoDescartado,
+  EstadoDurableObjectSqlCompativel,
+  InterfaceRepositorioIssuesCoordenador,
+  NamespaceDurableObjectCompativel,
+  resolverChaveCoordenacaoWebhook,
+  selecionarIssueCanonicaElegivel,
+} from "./coordenador_alertas_do.ts";
 import {
   ICONE_BUGS_PRE_PROD_WEBP_BASE64,
   ICONE_COMUNIDADE_PRS_WEBP_BASE64,
@@ -125,9 +137,10 @@ export interface AmbienteAlertas {
   SENTRY_DSN?: string;
   SENTRY_ENVIRONMENT?: string;
   SENTRY_CRONS_MONITOR_SLUG?: string;
-  ATRASO_REVERIFICACAO_EVENT_ALERT_MS?: number;
   JANELA_SUPRESSAO_DUPLICATA_SENTRY_MS?: number;
   FILA_RETENTATIVAS_ALERTAS?: KvNamespaceCompativel;
+  COORDENADOR_ALERTAS_DO?: NamespaceDurableObjectCompativel;
+  repositorioIssuesCoordenador?: InterfaceRepositorioIssuesCoordenador;
   clienteDiscord?: InterfaceClienteDiscord;
   clienteNtfy?: InterfaceClienteNtfy;
   clienteWaha?: InterfaceClienteWaha;
@@ -631,6 +644,7 @@ interface IssueGithubResumida {
   number: number;
   title?: string;
   state?: string;
+  state_reason?: string | null;
   body?: string;
   created_at?: string;
   updated_at?: string;
@@ -645,18 +659,14 @@ interface IssueGithubResumida {
  */
 export class ClienteGithubAppHttp implements InterfaceClienteGithubApp {
   private readonly fetchImpl: typeof fetch;
-  private readonly aguardarFn: (ms: number) => Promise<void>;
   private readonly agoraMsFn: () => number;
   private readonly repositoriosComPaletaSincronizada = new Set<string>();
 
   constructor(
     fetchImpl: typeof fetch = globalThis.fetch.bind(globalThis),
-    aguardarFn: (ms: number) => Promise<void> = (ms) =>
-      new Promise((resolve) => setTimeout(resolve, ms)),
     agoraMsFn: () => number = () => Date.now(),
   ) {
     this.fetchImpl = fetchImpl;
-    this.aguardarFn = aguardarFn;
     this.agoraMsFn = agoraMsFn;
   }
 
@@ -867,29 +877,55 @@ export class ClienteGithubAppHttp implements InterfaceClienteGithubApp {
     }
     const recentes = (await resRecentes.json()) as IssueGithubResumida[];
     const marcador = `issues/${idIssueSentry}`;
-    const encontrada = recentes.find(
+    const correspondentes = recentes.filter(
       (item) => !item.pull_request && String(item.body ?? "").includes(marcador),
     );
+    const encontrada = selecionarIssueCanonicaElegivel(correspondentes);
     return { ok: true, issue: encontrada };
   }
 
-  private async buscarIssuePorCacheKv(
+  private async buscarIssuePorRepositorioCoordenador(
     headersPadrao: Record<string, string>,
     repositorio: string,
-    chaveKvSentry: string,
-    kvCache: NonNullable<OpcoesRegistrarOuPromoverIssueSentry["kvCache"]>,
+    chaveCoordenador: string,
+    repositorioCoordenador: InterfaceRepositorioIssuesCoordenador,
   ): Promise<IssueGithubResumida | undefined> {
-    const numeroEmCache = await kvCache.get(chaveKvSentry);
-    if (numeroEmCache && /^\d+$/.test(numeroEmCache)) {
-      const resDireta = await this.fetchImpl(
-        `https://api.github.com/repos/${repositorio}/issues/${numeroEmCache}`,
-        { method: "GET", headers: headersPadrao },
-      );
-      if (resDireta.ok) {
-        return (await resDireta.json()) as IssueGithubResumida;
-      }
+    const registro = repositorioCoordenador.obter(chaveCoordenador);
+    if (!registro || registro.repositorio !== repositorio || registro.numeroIssue <= 0) {
+      return undefined;
     }
-    return undefined;
+
+    const resDireta = await this.fetchImpl(
+      `https://api.github.com/repos/${repositorio}/issues/${registro.numeroIssue}`,
+      { method: "GET", headers: headersPadrao },
+    );
+    if (!resDireta.ok) {
+      repositorioCoordenador.remover(chaveCoordenador);
+      return undefined;
+    }
+
+    const issue = (await resDireta.json()) as IssueGithubResumida;
+    if (issue.state === "closed" && ehMotivoFechamentoDescartado(issue.state_reason)) {
+      repositorioCoordenador.remover(chaveCoordenador);
+      return undefined;
+    }
+    return issue;
+  }
+
+  private salvarPonteiroCanonicoSentry(
+    repositorioCoordenador: InterfaceRepositorioIssuesCoordenador | undefined,
+    repositorio: string,
+    idIssueSentry: string,
+    numeroIssue: number,
+    urlIssue: string,
+    atualizadaEmMs: number,
+  ): void {
+    if (!repositorioCoordenador || !idIssueSentry || numeroIssue <= 0) {
+      return;
+    }
+    const base = { repositorio, numeroIssue, urlIssue, atualizadaEmMs };
+    repositorioCoordenador.salvar({ chave: `sentry:${repositorio}:${idIssueSentry}`, ...base });
+    repositorioCoordenador.salvar({ chave: `sentry:${idIssueSentry}`, ...base });
   }
 
   async registrarOuPromoverIssueSentry(
@@ -909,16 +945,16 @@ export class ClienteGithubAppHttp implements InterfaceClienteGithubApp {
 
       let issueEncontrada: IssueGithubResumida | undefined;
 
-      const chaveKvSentry = cls.idIssueSentry
-        ? `sentry_issue:${cls.repositorio}:${cls.idIssueSentry}`
+      const chaveRepoSentry = cls.idIssueSentry
+        ? `sentry:${cls.repositorio}:${cls.idIssueSentry}`
         : "";
 
-      if (chaveKvSentry && opcoes.kvCache) {
-        issueEncontrada = await this.buscarIssuePorCacheKv(
+      if (chaveRepoSentry && opcoes.repositorioIssuesCoordenador) {
+        issueEncontrada = await this.buscarIssuePorRepositorioCoordenador(
           headersPadrao,
           cls.repositorio,
-          chaveKvSentry,
-          opcoes.kvCache,
+          chaveRepoSentry,
+          opcoes.repositorioIssuesCoordenador,
         );
       }
 
@@ -939,7 +975,7 @@ export class ClienteGithubAppHttp implements InterfaceClienteGithubApp {
           };
         }
         const dadosBusca = (await resBusca.json()) as { items?: IssueGithubResumida[] };
-        issueEncontrada = (dadosBusca.items ?? [])[0];
+        issueEncontrada = selecionarIssueCanonicaElegivel(dadosBusca.items ?? []);
 
         // Fallback fortemente consistente contra o atraso de indexação da Search API
         if (!issueEncontrada) {
@@ -956,35 +992,6 @@ export class ClienteGithubAppHttp implements InterfaceClienteGithubApp {
             };
           }
           issueEncontrada = resRecente.issue;
-        }
-
-        // Em webhooks secundários (event_alert), aguarda brevemente por um possível issue.created
-        // concorrente em outro isolate e reconsulta KV + listagem fortemente consistente.
-        if (!issueEncontrada && opcoes.atrasoAntesDeCriarMs && opcoes.atrasoAntesDeCriarMs > 0) {
-          await this.aguardarFn(opcoes.atrasoAntesDeCriarMs);
-          if (chaveKvSentry && opcoes.kvCache) {
-            issueEncontrada = await this.buscarIssuePorCacheKv(
-              headersPadrao,
-              cls.repositorio,
-              chaveKvSentry,
-              opcoes.kvCache,
-            );
-          }
-          if (!issueEncontrada) {
-            const resReverificacao = await this.buscarIssueRecentePorIdSentry(
-              headersPadrao,
-              cls.repositorio,
-              cls.idIssueSentry,
-            );
-            if (!resReverificacao.ok) {
-              return {
-                sucesso: false,
-                statusHttp: resReverificacao.statusHttp,
-                erro: resReverificacao.erro,
-              };
-            }
-            issueEncontrada = resReverificacao.issue;
-          }
         }
       }
 
@@ -1010,10 +1017,20 @@ export class ClienteGithubAppHttp implements InterfaceClienteGithubApp {
           };
         }
         const criada = (await resCriacao.json()) as { number?: number; html_url?: string };
-        if (chaveKvSentry && opcoes.kvCache && typeof criada.number === "number") {
-          await opcoes.kvCache.put(chaveKvSentry, String(criada.number), {
-            expirationTtl: 2592000,
-          });
+        const urlCriada =
+          criada.html_url ||
+          (typeof criada.number === "number"
+            ? `https://github.com/${cls.repositorio}/issues/${criada.number}`
+            : "");
+        if (typeof criada.number === "number") {
+          this.salvarPonteiroCanonicoSentry(
+            opcoes.repositorioIssuesCoordenador,
+            cls.repositorio,
+            cls.idIssueSentry || "",
+            criada.number,
+            urlCriada,
+            this.agoraMsFn(),
+          );
         }
         return {
           sucesso: true,
@@ -1029,11 +1046,17 @@ export class ClienteGithubAppHttp implements InterfaceClienteGithubApp {
         };
       }
 
-      if (chaveKvSentry && opcoes.kvCache) {
-        await opcoes.kvCache.put(chaveKvSentry, String(issueEncontrada.number), {
-          expirationTtl: 2592000,
-        });
-      }
+      const urlIssueExistente =
+        issueEncontrada.html_url ||
+        `https://github.com/${cls.repositorio}/issues/${issueEncontrada.number}`;
+      this.salvarPonteiroCanonicoSentry(
+        opcoes.repositorioIssuesCoordenador,
+        cls.repositorio,
+        cls.idIssueSentry || "",
+        issueEncontrada.number,
+        urlIssueExistente,
+        this.agoraMsFn(),
+      );
 
       const labelsAtuais = (issueEncontrada.labels ?? [])
         .map((l) => String(typeof l === "string" ? l : l.name ?? "").trim())
@@ -1176,7 +1199,33 @@ export class ClienteGithubAppHttp implements InterfaceClienteGithubApp {
       const dadosBusca = (await resBusca.json()) as {
         items?: Array<{ number: number; repository_url: string; state?: string }>;
       };
-      const itens = dadosBusca.items ?? [];
+      const itens = [...(dadosBusca.items ?? [])];
+
+      // Complementa com o ponteiro fortemente consistente do SQLite do Durable Object (evita atraso da Search API)
+      const registroSql = opcoes.repositorioIssuesCoordenador?.obter(
+        `sentry:${opcoes.idIssueSentry}`,
+      );
+      if (registroSql && registroSql.numeroIssue > 0) {
+        const repoUrlRegistro = `https://api.github.com/repos/${registroSql.repositorio}`;
+        const jaPresente = itens.some(
+          (i) => i.number === registroSql.numeroIssue && i.repository_url === repoUrlRegistro,
+        );
+        if (!jaPresente) {
+          const resDireta = await this.fetchImpl(
+            `${repoUrlRegistro}/issues/${registroSql.numeroIssue}`,
+            { method: "GET", headers: headersPadrao },
+          );
+          if (resDireta.ok) {
+            const dadosDireta = (await resDireta.json()) as { number?: number; state?: string };
+            itens.push({
+              number: dadosDireta.number ?? registroSql.numeroIssue,
+              repository_url: repoUrlRegistro,
+              state: dadosDireta.state,
+            });
+          }
+        }
+      }
+
       let atualizadas = 0;
 
       for (const item of itens) {
@@ -1206,6 +1255,56 @@ export class ClienteGithubAppHttp implements InterfaceClienteGithubApp {
         statusHttp: 0,
         issuesAtualizadas: 0,
         issuesEncontradas: 0,
+        erro: msg,
+      };
+    }
+  }
+
+  async listarIssuesAbertasPorIdSentry(
+    opcoes: OpcoesListarIssuesAbertasSentry,
+  ): Promise<ResultadoListarIssuesAbertasSentry> {
+    try {
+      const token = await this.obterTokenInstalacao(
+        opcoes.clientId,
+        opcoes.privateKey,
+        opcoes.installationId,
+      );
+      const resLista = await this.fetchImpl(
+        `https://api.github.com/repos/${opcoes.repositorio}/issues?state=open&per_page=100`,
+        { method: "GET", headers: this.montarHeadersGithub(token) },
+      );
+      if (!resLista.ok) {
+        const detalhe = await resLista.text();
+        return {
+          sucesso: false,
+          statusHttp: resLista.status,
+          numerosIssuesAbertas: [],
+          erro: `HTTP ${resLista.status} ao listar issues abertas: ${detalhe}`,
+        };
+      }
+      const itens = (await resLista.json()) as IssueGithubResumida[];
+      const marcador = `issues/${opcoes.idIssueSentry}`;
+      const numerosIssuesAbertas = itens
+        .filter(
+          (item) =>
+            !item.pull_request &&
+            typeof item.number === "number" &&
+            String(item.body ?? "").includes(marcador),
+        )
+        .map((item) => item.number)
+        .sort((a, b) => a - b);
+
+      return {
+        sucesso: true,
+        statusHttp: 200,
+        numerosIssuesAbertas,
+      };
+    } catch (erro: unknown) {
+      const msg = erro instanceof Error ? erro.message : String(erro);
+      return {
+        sucesso: false,
+        statusHttp: 0,
+        numerosIssuesAbertas: [],
         erro: msg,
       };
     }
@@ -2177,7 +2276,7 @@ export async function processarFilaRetentativas(env: AmbienteAlertas): Promise<v
           privateKey: env.ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY || "",
           installationId: env.ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID || "",
           classificacao: item.dadosIssue.classificacaoSentry,
-          kvCache: env.FILA_RETENTATIVAS_ALERTAS,
+          repositorioIssuesCoordenador: env.repositorioIssuesCoordenador,
         });
         if (resUpsert.sucesso && resUpsert.urlIssue) {
           urlIssueCriada = resUpsert.urlIssue;
@@ -2332,6 +2431,7 @@ export async function processarRequisicaoAlertas(
           installationId: env.ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID || "",
           idIssueSentry,
           novoEstado: "closed",
+          repositorioIssuesCoordenador: env.repositorioIssuesCoordenador,
         });
         return new Response(
           JSON.stringify({
@@ -2498,9 +2598,6 @@ export async function processarRequisicaoAlertas(
 
       const clienteGithub = obterClienteGithubApp(env);
       if (clienteGithub) {
-        const atrasoAntesDeCriarMs = recurso === "event_alert"
-          ? (env.ATRASO_REVERIFICACAO_EVENT_ALERT_MS ?? 2500)
-          : 0;
         const janelaSupressaoDuplicataMs = env.JANELA_SUPRESSAO_DUPLICATA_SENTRY_MS ?? 120_000;
 
         const resUpsert = await clienteGithub.registrarOuPromoverIssueSentry({
@@ -2508,8 +2605,7 @@ export async function processarRequisicaoAlertas(
           privateKey: env.ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY || "",
           installationId: env.ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID || "",
           classificacao,
-          kvCache: env.FILA_RETENTATIVAS_ALERTAS,
-          atrasoAntesDeCriarMs,
+          repositorioIssuesCoordenador: env.repositorioIssuesCoordenador,
           janelaSupressaoDuplicataMs,
         });
 
@@ -2606,26 +2702,129 @@ export async function processarRequisicaoAlertas(
     const ehBot = tipoSender === "Bot" || loginSender.includes("aresta-climb-bot");
 
     if (eventoGithub === "issues" && (acaoGithub === "closed" || acaoGithub === "reopened")) {
-      if (!ehBot && (env.SENTRY_API_TOKEN || env.clienteSentry)) {
-        const idSentry = extrairIdIssueSentryDoCorpo(String(payload?.issue?.body || ""));
-        if (idSentry) {
-          const clienteSentry = env.clienteSentry || new ClienteSentryHttp();
-          await clienteSentry.atualizarStatusIssue({
-            tokenApi: env.SENTRY_API_TOKEN || "",
-            idIssueSentry: idSentry,
-            novoStatus: acaoGithub === "closed" ? "resolved" : "unresolved",
-          });
-        }
-      }
+      const idSentry = extrairIdIssueSentryDoCorpo(String(payload?.issue?.body || ""));
+      const repositorioIssue = String(payload?.repository?.full_name || "");
+      const numeroIssueEvento = Number(payload?.issue?.number || 0);
 
       if (acaoGithub === "closed") {
+        let sincronizadoSentry = false;
+        let motivoIgnorado: "fechamento_nao_concluido" | "outra_issue_aberta" | undefined;
+
+        if (!ehBot && idSentry && (env.SENTRY_API_TOKEN || env.clienteSentry)) {
+          const stateReason = payload?.issue?.state_reason ?? null;
+          const decisaoInicial = deveSincronizarFechamentoParaSentry(stateReason, false);
+          let outrasAbertas: number[] = [];
+
+          if (decisaoInicial.sincronizar) {
+            const clienteGithubVerificacao = obterClienteGithubApp(env);
+            if (repositorioIssue && clienteGithubVerificacao?.listarIssuesAbertasPorIdSentry) {
+              const resAbertas = await clienteGithubVerificacao.listarIssuesAbertasPorIdSentry({
+                clientId: env.ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID || "",
+                privateKey: env.ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY || "",
+                installationId: env.ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID || "",
+                repositorio: repositorioIssue,
+                idIssueSentry: idSentry,
+              });
+              if (resAbertas.sucesso) {
+                outrasAbertas = resAbertas.numerosIssuesAbertas
+                  .filter((num) => num !== numeroIssueEvento)
+                  .sort((a, b) => a - b);
+              }
+            }
+          }
+
+          const decisaoFinal = deveSincronizarFechamentoParaSentry(
+            stateReason,
+            outrasAbertas.length > 0,
+          );
+
+          if (outrasAbertas.length > 0 && env.repositorioIssuesCoordenador && repositorioIssue) {
+            const numCanonica = outrasAbertas[0];
+            const registroCanonica = {
+              repositorio: repositorioIssue,
+              numeroIssue: numCanonica,
+              urlIssue: `https://github.com/${repositorioIssue}/issues/${numCanonica}`,
+              atualizadaEmMs: Date.now(),
+            };
+            env.repositorioIssuesCoordenador.salvar({
+              chave: `sentry:${repositorioIssue}:${idSentry}`,
+              ...registroCanonica,
+            });
+            env.repositorioIssuesCoordenador.salvar({
+              chave: `sentry:${idSentry}`,
+              ...registroCanonica,
+            });
+          } else if (
+            !decisaoFinal.sincronizar &&
+            env.repositorioIssuesCoordenador &&
+            repositorioIssue &&
+            numeroIssueEvento > 0
+          ) {
+            const chaveRepo = `sentry:${repositorioIssue}:${idSentry}`;
+            if (env.repositorioIssuesCoordenador.obter(chaveRepo)?.numeroIssue === numeroIssueEvento) {
+              env.repositorioIssuesCoordenador.remover(chaveRepo);
+            }
+            const chaveGlobal = `sentry:${idSentry}`;
+            if (env.repositorioIssuesCoordenador.obter(chaveGlobal)?.numeroIssue === numeroIssueEvento) {
+              env.repositorioIssuesCoordenador.remover(chaveGlobal);
+            }
+          }
+
+          if (decisaoFinal.sincronizar) {
+            const clienteSentry = env.clienteSentry || new ClienteSentryHttp();
+            await clienteSentry.atualizarStatusIssue({
+              tokenApi: env.SENTRY_API_TOKEN || "",
+              idIssueSentry: idSentry,
+              novoStatus: "resolved",
+            });
+            sincronizadoSentry = true;
+          } else {
+            motivoIgnorado = decisaoFinal.motivoIgnorado;
+          }
+        }
+
         return new Response(
-          JSON.stringify({ ok: true, sincronizadoSentry: !ehBot }),
+          JSON.stringify({
+            ok: true,
+            sincronizadoSentry,
+            ...(motivoIgnorado ? { motivoIgnorado } : {}),
+          }),
           {
             status: 200,
             headers: { ...CABECALHOS_PADRAO, "Content-Type": "application/json" },
           },
         );
+      }
+
+      // acaoGithub === "reopened"
+      if (!ehBot && idSentry) {
+        if (env.repositorioIssuesCoordenador && repositorioIssue && numeroIssueEvento > 0) {
+          const urlIssueEvento =
+            String(payload?.issue?.html_url || "") ||
+            `https://github.com/${repositorioIssue}/issues/${numeroIssueEvento}`;
+          const registroReaberta = {
+            repositorio: repositorioIssue,
+            numeroIssue: numeroIssueEvento,
+            urlIssue: urlIssueEvento,
+            atualizadaEmMs: Date.now(),
+          };
+          env.repositorioIssuesCoordenador.salvar({
+            chave: `sentry:${repositorioIssue}:${idSentry}`,
+            ...registroReaberta,
+          });
+          env.repositorioIssuesCoordenador.salvar({
+            chave: `sentry:${idSentry}`,
+            ...registroReaberta,
+          });
+        }
+        if (env.SENTRY_API_TOKEN || env.clienteSentry) {
+          const clienteSentry = env.clienteSentry || new ClienteSentryHttp();
+          await clienteSentry.atualizarStatusIssue({
+            tokenApi: env.SENTRY_API_TOKEN || "",
+            idIssueSentry: idSentry,
+            novoStatus: "unresolved",
+          });
+        }
       }
     }
 
@@ -2817,6 +3016,93 @@ export async function executarCronAlertas(
   }
 }
 
+/**
+ * Durable Object SQLite exportado para o runtime Cloudflare (`COORDENADOR_ALERTAS_DO`).
+ * Serializa em fila FIFO todas as requisições concorrentes sobre a mesma chave de incidente.
+ */
+export class CoordenadorAlertasDurableObject
+  extends CoordenadorAlertasDurableObjectBase<AmbienteAlertas> {
+  constructor(estado: EstadoDurableObjectSqlCompativel, env: AmbienteAlertas) {
+    super(estado, env, processarRequisicaoAlertas);
+  }
+}
+
+async function rotearOuProcessarRequisicaoAlertas(
+  requisicao: Request,
+  env: AmbienteAlertas,
+): Promise<Response> {
+  if (env.COORDENADOR_ALERTAS_DO && requisicao.method === "POST") {
+    const url = new URL(requisicao.url);
+    const caminho = url.pathname.replace(/\/+$/, "") || "/";
+
+    if (caminho === "/webhook/sentry" || caminho === "/webhook/github") {
+      const corpoBruto = await requisicao.text();
+
+      // Valida HMAC-SHA256 na borda antes de instanciar ou acordar qualquer Durable Object
+      if (caminho === "/webhook/sentry") {
+        const assinaturaRecebida = requisicao.headers.get("sentry-hook-signature") || "";
+        const assinaturaEsperada = await assinarHmacSha256Hex(
+          env.SENTRY_WEBHOOK_SECRET || "",
+          corpoBruto,
+        );
+        if (
+          !assinaturaRecebida ||
+          !compararTempoConstante(assinaturaRecebida, assinaturaEsperada)
+        ) {
+          return new Response(
+            JSON.stringify({ erro: "Assinatura HMAC do Sentry inválida ou ausente." }),
+            {
+              status: 401,
+              headers: { ...CABECALHOS_PADRAO, "Content-Type": "application/json" },
+            },
+          );
+        }
+      } else {
+        const cabecalhoAssinatura = requisicao.headers.get("x-hub-signature-256") || "";
+        const hashEsperado = await assinarHmacSha256Hex(
+          env.GITHUB_WEBHOOK_SECRET || "",
+          corpoBruto,
+        );
+        const assinaturaEsperada = `sha256=${hashEsperado}`;
+        if (
+          !cabecalhoAssinatura ||
+          !compararTempoConstante(cabecalhoAssinatura, assinaturaEsperada)
+        ) {
+          return new Response(
+            JSON.stringify({ erro: "Assinatura HMAC do GitHub inválida ou ausente." }),
+            {
+              status: 401,
+              headers: { ...CABECALHOS_PADRAO, "Content-Type": "application/json" },
+            },
+          );
+        }
+      }
+
+      const payload = JSON.parse(corpoBruto) as Record<string, unknown>;
+      const chaveCoordenacao = resolverChaveCoordenacaoWebhook(
+        caminho,
+        requisicao.headers,
+        payload,
+      );
+      const requisicaoEncaminhada = new Request(requisicao.url, {
+        method: requisicao.method,
+        headers: requisicao.headers,
+        body: corpoBruto,
+      });
+
+      if (chaveCoordenacao) {
+        const idDo = env.COORDENADOR_ALERTAS_DO.idFromName(chaveCoordenacao);
+        const stub = env.COORDENADOR_ALERTAS_DO.get(idDo);
+        return await stub.fetch(requisicaoEncaminhada);
+      }
+
+      return await processarRequisicaoAlertas(requisicaoEncaminhada, env);
+    }
+  }
+
+  return await processarRequisicaoAlertas(requisicao, env);
+}
+
 export default Sentry.withSentry(
   (env: AmbienteAlertas) => ({
     dsn: env.SENTRY_DSN,
@@ -2828,7 +3114,7 @@ export default Sentry.withSentry(
       env: AmbienteAlertas,
       ctx?: ContextoExecucaoAlertas,
     ): Promise<Response> {
-      const promessa = processarRequisicaoAlertas(requisicao, env);
+      const promessa = rotearOuProcessarRequisicaoAlertas(requisicao, env);
       ctx?.waitUntil?.(promessa);
       return promessa;
     },

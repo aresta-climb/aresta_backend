@@ -18,6 +18,11 @@ import {
   FilaRetentativasFake,
 } from "../src/cliente_notificacao_fake.ts";
 import {
+  EstadoDurableObjectSqlFake,
+  NamespaceCoordenadorAlertasFake,
+} from "../src/coordenador_alertas_fake.ts";
+import { RepositorioIssuesCoordenadorSql } from "../src/coordenador_alertas_do.ts";
+import {
   URL_ICONE_BUGS_PRE_PROD,
   URL_ICONE_COMUNIDADE_PRS,
   URL_ICONE_INCIDENTES_PROD,
@@ -32,6 +37,7 @@ import worker, {
   ClienteResendHttp,
   ClienteSentryHttp,
   ClienteWahaHttp,
+  CoordenadorAlertasDurableObject,
   FilaRetentativasKv,
   executarCronAlertas,
   processarFilaRetentativas,
@@ -1732,15 +1738,7 @@ Deno.test("ClienteGithubAppHttp: deduplica issue Sentry mesmo com atraso da Sear
   let postCriacoes = 0;
   let comentarios = 0;
   const issuesRecentes: Array<Record<string, any>> = [];
-  const kvMap = new Map<string, string>();
-  const kvFake = {
-    async put(k: string, v: string): Promise<void> { kvMap.set(k, v); },
-    async get(k: string): Promise<string | null> { return kvMap.get(k) ?? null; },
-    async delete(k: string): Promise<void> { kvMap.delete(k); },
-    async list(): Promise<{ keys: Array<{ name: string }> }> {
-      return { keys: [...kvMap.keys()].map((name) => ({ name })) };
-    },
-  };
+  const repoSql = new RepositorioIssuesCoordenadorSql(new EstadoDurableObjectSqlFake().storage.sql);
 
   const githubHttp = new ClienteGithubAppHttp(async (input, init) => {
     const url = String(input);
@@ -1788,30 +1786,31 @@ Deno.test("ClienteGithubAppHttp: deduplica issue Sentry mesmo com atraso da Sear
     evento: { release: { version: "app.escalada.croquis@0.6.2+102" }, environment: "production" },
   });
 
-  // 1a chamada (issue.created) -> cria #62 e grava no KV
+  // 1a chamada (issue.created) -> cria #62 e grava no SQLite fortemente consistente do DO
   const r1 = await githubHttp.registrarOuPromoverIssueSentry({
     clientId: "Iv1.1",
     privateKey: pemPkcs8,
     installationId: "1",
     classificacao: cls,
-    kvCache: kvFake,
+    repositorioIssuesCoordenador: repoSql,
   });
   assertEquals(r1.acaoRealizada, "criada");
   assertEquals(postCriacoes, 1);
+  assertEquals(repoSql.obter("sentry:aresta-climb/aresta_app:7901294909")?.numeroIssue, 62);
 
-  // 2a chamada 2s depois (event_alert.triggered) com Search API vazia -> resolve via KV sem duplicar!
+  // 2a chamada (event_alert.triggered) com Search API vazia -> resolve via SQLite sem duplicar!
   const r2 = await githubHttp.registrarOuPromoverIssueSentry({
     clientId: "Iv1.1",
     privateKey: pemPkcs8,
     installationId: "1",
     classificacao: cls,
-    kvCache: kvFake,
+    repositorioIssuesCoordenador: repoSql,
   });
   assertEquals(r2.acaoRealizada, "comentada_aberta");
   assertEquals(r2.numeroIssue, 62);
   assertEquals(postCriacoes, 1);
 
-  // 3a chamada sem KV e Search API ainda vazia -> resolve via listagem recente consistente (?state=all)!
+  // 3a chamada sem registro SQLite e Search API ainda vazia -> resolve via listagem recente consistente (?state=all)!
   const r3 = await githubHttp.registrarOuPromoverIssueSentry({
     clientId: "Iv1.1",
     privateKey: pemPkcs8,
@@ -2197,7 +2196,7 @@ Deno.test("alertas-worker: webhooks simultaneos issue.created e event_alert do a
   assertEquals(relatorFake.eventos.length, 2);
 });
 
-Deno.test("ClienteGithubAppHttp: reverifica KV e listagem fortemente consistente apos atrasoAntesDeCriarMs e suprime duplicata recente", async () => {
+Deno.test("ClienteGithubAppHttp: descarta ponteiro SQLite de duplicata not_planned, lista issues abertas por ID Sentry, fecha via SQLite e suprime duplicata recente", async () => {
   const { classificarOcorrenciaSentry } = await import("../src/classificador_ambiente_sentry.ts");
   const parRsa = await crypto.subtle.generateKey(
     { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
@@ -2211,42 +2210,58 @@ Deno.test("ClienteGithubAppHttp: reverifica KV e listagem fortemente consistente
 
   const agoraIso = "2026-12-19T16:00:34.000Z";
   const agoraMs = Date.parse("2026-12-19T16:00:36.000Z");
-  let chamadasListagemRecentes = 0;
   let postsCriacao = 0;
   let postsComentario = 0;
-  const atrasosSolicitados: number[] = [];
-  const kvMap = new Map<string, string>();
-  const kvFake = {
-    async get(chave: string): Promise<string | null> { return kvMap.get(chave) ?? null; },
-    async put(chave: string, valor: string): Promise<void> { kvMap.set(chave, valor); },
-  };
+  const repoSql = new RepositorioIssuesCoordenadorSql(new EstadoDurableObjectSqlFake().storage.sql);
+  // Simula ponteiro SQLite obsoleto apontando para duplicata #173 fechada como not_planned
+  repoSql.salvar({
+    chave: "sentry:aresta-climb/aresta_db:7908160566",
+    repositorio: "aresta-climb/aresta_db",
+    numeroIssue: 173,
+    urlIssue: "https://github.com/aresta-climb/aresta_db/issues/173",
+    atualizadaEmMs: agoraMs - 10_000,
+  });
 
-  // 1. Search e 1a listagem vazias; apos atrasoAntesDeCriarMs, 2a listagem fortemente consistente enxerga a issue criada por outro isolate!
+  // 1. Ponteiro #173 esta fechado como not_planned -> descarta ponteiro, ignora #173 na Search API e escolhe #134 aberta (suprimindo duplicata recente)!
   const ghHttp = new ClienteGithubAppHttp(
     async (input, init) => {
       const url = String(input);
       const m = init?.method || "GET";
       if (url.endsWith("/access_tokens")) return new Response(JSON.stringify({ token: "tok" }), { status: 201 });
       if (url.endsWith("/labels")) return new Response("{}", { status: 201 });
-      if (url.includes("/search/issues")) return new Response(JSON.stringify({ items: [] }), { status: 200 });
-      if (url.includes("/issues?state=all")) {
-        chamadasListagemRecentes++;
-        if (chamadasListagemRecentes === 1) {
-          return new Response(JSON.stringify([]), { status: 200 });
-        }
+      if (url.endsWith("/issues/173") && m === "GET") {
         return new Response(
-          JSON.stringify([
-            {
-              number: 134,
-              title: "🤖 [CAOS • FATAL] RuntimeError: Erro",
-              state: "open",
-              created_at: agoraIso,
-              updated_at: agoraIso,
-              body: "- **Investigação Sentry:** https://aresta-climb.sentry.io/issues/7908160566/",
-              labels: [{ name: "origem:dev" }, { name: "severidade:fatal" }, { name: "prioridade:p2-media" }],
-              html_url: "https://github.com/aresta-climb/aresta_db/issues/134",
-            },
-          ]),
+          JSON.stringify({
+            number: 173,
+            state: "closed",
+            state_reason: "not_planned",
+            body: "https://aresta-climb.sentry.io/issues/7908160566/",
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/search/issues")) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                number: 173,
+                title: "🤖 [CAOS • FATAL] RuntimeError: Erro",
+                state: "closed",
+                state_reason: "not_planned",
+              },
+              {
+                number: 134,
+                title: "🤖 [CAOS • FATAL] RuntimeError: Erro",
+                state: "open",
+                created_at: agoraIso,
+                updated_at: agoraIso,
+                body: "- **Investigação Sentry:** https://aresta-climb.sentry.io/issues/7908160566/",
+                labels: [{ name: "origem:dev" }, { name: "severidade:fatal" }, { name: "prioridade:p2-media" }],
+                html_url: "https://github.com/aresta-climb/aresta_db/issues/134",
+              },
+            ],
+          }),
           { status: 200 },
         );
       }
@@ -2259,9 +2274,6 @@ Deno.test("ClienteGithubAppHttp: reverifica KV e listagem fortemente consistente
         return new Response("{}", { status: 201 });
       }
       return new Response("not found", { status: 404 });
-    },
-    async (ms: number) => {
-      atrasosSolicitados.push(ms);
     },
     () => agoraMs,
   );
@@ -2281,20 +2293,39 @@ Deno.test("ClienteGithubAppHttp: reverifica KV e listagem fortemente consistente
     privateKey: pemPkcs8,
     installationId: "1",
     classificacao: cls,
-    kvCache: kvFake,
-    atrasoAntesDeCriarMs: 2500,
+    repositorioIssuesCoordenador: repoSql,
     janelaSupressaoDuplicataMs: 120_000,
   });
 
   assertEquals(res.sucesso, true);
   assertEquals(res.acaoRealizada, "ignorada_duplicata_recente");
   assertEquals(res.numeroIssue, 134);
-  assertEquals(atrasosSolicitados, [2500]);
-  assertEquals(chamadasListagemRecentes, 2);
+  assertEquals(repoSql.obter("sentry:aresta-climb/aresta_db:7908160566")?.numeroIssue, 134);
   assertEquals(postsCriacao, 0);
   assertEquals(postsComentario, 0);
 
-  // 2. Falha HTTP na 1a e na 2a listagem fortemente consistente retorna erro explicito (sem duplicar cegamente)
+  // 1b. Ponteiro SQLite obsoleto retornando 404 na API do GitHub e limpo e rebuscado sem erro
+  const repoSql404 = new RepositorioIssuesCoordenadorSql(new EstadoDurableObjectSqlFake().storage.sql);
+  repoSql404.salvar({
+    chave: "sentry:aresta-climb/aresta_db:7908160566",
+    repositorio: "aresta-climb/aresta_db",
+    numeroIssue: 999,
+    urlIssue: "https://github.com/aresta-climb/aresta_db/issues/999",
+    atualizadaEmMs: agoraMs - 10_000,
+  });
+  const res404 = await ghHttp.registrarOuPromoverIssueSentry({
+    clientId: "cid",
+    privateKey: pemPkcs8,
+    installationId: "1",
+    classificacao: cls,
+    repositorioIssuesCoordenador: repoSql404,
+    janelaSupressaoDuplicataMs: 120_000,
+  });
+  assertEquals(res404.sucesso, true);
+  assertEquals(res404.numeroIssue, 134);
+  assertEquals(repoSql404.obter("sentry:aresta-climb/aresta_db:7908160566")?.numeroIssue, 134);
+
+  // 2. Falha HTTP na listagem fortemente consistente (?state=all) retorna erro explicito
   const ghErroRecentes = new ClienteGithubAppHttp(async (input) => {
     const url = String(input);
     if (url.endsWith("/access_tokens")) return new Response(JSON.stringify({ token: "tok" }), { status: 201 });
@@ -2312,31 +2343,98 @@ Deno.test("ClienteGithubAppHttp: reverifica KV e listagem fortemente consistente
   assertEquals(resErro.sucesso, false);
   assertEquals(resErro.statusHttp, 502);
 
-  // 3. Construtor padrao (aguardarFn e agoraMsFn reais): falha na 2a listagem apos atraso e supressao com relogio real
-  let chamadasRecentesPadrao = 0;
-  const ghPadraoErroReverificacao = new ClienteGithubAppHttp(async (input) => {
+  // 3. listarIssuesAbertasPorIdSentry (sucesso excluindo PRs, erro HTTP 500 e erro de rede)
+  const ghListar = new ClienteGithubAppHttp(async (input) => {
     const url = String(input);
     if (url.endsWith("/access_tokens")) return new Response(JSON.stringify({ token: "tok" }), { status: 201 });
-    if (url.endsWith("/labels")) return new Response("{}", { status: 201 });
-    if (url.includes("/search/issues")) return new Response(JSON.stringify({ items: [] }), { status: 200 });
-    if (url.includes("/issues?state=all")) {
-      chamadasRecentesPadrao++;
-      return chamadasRecentesPadrao === 1
-        ? new Response("[]", { status: 200 })
-        : new Response("indisponivel", { status: 503 });
+    if (url.includes("/issues?state=open")) {
+      return new Response(
+        JSON.stringify([
+          { number: 172, body: "https://aresta-climb.sentry.io/issues/7916645167/" },
+          { number: 173, body: "https://aresta-climb.sentry.io/issues/7916645167/", pull_request: {} },
+          { number: 174, body: "Outro erro sem link" },
+        ]),
+        { status: 200 },
+      );
     }
-    return new Response("{}", { status: 200 });
+    return new Response("not found", { status: 404 });
   });
-  const resErroReverif = await ghPadraoErroReverificacao.registrarOuPromoverIssueSentry({
+  const resListar = await ghListar.listarIssuesAbertasPorIdSentry({
     clientId: "cid",
     privateKey: pemPkcs8,
     installationId: "1",
-    classificacao: cls,
-    atrasoAntesDeCriarMs: 1,
+    repositorio: "aresta-climb/aresta_db",
+    idIssueSentry: "7916645167",
   });
-  assertEquals(resErroReverif.sucesso, false);
-  assertEquals(resErroReverif.statusHttp, 503);
+  assertEquals(resListar.sucesso, true);
+  assertEquals(resListar.numerosIssuesAbertas, [172]);
 
+  const ghListar500 = new ClienteGithubAppHttp(async (input) => {
+    if (String(input).endsWith("/access_tokens")) return new Response(JSON.stringify({ token: "tok" }), { status: 201 });
+    return new Response("erro", { status: 500 });
+  });
+  assertEquals(
+    (await ghListar500.listarIssuesAbertasPorIdSentry({
+      clientId: "cid",
+      privateKey: pemPkcs8,
+      installationId: "1",
+      repositorio: "aresta-climb/aresta_db",
+      idIssueSentry: "7916645167",
+    })).statusHttp,
+    500,
+  );
+
+  const ghListarRede = new ClienteGithubAppHttp(async () => {
+    throw new Error("Sem rede listar");
+  });
+  assertEquals(
+    (await ghListarRede.listarIssuesAbertasPorIdSentry({
+      clientId: "cid",
+      privateKey: pemPkcs8,
+      installationId: "1",
+      repositorio: "aresta-climb/aresta_db",
+      idIssueSentry: "7916645167",
+    })).sucesso,
+    false,
+  );
+
+  // 4. sincronizarEstadoIssuePorIdSentry fecha issue registrada no SQLite mesmo se Search API estiver atrasada (vazia)
+  const repoSqlSync = new RepositorioIssuesCoordenadorSql(new EstadoDurableObjectSqlFake().storage.sql);
+  repoSqlSync.salvar({
+    chave: "sentry:7916645167",
+    repositorio: "aresta-climb/aresta_db",
+    numeroIssue: 172,
+    urlIssue: "https://github.com/aresta-climb/aresta_db/issues/172",
+    atualizadaEmMs: agoraMs,
+  });
+  let fechouViaSql = false;
+  const ghSyncSql = new ClienteGithubAppHttp(async (input, init) => {
+    const url = String(input);
+    const m = init?.method || "GET";
+    if (url.endsWith("/access_tokens")) return new Response(JSON.stringify({ token: "tok" }), { status: 201 });
+    if (url.includes("/search/issues")) return new Response(JSON.stringify({ items: [] }), { status: 200 });
+    if (url.endsWith("/repos/aresta-climb/aresta_db/issues/172") && m === "GET") {
+      return new Response(JSON.stringify({ number: 172, state: "open" }), { status: 200 });
+    }
+    if (url.endsWith("/repos/aresta-climb/aresta_db/issues/172") && m === "PATCH") {
+      fechouViaSql = true;
+      return new Response(JSON.stringify({ number: 172, state: "closed" }), { status: 200 });
+    }
+    return new Response("not found", { status: 404 });
+  });
+  const resSyncSql = await ghSyncSql.sincronizarEstadoIssuePorIdSentry({
+    clientId: "cid",
+    privateKey: pemPkcs8,
+    installationId: "1",
+    idIssueSentry: "7916645167",
+    novoEstado: "closed",
+    repositorioIssuesCoordenador: repoSqlSync,
+  });
+  assertEquals(resSyncSql.sucesso, true);
+  assertEquals(resSyncSql.issuesAtualizadas, 1);
+  assertEquals(fechouViaSql, true);
+
+  // 5. Construtor padrao com relogio real suprime duplicata recente
   const ghPadraoRelogioReal = new ClienteGithubAppHttp(async (input) => {
     const url = String(input);
     if (url.endsWith("/access_tokens")) return new Response(JSON.stringify({ token: "tok" }), { status: 201 });
@@ -2687,4 +2785,316 @@ Deno.test("alertas-worker (PEA-0043): Monitor de Release do Editor dispara P0 ap
     githubFake.comentariosAdicionados.at(-1)?.corpo.includes("runs/6003"),
     true,
   );
+});
+
+Deno.test("alertas-worker: CoordenadorAlertasDurableObject rejeita HMAC 401 na borda e serializa webhooks simultaneos cross-isolate via SQLite sem duplicar", async () => {
+  let tempoFakeMs = 5_000_000;
+  const discordFake = new ClienteDiscordFake();
+  const ntfyFake = new ClienteNtfyFake();
+  const githubFake = new ClienteGithubAppFake(() => tempoFakeMs);
+  const sentryFake = new ClienteSentryFake();
+  const relatorFake = new RelatorSentryFake();
+
+  const envBase: AmbienteAlertas = {
+    ...criarAmbientePadrao(undefined, new ClienteResendFake(), discordFake),
+    CANAL_ALERTAS_ATIVO: "discord",
+    SENTRY_DSN: "https://pub@o1.ingest.sentry.io/1",
+    SENTRY_API_TOKEN: "sntrys_token",
+    ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID: "app-id",
+    ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY: "key",
+    ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID: "123",
+    clienteNtfy: ntfyFake,
+    clienteGithubApp: githubFake,
+    clienteSentry: sentryFake,
+    relatorSentry: relatorFake,
+  };
+
+  const nsDo = new NamespaceCoordenadorAlertasFake(
+    (estado) => new CoordenadorAlertasDurableObject(estado, envBase),
+  );
+  const envComDo: AmbienteAlertas = { ...envBase, COORDENADOR_ALERTAS_DO: nsDo };
+
+  // 1. Assinatura HMAC invalida e rejeitada na borda (401) sem acionar nenhum Durable Object
+  const res401Sentry = await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/sentry", {
+      method: "POST",
+      headers: { "sentry-hook-signature": "invalida", "sentry-hook-resource": "issue" },
+      body: JSON.stringify({ action: "created", data: { issue: { id: "7916645167" } } }),
+    }),
+    envComDo,
+  );
+  assertEquals(res401Sentry.status, 401);
+  assertEquals(nsDo.chavesConsultadas.length, 0);
+
+  const res401Github = await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/github", {
+      method: "POST",
+      headers: { "x-hub-signature-256": "sha256=invalida", "x-github-event": "issues" },
+      body: JSON.stringify({ action: "closed", issue: { body: "https://aresta-climb.sentry.io/issues/7916645167/" } }),
+    }),
+    envComDo,
+  );
+  assertEquals(res401Github.status, 401);
+  assertEquals(nsDo.chavesConsultadas.length, 0);
+
+  // 2. issue.created e event_alert.triggered simultaneos passam pela mesma instancia DO ("sentry:7916645167")
+  sentryFake.registrarEventoMaisRecenteIssue("7916645167", {
+    release: "aresta-editor@0.7.1",
+    level: "error",
+    environment: "producao",
+    tags: [["canal", "producao"]],
+  });
+  const corpoIssue = JSON.stringify({
+    action: "created",
+    data: {
+      issue: {
+        id: "7916645167",
+        title: "ModuleNotFoundError: No module named 'winrt.windows.applicationmodel'",
+        level: "error",
+        web_url: "https://aresta-climb.sentry.io/issues/7916645167/",
+        project: { slug: "aresta-editor" },
+      },
+    },
+  });
+  const corpoEvent = JSON.stringify({
+    action: "triggered",
+    data: {
+      event: {
+        issue_id: "7916645167",
+        project: 4511980560515072,
+        title: "ModuleNotFoundError: No module named 'winrt.windows.applicationmodel'",
+        level: "error",
+        release: "aresta-editor@0.7.1",
+        tags: [["canal", "producao"]],
+      },
+    },
+  });
+  const sigIssue = await assinarHmacSha256Hex(envComDo.SENTRY_WEBHOOK_SECRET, corpoIssue);
+  const sigEvent = await assinarHmacSha256Hex(envComDo.SENTRY_WEBHOOK_SECRET, corpoEvent);
+
+  const [r1, r2] = await Promise.all([
+    worker.fetch(
+      new Request("https://alertas.arestaclimb.com/webhook/sentry", {
+        method: "POST",
+        headers: { "sentry-hook-signature": sigIssue, "sentry-hook-resource": "issue" },
+        body: corpoIssue,
+      }),
+      envComDo,
+    ),
+    worker.fetch(
+      new Request("https://alertas.arestaclimb.com/webhook/sentry", {
+        method: "POST",
+        headers: { "sentry-hook-signature": sigEvent, "sentry-hook-resource": "event_alert" },
+        body: corpoEvent,
+      }),
+      envComDo,
+    ),
+  ]);
+  assertEquals(r1.status, 200);
+  assertEquals(r2.status, 200);
+  assertEquals(nsDo.listarChavesInstanciadas(), ["sentry:7916645167"]);
+  assertEquals(githubFake.issuesCriadas.length, 1);
+  assertEquals(discordFake.mensagensEnviadas.length, 1);
+  assertEquals(ntfyFake.notificacoesEnviadas.length, 1);
+
+  // Registro canônico gravado no SQLite da instância do DO
+  const estadoDo = nsDo.obterEstadoInstancia("sentry:7916645167")!;
+  const repoInspecao = new RepositorioIssuesCoordenadorSql(estadoDo.storage.sql);
+  assertEquals(repoInspecao.obter("sentry:aresta-climb/aresta_db:7916645167")?.numeroIssue, 1);
+  assertEquals(repoInspecao.obter("sentry:7916645167")?.numeroIssue, 1);
+
+  // 3. Issue comunitaria sem link Sentry (chave null) executa sem instanciar nenhum DO adicional
+  const corpoComunidade = JSON.stringify({
+    action: "opened",
+    sender: { login: "escalador", type: "User" },
+    repository: { full_name: "aresta-climb/aresta_db" },
+    issue: {
+      number: 200,
+      title: "Novo croqui na Serra",
+      body: "Gostaria de sugerir a inclusao deste setor.",
+      html_url: "https://github.com/aresta-climb/aresta_db/issues/200",
+      labels: [],
+    },
+  });
+  const sigCom = await assinarHmacSha256Hex(envComDo.GITHUB_WEBHOOK_SECRET, corpoComunidade);
+  const rCom = await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/github", {
+      method: "POST",
+      headers: { "x-github-event": "issues", "x-hub-signature-256": `sha256=${sigCom}` },
+      body: corpoComunidade,
+    }),
+    envComDo,
+  );
+  assertEquals(rCom.status, 200);
+  assertEquals(nsDo.listarChavesInstanciadas(), ["sentry:7916645167"]);
+});
+
+Deno.test("alertas-worker: guarda anti-cascata impede resolver Sentry ao fechar duplicata (not_planned/duplicate/outra aberta) e nunca reabre duplicata descartada", async () => {
+  let tempoFakeMs = 6_000_000;
+  const discordFake = new ClienteDiscordFake();
+  const ntfyFake = new ClienteNtfyFake();
+  const githubFake = new ClienteGithubAppFake(() => tempoFakeMs);
+  const sentryFake = new ClienteSentryFake();
+
+  const envBase: AmbienteAlertas = {
+    ...criarAmbientePadrao(undefined, new ClienteResendFake(), discordFake),
+    CANAL_ALERTAS_ATIVO: "discord",
+    SENTRY_API_TOKEN: "sntrys_token",
+    ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID: "app-id",
+    ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY: "key",
+    ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID: "123",
+    clienteNtfy: ntfyFake,
+    clienteGithubApp: githubFake,
+    clienteSentry: sentryFake,
+  };
+  const nsDo = new NamespaceCoordenadorAlertasFake(
+    (estado) => new CoordenadorAlertasDurableObject(estado, envBase),
+  );
+  const envComDo: AmbienteAlertas = { ...envBase, COORDENADOR_ALERTAS_DO: nsDo };
+
+  // Simula 2 issues abertas legadas (#1 canonica e #2 duplicata) para o mesmo ID Sentry 7916645167
+  const corpoComSentry = "- **Investigação Sentry:** https://aresta-climb.sentry.io/issues/7916645167/";
+  await githubFake.criarIssueEmergencia({
+    clientId: "app-id",
+    privateKey: "key",
+    installationId: "123",
+    repositorio: "aresta-climb/aresta_db",
+    titulo: "🔴 [PROD • ERRO] ModuleNotFoundError (canônica)",
+    corpo: corpoComSentry,
+    labels: ["origem:producao", "severidade:erro", "prioridade:p1-alta"],
+  });
+  await githubFake.criarIssueEmergencia({
+    clientId: "app-id",
+    privateKey: "key",
+    installationId: "123",
+    repositorio: "aresta-climb/aresta_db",
+    titulo: "🔴 [PROD • ERRO] ModuleNotFoundError (duplicata)",
+    corpo: corpoComSentry,
+    labels: ["origem:producao", "severidade:erro", "prioridade:p1-alta"],
+  });
+  assertEquals(githubFake.issuesCriadas.length, 2);
+
+  const enviarWebhookGithubIssue = async (
+    action: "closed" | "reopened",
+    numero: number,
+    stateReason: string | null,
+  ) => {
+    const corpo = JSON.stringify({
+      action,
+      sender: { login: "RenatoUtsch", type: "User" },
+      repository: { full_name: "aresta-climb/aresta_db" },
+      issue: {
+        number: numero,
+        title: githubFake.issuesCriadas[numero - 1].titulo,
+        body: corpoComSentry,
+        html_url: `https://github.com/aresta-climb/aresta_db/issues/${numero}`,
+        state_reason: stateReason,
+        labels: [{ name: "origem:producao" }],
+      },
+    });
+    const sig = await assinarHmacSha256Hex(envComDo.GITHUB_WEBHOOK_SECRET, corpo);
+    const resp = await worker.fetch(
+      new Request("https://alertas.arestaclimb.com/webhook/github", {
+        method: "POST",
+        headers: { "x-github-event": "issues", "x-hub-signature-256": `sha256=${sig}` },
+        body: corpo,
+      }),
+      envComDo,
+    );
+    return { status: resp.status, dados: await resp.json() };
+  };
+
+  // 1. Fechar duplicata #2 como not_planned quando SQLite apontava para #2 -> limpa ponteiro obsoleto e NAO resolve Sentry!
+  const estadoDoPre = nsDo.get(nsDo.idFromName("sentry:7916645167"));
+  void estadoDoPre;
+  const repoDoPre = new RepositorioIssuesCoordenadorSql(
+    nsDo.obterEstadoInstancia("sentry:7916645167")!.storage.sql,
+  );
+  repoDoPre.salvar({
+    chave: "sentry:aresta-climb/aresta_db:7916645167",
+    repositorio: "aresta-climb/aresta_db",
+    numeroIssue: 2,
+    urlIssue: "https://github.com/aresta-climb/aresta_db/issues/2",
+    atualizadaEmMs: tempoFakeMs,
+  });
+  repoDoPre.salvar({
+    chave: "sentry:7916645167",
+    repositorio: "aresta-climb/aresta_db",
+    numeroIssue: 2,
+    urlIssue: "https://github.com/aresta-climb/aresta_db/issues/2",
+    atualizadaEmMs: tempoFakeMs,
+  });
+  githubFake.fecharIssueSimulada(2, "not_planned");
+  const rNotPlanned = await enviarWebhookGithubIssue("closed", 2, "not_planned");
+  assertEquals(rNotPlanned.status, 200);
+  assertEquals(rNotPlanned.dados.sincronizadoSentry, false);
+  assertEquals(rNotPlanned.dados.motivoIgnorado, "fechamento_nao_concluido");
+  assertEquals(sentryFake.atualizacoesStatus.length, 0);
+  assertEquals(repoDoPre.obter("sentry:aresta-climb/aresta_db:7916645167"), null);
+  assertEquals(repoDoPre.obter("sentry:7916645167"), null);
+
+  // 2. Fechar duplicata #2 como duplicate -> NAO resolve Sentry!
+  githubFake.fecharIssueSimulada(2, "duplicate");
+  const rDuplicate = await enviarWebhookGithubIssue("closed", 2, "duplicate");
+  assertEquals(rDuplicate.dados.sincronizadoSentry, false);
+  assertEquals(rDuplicate.dados.motivoIgnorado, "fechamento_nao_concluido");
+  assertEquals(sentryFake.atualizacoesStatus.length, 0);
+
+  // 3. Fechar duplicata #2 como completed enquanto #1 ainda esta aberta -> NAO resolve Sentry e aponta SQLite para #1!
+  githubFake.fecharIssueSimulada(2, "completed");
+  const rOutraAberta = await enviarWebhookGithubIssue("closed", 2, "completed");
+  assertEquals(rOutraAberta.dados.sincronizadoSentry, false);
+  assertEquals(rOutraAberta.dados.motivoIgnorado, "outra_issue_aberta");
+  assertEquals(sentryFake.atualizacoesStatus.length, 0);
+  const repoDo = new RepositorioIssuesCoordenadorSql(
+    nsDo.obterEstadoInstancia("sentry:7916645167")!.storage.sql,
+  );
+  assertEquals(repoDo.obter("sentry:aresta-climb/aresta_db:7916645167")?.numeroIssue, 1);
+
+  // 4. Fechar a ULTIMA issue aberta (#1) como completed -> resolve Sentry normalmente!
+  githubFake.fecharIssueSimulada(1, "completed");
+  const rUltima = await enviarWebhookGithubIssue("closed", 1, "completed");
+  assertEquals(rUltima.dados.sincronizadoSentry, true);
+  assertEquals(sentryFake.atualizacoesStatus.length, 1);
+  assertEquals(sentryFake.atualizacoesStatus[0].novoStatus, "resolved");
+
+  // 5. Sentry envia issue.unresolved com #2 fechada como not_planned e #1 como completed -> reabre SOMENTE #1 (nunca #2)!
+  githubFake.fecharIssueSimulada(2, "not_planned");
+  tempoFakeMs += 200_000;
+  sentryFake.registrarEventoMaisRecenteIssue("7916645167", {
+    release: "aresta-editor@0.7.1",
+    level: "error",
+    environment: "producao",
+    tags: [["canal", "producao"]],
+  });
+  const corpoUnresolved = JSON.stringify({
+    action: "unresolved",
+    data: {
+      issue: {
+        id: "7916645167",
+        title: "ModuleNotFoundError",
+        level: "error",
+        web_url: "https://aresta-climb.sentry.io/issues/7916645167/",
+        project: { slug: "aresta-editor" },
+      },
+    },
+  });
+  const sigUnres = await assinarHmacSha256Hex(envComDo.SENTRY_WEBHOOK_SECRET, corpoUnresolved);
+  const rUnres = await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/sentry", {
+      method: "POST",
+      headers: { "sentry-hook-signature": sigUnres, "sentry-hook-resource": "issue" },
+      body: corpoUnresolved,
+    }),
+    envComDo,
+  );
+  assertEquals(rUnres.status, 200);
+  assertEquals(githubFake.issuesCriadas[0].estado, "open");
+  assertEquals(githubFake.issuesCriadas[1].estado, "closed");
+
+  // 6. Humano reabre #1 -> sincroniza unresolved no Sentry e atualiza SQLite para #1
+  const rReopen = await enviarWebhookGithubIssue("reopened", 1, null);
+  assertEquals(rReopen.status, 200);
+  assertEquals(sentryFake.atualizacoesStatus.at(-1)?.novoStatus, "unresolved");
+  assertEquals(repoDo.obter("sentry:aresta-climb/aresta_db:7916645167")?.numeroIssue, 1);
 });

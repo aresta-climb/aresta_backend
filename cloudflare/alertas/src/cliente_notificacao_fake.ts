@@ -6,6 +6,10 @@ import {
   CategoriaCanalAlerta,
   ClassificacaoSentryCompleta,
 } from "./classificador_ambiente_sentry.ts";
+import {
+  InterfaceRepositorioIssuesCoordenador,
+  selecionarIssueCanonicaElegivel,
+} from "./coordenador_alertas_do.ts";
 
 /**
  * Parâmetros para envio de mensagem em grupo do WhatsApp via WAHA (WhatsApp HTTP API).
@@ -232,14 +236,6 @@ export type AcaoIssueSentryGithub =
   | "ignorada_duplicata_recente";
 
 /**
- * Subconjunto mínimo de Cloudflare KV utilizado para deduplicação consistente de Issues do Sentry.
- */
-export interface KvCacheIssuesCompativel {
-  get(chave: string): Promise<string | null>;
-  put(chave: string, valor: string, opcoes?: { expirationTtl?: number }): Promise<void>;
-}
-
-/**
  * Parâmetros para criação, deduplicação por `ID_SENTRY` e promoção monotônica (*High-Water Mark*) no GitHub.
  */
 export interface OpcoesRegistrarOuPromoverIssueSentry {
@@ -247,8 +243,7 @@ export interface OpcoesRegistrarOuPromoverIssueSentry {
   privateKey: string;
   installationId: string;
   classificacao: ClassificacaoSentryCompleta;
-  kvCache?: KvCacheIssuesCompativel;
-  atrasoAntesDeCriarMs?: number;
+  repositorioIssuesCoordenador?: InterfaceRepositorioIssuesCoordenador;
   janelaSupressaoDuplicataMs?: number;
 }
 
@@ -287,6 +282,28 @@ export interface OpcoesSincronizarEstadoIssueGithub {
   installationId: string;
   idIssueSentry: string;
   novoEstado: "closed" | "open";
+  repositorioIssuesCoordenador?: InterfaceRepositorioIssuesCoordenador;
+}
+
+/**
+ * Parâmetros para listagem fortemente consistente de Issues abertas vinculadas a um `ID_SENTRY`.
+ */
+export interface OpcoesListarIssuesAbertasSentry {
+  clientId: string;
+  privateKey: string;
+  installationId: string;
+  repositorio: string;
+  idIssueSentry: string;
+}
+
+/**
+ * Resultado da listagem de Issues abertas vinculadas a um `ID_SENTRY` no repositório.
+ */
+export interface ResultadoListarIssuesAbertasSentry {
+  sucesso: boolean;
+  statusHttp: number;
+  numerosIssuesAbertas: number[];
+  erro?: string;
 }
 
 /**
@@ -354,6 +371,9 @@ export interface InterfaceClienteGithubApp {
   sincronizarEstadoIssuePorIdSentry(
     opcoes: OpcoesSincronizarEstadoIssueGithub,
   ): Promise<ResultadoSincronizarEstadoIssueGithub>;
+  listarIssuesAbertasPorIdSentry?(
+    opcoes: OpcoesListarIssuesAbertasSentry,
+  ): Promise<ResultadoListarIssuesAbertasSentry>;
   obterStepsFalhosWorkflowRun?(
     opcoes: OpcoesObterStepsWorkflowGithub,
   ): Promise<ResultadoObterStepsWorkflowGithub>;
@@ -364,6 +384,7 @@ export interface InterfaceClienteGithubApp {
 
 interface IssueSimuladaMemoria extends OpcoesCriarIssueGithub {
   estado: "open" | "closed";
+  motivoFechamento?: "completed" | "not_planned" | "duplicate" | null;
   atualizadaEmMs: number;
 }
 
@@ -376,8 +397,7 @@ export class ClienteGithubAppFake implements InterfaceClienteGithubApp {
   public readonly sincronizacoesEstado: OpcoesSincronizarEstadoIssueGithub[] = [];
   public readonly consultasStepsWorkflow: OpcoesObterStepsWorkflowGithub[] = [];
   public readonly paletasSincronizadasPorRepo = new Set<string>();
-  public readonly atrasosAplicadosMs: number[] = [];
-  public aoAguardarAntesDeCriar?: (ms: number) => Promise<void> | void;
+  public readonly consultasIssuesAbertasSentry: OpcoesListarIssuesAbertasSentry[] = [];
   private readonly agoraMsFn: () => number;
   private readonly stepsFalhosPorRunId = new Map<string, string[]>();
   private readonly resultadosSincronizacaoPorSentryId = new Map<
@@ -471,26 +491,31 @@ export class ClienteGithubAppFake implements InterfaceClienteGithubApp {
     this.paletasSincronizadasPorRepo.add(cls.repositorio);
 
     const marcadorSentry = cls.idIssueSentry ? `issues/${cls.idIssueSentry}` : "";
-    const buscarIndice = () =>
-      marcadorSentry
-        ? this.issuesCriadas.findIndex(
-          (item) => item.repositorio === cls.repositorio && item.corpo.includes(marcadorSentry),
-        )
-        : this.issuesCriadas.findIndex(
-          (item) => item.repositorio === cls.repositorio && item.titulo === cls.tituloIssue,
-        );
+    const chaveCoordenador = cls.idIssueSentry
+      ? `sentry:${cls.repositorio}:${cls.idIssueSentry}`
+      : "";
+    const registroSql = chaveCoordenador && opcoes.repositorioIssuesCoordenador
+      ? opcoes.repositorioIssuesCoordenador.obter(chaveCoordenador)
+      : null;
 
-    let indiceExistente = buscarIndice();
+    const candidatas = this.issuesCriadas
+      .map((item, idx) => ({
+        item,
+        number: idx + 1,
+        state: item.estado,
+        state_reason: item.motivoFechamento ?? null,
+      }))
+      .filter(({ item }) =>
+        marcadorSentry
+          ? item.repositorio === cls.repositorio && item.corpo.includes(marcadorSentry)
+          : item.repositorio === cls.repositorio && item.titulo === cls.tituloIssue
+      );
 
-    if (indiceExistente === -1 && opcoes.atrasoAntesDeCriarMs && opcoes.atrasoAntesDeCriarMs > 0) {
-      this.atrasosAplicadosMs.push(opcoes.atrasoAntesDeCriarMs);
-      if (this.aoAguardarAntesDeCriar) {
-        await this.aoAguardarAntesDeCriar(opcoes.atrasoAntesDeCriarMs);
-      }
-      indiceExistente = buscarIndice();
-    }
+    const escolhida = selecionarIssueCanonicaElegivel(candidatas, registroSql?.numeroIssue);
+    const indiceExistente = escolhida ? escolhida.number - 1 : -1;
 
     if (indiceExistente === -1) {
+      const agoraCriacaoMs = this.agoraMsFn();
       this.issuesCriadas.push({
         clientId: opcoes.clientId,
         privateKey: opcoes.privateKey,
@@ -500,14 +525,26 @@ export class ClienteGithubAppFake implements InterfaceClienteGithubApp {
         corpo: cls.corpoIssueMarkdown,
         labels: [...cls.labels],
         estado: "open",
-        atualizadaEmMs: this.agoraMsFn(),
+        motivoFechamento: null,
+        atualizadaEmMs: agoraCriacaoMs,
       });
       const numeroIssue = this.issuesCriadas.length;
+      const urlIssue = `https://github.com/${cls.repositorio}/issues/${numeroIssue}`;
+      if (chaveCoordenador && opcoes.repositorioIssuesCoordenador) {
+        const reg = {
+          repositorio: cls.repositorio,
+          numeroIssue,
+          urlIssue,
+          atualizadaEmMs: agoraCriacaoMs,
+        };
+        opcoes.repositorioIssuesCoordenador.salvar({ chave: chaveCoordenador, ...reg });
+        opcoes.repositorioIssuesCoordenador.salvar({ chave: `sentry:${cls.idIssueSentry}`, ...reg });
+      }
       return {
         sucesso: true,
         statusHttp: 201,
         numeroIssue,
-        urlIssue: `https://github.com/${cls.repositorio}/issues/${numeroIssue}`,
+        urlIssue,
         acaoRealizada: "criada",
         houvePromocao: false,
         tituloFinal: cls.tituloIssue,
@@ -519,6 +556,7 @@ export class ClienteGithubAppFake implements InterfaceClienteGithubApp {
 
     const existente = this.issuesCriadas[indiceExistente];
     const numeroIssue = indiceExistente + 1;
+    const urlIssueExistente = `https://github.com/${cls.repositorio}/issues/${numeroIssue}`;
     const estavaFechada = existente.estado === "closed";
     const avaliacao = avaliarPromocaoMonotonicaIssue(
       { tituloAtual: existente.titulo, labelsAtuais: existente.labels },
@@ -526,6 +564,19 @@ export class ClienteGithubAppFake implements InterfaceClienteGithubApp {
     );
 
     const agoraMs = this.agoraMsFn();
+    if (chaveCoordenador && opcoes.repositorioIssuesCoordenador) {
+      const regExistente = {
+        repositorio: cls.repositorio,
+        numeroIssue,
+        urlIssue: urlIssueExistente,
+        atualizadaEmMs: existente.atualizadaEmMs,
+      };
+      opcoes.repositorioIssuesCoordenador.salvar({ chave: chaveCoordenador, ...regExistente });
+      opcoes.repositorioIssuesCoordenador.salvar({
+        chave: `sentry:${cls.idIssueSentry}`,
+        ...regExistente,
+      });
+    }
     if (
       !estavaFechada &&
       !avaliacao.houvePromocao &&
@@ -537,7 +588,7 @@ export class ClienteGithubAppFake implements InterfaceClienteGithubApp {
         sucesso: true,
         statusHttp: 200,
         numeroIssue,
-        urlIssue: `https://github.com/${cls.repositorio}/issues/${numeroIssue}`,
+        urlIssue: urlIssueExistente,
         acaoRealizada: "ignorada_duplicata_recente",
         houvePromocao: false,
         tituloFinal: avaliacao.tituloFinal,
@@ -550,7 +601,21 @@ export class ClienteGithubAppFake implements InterfaceClienteGithubApp {
     existente.titulo = avaliacao.tituloFinal;
     existente.labels = [...avaliacao.labelsFinais];
     existente.estado = "open";
+    existente.motivoFechamento = null;
     existente.atualizadaEmMs = agoraMs;
+    if (chaveCoordenador && opcoes.repositorioIssuesCoordenador) {
+      const regAtualizado = {
+        repositorio: cls.repositorio,
+        numeroIssue,
+        urlIssue: urlIssueExistente,
+        atualizadaEmMs: agoraMs,
+      };
+      opcoes.repositorioIssuesCoordenador.salvar({ chave: chaveCoordenador, ...regAtualizado });
+      opcoes.repositorioIssuesCoordenador.salvar({
+        chave: `sentry:${cls.idIssueSentry}`,
+        ...regAtualizado,
+      });
+    }
 
     this.comentariosAdicionados.push({
       repositorio: cls.repositorio,
@@ -695,14 +760,56 @@ export class ClienteGithubAppFake implements InterfaceClienteGithubApp {
     };
   }
 
+  fecharIssueSimulada(
+    numeroIssue: number,
+    motivo: "completed" | "not_planned" | "duplicate" | null = "completed",
+  ): void {
+    const issue = this.issuesCriadas[numeroIssue - 1];
+    if (issue) {
+      issue.estado = "closed";
+      issue.motivoFechamento = motivo;
+    }
+  }
+
+  async listarIssuesAbertasPorIdSentry(
+    opcoes: OpcoesListarIssuesAbertasSentry,
+  ): Promise<ResultadoListarIssuesAbertasSentry> {
+    this.consultasIssuesAbertasSentry.push({ ...opcoes });
+    if (this.deveFalhar) {
+      return {
+        sucesso: false,
+        statusHttp: this.statusFalha,
+        numerosIssuesAbertas: [],
+        erro: this.mensagemFalha,
+      };
+    }
+
+    const marcador = `issues/${opcoes.idIssueSentry}`;
+    const numeros: number[] = [];
+    this.issuesCriadas.forEach((issue, idx) => {
+      if (
+        issue.estado === "open" &&
+        issue.repositorio === opcoes.repositorio &&
+        issue.corpo.includes(marcador)
+      ) {
+        numeros.push(idx + 1);
+      }
+    });
+
+    return {
+      sucesso: true,
+      statusHttp: 200,
+      numerosIssuesAbertas: numeros,
+    };
+  }
+
   limpar(): void {
     this.issuesCriadas.length = 0;
     this.comentariosAdicionados.length = 0;
     this.sincronizacoesEstado.length = 0;
     this.consultasStepsWorkflow.length = 0;
     this.paletasSincronizadasPorRepo.clear();
-    this.atrasosAplicadosMs.length = 0;
-    this.aoAguardarAntesDeCriar = undefined;
+    this.consultasIssuesAbertasSentry.length = 0;
     this.stepsFalhosPorRunId.clear();
     this.resultadosSincronizacaoPorSentryId.clear();
     this.deveFalhar = false;
