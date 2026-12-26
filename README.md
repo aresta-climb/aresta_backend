@@ -34,6 +34,8 @@ cloudflare/
 └── previa/               # Worker de prévia de Pull Requests (previa.arestaclimb.com)
 gcp/
 └── vm-servicos/          # Docker Compose da VM dedicada GCP (ntfy + WAHA + proxy Open-Meteo Brotli + Cloudflare Tunnel + monitor-saude Sentry)
+scripts/
+└── datalake/             # Camada fria do Data Lake climático v2 (D-14 -> Google Drive .tar ustar, sync INMET 24h, migração v1->v2 e setup OAuth, PEA-0040)
 docs/
 └── acompanhamento_alertas_celular.md # Instruções públicas para acompanhar alertas no celular via ntfy e Discord
 supabase/
@@ -91,6 +93,7 @@ As Edge Functions utilizam as seguintes variáveis de ambiente:
 * `R2_SERVING_ENDPOINT_URL` / `RESEND_API_URL`: **(Opcionais — somente testes/smoke locais)** Sobrescrevem o endpoint S3 do R2 e da API Resend na Edge Function `processar-exclusoes-agendadas`.
 * `RESEND_API_KEY`: **(Obrigatório — `processar-exclusoes-agendadas`)** Chave dedicada do Resend (*Sending access* em `arestaclimb.com`) para envio dos e-mails transacionais de confirmação de exclusão de conta (`conta@arestaclimb.com`).
 * `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY`: **(Automáticos)** Injetadas automaticamente pelo runtime do Supabase nas Edge Functions (em projetos com chaves modernas, o runtime injeta a chave `default` do tipo `secret`, prefixo `sb_secret_*`). Também devem ser configuradas no **Supabase Vault** como `supabase_url` e `service_role_key` (usando o mesmo valor `sb_secret_*`, **não** o JWT legado `eyJ...`) para os disparos `pg_cron` (`atualizar-dados-dinamicos-10m` e `processar-exclusoes-agendadas-diario`). No GitHub Actions, o smoke pós-deploy resolve dinamicamente a chave `default` (`type: "secret"`) via Supabase Management API usando `SUPABASE_ACCESS_TOKEN` e `SUPABASE_PROJECT_ID`.
+* `R2_DINAMICO_ACCOUNT_ID` / `R2_DINAMICO_ACCESS_KEY_ID` / `R2_DINAMICO_SECRET_ACCESS_KEY` / `R2_BUCKET_HISTORICO` *(opcional, padrão `aresta-clima-historico`)* + `GOOGLE_DRIVE_CLIENT_ID` / `GOOGLE_DRIVE_CLIENT_SECRET` / `GOOGLE_DRIVE_REFRESH_TOKEN` / `GOOGLE_DRIVE_PASTA_RAIZ_ID` + `SENTRY_DSN`: **(Obrigatórios nos GitHub Actions do Data Lake Frio — `PEA-0040`)** Utilizados pelos workflows `.github/workflows/arquivar-datalake-google-drive.yml` (`06:00 UTC`) e `.github/workflows/sincronizar-inmet-historico.yml` (`07:00 UTC`) e pelos utilitários em `scripts/datalake/` (veja [`scripts/datalake/README.md`](scripts/datalake/README.md)).
 
 ---
 
@@ -99,7 +102,7 @@ As Edge Functions utilizam as seguintes variáveis de ambiente:
 Conforme estabelecido em nossos [Princípios de Engenharia](AGENTS.md), seguimos TDD com testes orientados a comportamento e 100% de cobertura. Para rodar todos os testes unitários, de integração e de conformidade SPDX (incluindo Supabase Edge Functions e Cloudflare Workers):
 
 ```bash
-deno test -A --config supabase/functions/deno.json supabase/functions/ gcp/vm-servicos/ cloudflare/alertas/test/ cloudflare/app-links/test/ cloudflare/catalogo/test/ cloudflare/feedback/test/ cloudflare/fixalog/test/ cloudflare/previa/test/
+deno test -A --config supabase/functions/deno.json supabase/functions/ scripts/datalake/ gcp/vm-servicos/ cloudflare/alertas/test/ cloudflare/app-links/test/ cloudflare/catalogo/test/ cloudflare/feedback/test/ cloudflare/fixalog/test/ cloudflare/previa/test/
 ```
 
 ---

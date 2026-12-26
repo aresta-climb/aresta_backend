@@ -198,6 +198,48 @@ Deno.test("validador_cabecalhos_spdx: escopo gcp em gcp/ possui cabecalho SPDX M
   assertEquals(semSpdx, []);
 });
 
+Deno.test("validador_cabecalhos_spdx: escopo scripts/datalake possui cabecalho SPDX MPL-2.0", async () => {
+  const semSpdx = await validarCabecalhosSpdxRepositorio(
+    `${RAIZ_REPOSITORIO}/scripts/datalake`,
+  );
+  assertEquals(semSpdx, []);
+});
+
+Deno.test("validador_cabecalhos_spdx: workflows camada fria PEA-0040 usam actions pinadas por SHA, concurrency compartilhado e RES_DATALAKE no PR validator", async () => {
+  const wfDrive = await Deno.readTextFile(
+    `${RAIZ_REPOSITORIO}/.github/workflows/arquivar-datalake-google-drive.yml`,
+  );
+  const wfInmet = await Deno.readTextFile(
+    `${RAIZ_REPOSITORIO}/.github/workflows/sincronizar-inmet-historico.yml`,
+  );
+  const wfPr = await Deno.readTextFile(
+    `${RAIZ_REPOSITORIO}/.github/workflows/pr-code-validator.yml`,
+  );
+
+  for (const [nome, conteudo] of [["drive", wfDrive], ["inmet", wfInmet]]) {
+    assert(
+      /actions\/checkout@[0-9a-f]{40}/.test(conteudo),
+      `${nome}: actions/checkout deve estar pinada por SHA 40-hex.`,
+    );
+    assert(
+      /denoland\/setup-deno@[0-9a-f]{40}/.test(conteudo),
+      `${nome}: denoland/setup-deno deve estar pinada por SHA 40-hex.`,
+    );
+    assertStringIncludes(conteudo, "submodules: recursive");
+    assertStringIncludes(conteudo, "group: datalake-arquivo-frio-meta");
+    assertStringIncludes(conteudo, "cancel-in-progress: false");
+    assertStringIncludes(conteudo, "R2_DINAMICO_ACCOUNT_ID");
+    assertStringIncludes(conteudo, "GOOGLE_DRIVE_REFRESH_TOKEN");
+    assertStringIncludes(conteudo, "GOOGLE_DRIVE_PASTA_RAIZ_ID");
+    assertStringIncludes(conteudo, "SENTRY_DSN");
+  }
+  assertStringIncludes(wfDrive, 'cron: "0 6 * * *"');
+  assertStringIncludes(wfInmet, 'cron: "0 7 * * *"');
+  assertStringIncludes(wfPr, "testar-datalake-arquivo-frio");
+  assertStringIncludes(wfPr, "RES_DATALAKE");
+  assertStringIncludes(wfPr, 'if [ "$RES_GOV" != "success" ] || [ "$RES_FN" != "success" ] || [ "$RES_WK" != "success" ] || [ "$RES_GCP" != "success" ] || [ "$RES_DATALAKE" != "success" ] || [ "$RES_SMOKE" != "success" ]; then');
+});
+
 Deno.test("validador_cabecalhos_spdx: workflow deploy-gcp.yml valida testes, smoke Docker real e saude pos-deploy via IAP preservando .env", async () => {
   const conteudoWorkflow = await Deno.readTextFile(
     `${RAIZ_REPOSITORIO}/.github/workflows/deploy-gcp.yml`,
