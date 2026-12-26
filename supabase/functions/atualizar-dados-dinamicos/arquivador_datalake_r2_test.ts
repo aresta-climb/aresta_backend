@@ -289,8 +289,11 @@ Deno.test("arquivador_datalake_r2: grava e comprime todos os micro-arquivos v2 n
     rodadaModeloUtc: "",
     previsoesPorCelula: { "g0.25:-19.250,-43.500": serie },
   });
+  const objPrev = r2.obterObjeto("aresta-clima-historico", pubPrev.chave)!;
+  assertEquals(objPrev.contentType, "application/gzip");
+  assertEquals(objPrev.contentEncoding, undefined);
   const decPrev = await descomprimirJsonGzip<MicroArquivoPrevisaoR2>(
-    r2.obterObjeto("aresta-clima-historico", pubPrev.chave)!.corpo,
+    objPrev.corpo,
   );
   assertEquals(decPrev.versao_schema, 2);
   assertEquals(decPrev.escopo, "publico");

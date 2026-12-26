@@ -492,6 +492,30 @@ Deno.test("arquivar_datalake_google_drive (Validações Fail-Fast + CLI Sentry):
       Error,
       "não encontrado durante empacotamento",
     );
+
+    // 3b. Objeto .json.gz sem cabeçalho gzip (ex.: JSON descomprimido por acidente) -> Fail-Fast sem deletar nada
+    r2.limparFalhas();
+    await r2.publicarObjeto({
+      bucket: BUCKET,
+      chave: ch,
+      corpo: new TextEncoder().encode('{"nao":"gzip"}'),
+      contentType: "application/gzip",
+    });
+    await assertRejects(
+      () =>
+        arquivarDataLakeParaGoogleDrive({
+          clienteR2: r2,
+          clienteDrive: drive,
+          bucketHistorico: BUCKET,
+          pastaRaizDriveId: raiz.id,
+          agora: new Date("2026-12-26T06:00:00.000Z"),
+          relatorSentry: sentry,
+          dsnSentry: "https://pub@o1.ingest.sentry.io/1",
+        }),
+      Error,
+      "cabeçalho gzip",
+    );
+    assertEquals(r2.chavesRemovidas.length, 0);
   }
 
   // 4. Retomada bloqueada em índice incompatível, índice ausente no Drive e índice sem pacotes

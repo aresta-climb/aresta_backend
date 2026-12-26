@@ -335,12 +335,13 @@ export async function publicarMicroArquivoJsonGzipR2(
 ): Promise<number> {
   try {
     const corpo = await comprimirJsonGzip(payload);
+    // Objetos `.json.gz` do Data Lake privado usam apenas `Content-Type: application/gzip`
+    // (sem `Content-Encoding: gzip`) para evitar auto-descompressão transparente por clientes HTTP/fetch.
     await ctx.publicadorR2.publicarObjeto({
       bucket: ctx.bucketHistorico,
       chave,
       corpo,
       contentType: "application/gzip",
-      contentEncoding: "gzip",
     });
     return corpo.byteLength;
   } catch (erro) {
