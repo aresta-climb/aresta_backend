@@ -139,6 +139,8 @@ services:
       - MONITOR_CONTAINERS_ESPERADOS=${MONITOR_CONTAINERS_ESPERADOS:-ntfy,waha,cloudflared,open-meteo-proxy,docker-socket-proxy}
       - MONITOR_URL_INDICE_DINAMICO=${MONITOR_URL_INDICE_DINAMICO:-https://dinamico.arestaclimb.com/v1/indice.binarypb}
       - MONITOR_LIMITE_IDADE_INDICE_MIN=${MONITOR_LIMITE_IDADE_INDICE_MIN:-30}
+      - PAINEL_INGESTAO_VM_URL=${PAINEL_INGESTAO_VM_URL:-https://painel.arestaclimb.com/api/v1/painel/ingestao/vm-gcp}
+      - PAINEL_INGESTAO_VM_TOKEN=${PAINEL_INGESTAO_VM_TOKEN:-}
     volumes:
       - /proc:/host/proc:ro
       - /:/host/root:ro

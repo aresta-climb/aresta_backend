@@ -1,0 +1,43 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "aresta-painel-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-08-01",
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
+  "workers_dev": false,
+  "previews_enabled": false,
+  "upload_source_maps": true,
+  "vars": {
+    "SUPABASE_URL": "https://yzkhiaoqtxvvcyyuwmqg.supabase.co",
+    "SUPABASE_PUBLISHABLE_KEY": "sb_publishable_dHPpa5I1hOmKQ9RiNcaXWA_TP5edNam",
+    "SENTRY_ORG_SLUG": "aresta-climb",
+    "SENTRY_ENVIRONMENT": "producao"
+  },
+  "r2_buckets": [
+    {
+      "binding": "CLIMA_HISTORICO_BUCKET",
+      "bucket_name": "aresta-clima-historico"
+    },
+    {
+      "binding": "SERVING_BUCKET",
+      "bucket_name": "aresta-serving"
+    },
+    {
+      "binding": "DINAMICO_BUCKET",
+      "bucket_name": "aresta-dinamico"
+    }
+  ],
+  "triggers": {
+    "crons": [
+      "*/5 * * * *"
+    ]
+  },
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  }
+}

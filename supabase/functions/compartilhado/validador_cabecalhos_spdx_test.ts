@@ -182,7 +182,7 @@ for (const nomeFuncao of ["app-feedback", "git-proxy", "create-pr", "atualizar-d
   });
 }
 
-for (const nomeWorker of ["alertas", "app-links", "catalogo", "feedback", "fixalog", "previa"]) {
+for (const nomeWorker of ["alertas", "app-links", "catalogo", "feedback", "fixalog", "painel-api", "previa"]) {
   Deno.test(`validador_cabecalhos_spdx: escopo worker ${nomeWorker} possui cabecalho SPDX MPL-2.0`, async () => {
     const semSpdx = await validarCabecalhosSpdxRepositorio(
       `${RAIZ_REPOSITORIO}/cloudflare/${nomeWorker}`,
@@ -256,6 +256,8 @@ Deno.test("validador_cabecalhos_spdx: workflow deploy-gcp.yml valida testes, smo
   assertStringIncludes(conteudoWorkflow, "--tunnel-through-iap");
   assertStringIncludes(conteudoWorkflow, "docker compose up -d --build --remove-orphans --wait --wait-timeout 90");
   assertStringIncludes(conteudoWorkflow, "docker-socket-proxy");
+  assertStringIncludes(conteudoWorkflow, "cliente_ingestao_painel.ts");
+  assertStringIncludes(conteudoWorkflow, "cliente_ingestao_painel_fake.ts");
   assertStringIncludes(conteudoWorkflow, "{{.State.Status}}");
 
   const conteudoPrValidator = await Deno.readTextFile(
@@ -309,8 +311,8 @@ Deno.test("validador_cabecalhos_spdx: workflow deploy-functions.yml testa migrac
   );
   assert(idxTesteFunction > 0 && idxDeployFunction > idxTesteFunction);
 
-  // Deve testar todos os 6 Cloudflare Workers
-  for (const worker of ["alertas", "app-links", "catalogo", "feedback", "fixalog", "previa"]) {
+  // Deve testar todos os 7 Cloudflare Workers
+  for (const worker of ["alertas", "app-links", "catalogo", "feedback", "fixalog", "painel-api", "previa"]) {
     assertStringIncludes(conteudoWorkflow, `- ${worker}`);
   }
   assertStringIncludes(conteudoWorkflow, 'cloudflare/${{ matrix.worker }}/test/');
