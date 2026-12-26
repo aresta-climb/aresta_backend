@@ -151,9 +151,13 @@ Deno.test("coletor_pardig_zarr: processa no máximo 2 quadros Zarr v3+zstd seque
     const agora = new Date("2026-12-19T12:30:00.000Z");
     const saude = new RegistroSaudeFontes(() => agora);
 
-    // 1. Limite estrito de 2 quadros por tick (mesmo com 3 disponíveis)
+    // 1. Limite estrito de 2 quadros por tick extraindo picos públicos e pontos de calibração na mesma descompressão
     const res1 = await coletarQuadrosPardig({
       picos: PICOS,
+      pontosCalibracao: [
+        { id: "cal_mg_cipo", latitude: -19.3, longitude: -43.6 },
+        { id: "cal_rj_nan", latitude: -22.9, longitude: -43.2 },
+      ],
       ultimoQuadroPardigUtc: "2026-12-19T06:00:00.000Z",
       agora,
       urlBase: base,
@@ -165,6 +169,8 @@ Deno.test("coletor_pardig_zarr: processa no máximo 2 quadros Zarr v3+zstd seque
     assertEquals(res1.quadrosColetados[0].quadro_utc, "2026-12-19T06:15:00.000Z");
     assertEquals(res1.quadrosColetados[0].precipitacao_mm_por_pico.br_mg_cipo, 3);
     assertEquals(res1.quadrosColetados[0].precipitacao_mm_por_pico.br_rj_nan, null);
+    assertEquals(res1.quadrosColetados[0].precipitacao_mm_por_calibracao.cal_mg_cipo, 3);
+    assertEquals(res1.quadrosColetados[0].precipitacao_mm_por_calibracao.cal_rj_nan, null);
     assertEquals(res1.quadrosColetados[1].quadro_utc, "2026-12-19T06:30:00.000Z");
     assertEquals(res1.ultimoQuadroPardigUtc, "2026-12-19T06:30:00.000Z");
     assertEquals(saude.paraJson().pardig.status, "ok");

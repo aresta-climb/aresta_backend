@@ -17,6 +17,7 @@ import {
   ROTA_OBTER_PREVISAO_PICO,
   type SeriePrevisaoHistoricoR2,
 } from "../../../aresta_api/openapi/generated/ts/clima_dinamico.ts";
+import { aplicarAjusteAltitudeSrtmNaSerie } from "./grade_celulas_clima.ts";
 import {
   type AlertaOficialInmet,
   type ArtefatoDinamicoPico,
@@ -201,12 +202,25 @@ export function alertasInmetIguais(
   );
 }
 
+/** Série de previsão com metadado opcional de altitude do modelo para ajuste SRTM local na fronteira pública. */
+export type SeriePrevisaoEntradaPublica = SeriePrevisaoHistoricoR2 & {
+  altitude_modelo_m?: number | null;
+};
+
 function converterSerieParaProto(
-  serie: SeriePrevisaoHistoricoR2,
-  contexto?: { acumulador?: AcumuladorAnomaliasFisicas; picoId?: string },
+  serie: SeriePrevisaoEntradaPublica,
+  contexto?: {
+    acumulador?: AcumuladorAnomaliasFisicas;
+    picoId?: string;
+    altitudePicoM?: number | null;
+  },
 ): SeriePrevisaoFonte {
-  const saneada = sanitizarSerieParaFronteiraPublica(
+  const ajustada = aplicarAjusteAltitudeSrtmNaSerie(
     serie,
+    contexto?.altitudePicoM,
+  );
+  const saneada = sanitizarSerieParaFronteiraPublica(
+    ajustada,
     HORIZONTE_PUBLICO_MAX_HORAS,
     contexto,
   );
@@ -238,7 +252,8 @@ function converterSerieParaProto(
 
 export interface EntradaMontarPrevisaoPico {
   picoId: string;
-  seriesPorFonte: Readonly<Record<string, SeriePrevisaoHistoricoR2>>;
+  seriesPorFonte: Readonly<Record<string, SeriePrevisaoEntradaPublica>>;
+  altitudePicoM?: number | null;
   alertasInmet: ReadonlyArray<AlertaOficialInmet>;
   alertasAtualizadosEm: string;
   acumuladorAnomalias?: AcumuladorAnomaliasFisicas;
@@ -253,7 +268,8 @@ export interface PrevisaoPicoSerializada {
 /**
  * Monta e serializa `PrevisaoPicoDetalhada` de forma 100% determinística (séries ordenadas por
  * `fonte_id`, alertas ordenados por `id_aviso`, `gerado_em` derivado do maior timestamp efetivo),
- * aplica sanitização física + guarda pré-publicação Fail-Fast e calcula seu digest SHA-256 canônico.
+ * aplica correção local de altitude SRTM + sanitização física + guarda pré-publicação Fail-Fast
+ * e calcula seu digest SHA-256 canônico.
  */
 export async function montarPrevisaoPicoDetalhadaBinario(
   entrada: EntradaMontarPrevisaoPico,
@@ -268,6 +284,7 @@ export async function montarPrevisaoPicoDetalhadaBinario(
       converterSerieParaProto(serie, {
         acumulador: entrada.acumuladorAnomalias,
         picoId: entrada.picoId,
+        altitudePicoM: entrada.altitudePicoM,
       })
     );
   const alertasOrdenados = normalizarAlertasOrdenados(entrada.alertasInmet);
@@ -299,13 +316,14 @@ function calcularMediana(ordenados: ReadonlyArray<number>): number {
     : (ordenados[meio - 1] + ordenados[meio]) / 2;
 }
 
-/** Calcula os 5 resumos diários (`D+0..D+4`) de consenso multimodelo em pesos iguais no fuso do pico. */
+/** Calcula os 5 resumos diários (`D+0..D+4`) de consenso multimodelo em pesos iguais no fuso do pico, com ajuste SRTM local. */
 export function calcularResumoDiasPrevisao(
   picoId: string,
-  seriesPorFonte: Readonly<Record<string, SeriePrevisaoHistoricoR2>>,
+  seriesPorFonte: Readonly<Record<string, SeriePrevisaoEntradaPublica>>,
   agora: Date,
   cacheDatas: Map<string, string> = new Map(),
   acumuladorAnomalias?: AcumuladorAnomaliasFisicas,
+  altitudePicoM?: number | null,
 ): ResumoDiaPrevisao[] {
   const fuso = resolverFusoHorarioPico(picoId);
   const dataHoje = dataCivilNoFusoMs(agora.getTime(), fuso, cacheDatas);
@@ -319,8 +337,9 @@ export function calcularResumoDiasPrevisao(
   const chuvasPorDia = new Map<string, number[]>(datasAlvo.map((d) => [d, []]));
   const tempsPorDia = new Map<string, number[]>(datasAlvo.map((d) => [d, []]));
 
-  for (const [chave, serie] of Object.entries(seriesPorFonte)) {
-    validarFontePublicaPermitida(chave, serie);
+  for (const [chave, serieBruta] of Object.entries(seriesPorFonte)) {
+    validarFontePublicaPermitida(chave, serieBruta);
+    const serie = aplicarAjusteAltitudeSrtmNaSerie(serieBruta, altitudePicoM);
     const inicioMs = Date.parse(serie.inicio_utc);
     if (!Number.isFinite(inicioMs)) continue;
     const passoMs = Math.max(1, serie.passo_horas) * 3_600_000;
@@ -426,6 +445,12 @@ export interface EntradaMontarIndiceDinamico {
   saudeFontes: Readonly<Record<string, EstadoFonteJson>>;
   ultimaAtualizacaoPorFonte: Readonly<Record<string, string>>;
   estadoPicos: Readonly<Record<string, EstadoPicoPersistido>>;
+  /** Séries públicas (`120 h`) resolvidas por pico a partir de `estado_celulas_clima`. */
+  seriesPorPico: Readonly<
+    Record<string, Readonly<Record<string, SeriePrevisaoEntradaPublica>>>
+  >;
+  /** Altitudes SRTM (m) por pico para ajuste térmico individual no consenso diário. */
+  altitudesPorPico?: Readonly<Record<string, number | null>>;
   acumuladorAnomalias?: AcumuladorAnomaliasFisicas;
 }
 
@@ -501,7 +526,8 @@ export function montarIndiceDinamicoCompleto(
     .sort((a, b) => a.id.localeCompare(b.id))
     .map((pico) => {
       const estadoPico = entrada.estadoPicos[pico.id];
-      const series = estadoPico?.series_por_fonte ?? {};
+      const series = entrada.seriesPorPico[pico.id] ?? {};
+      const altitudePicoM = entrada.altitudesPorPico?.[pico.id] ?? null;
       const alertas = estadoPico?.alertas_inmet ?? [];
       const checksumPrevisao = estadoPico?.checksum_sha256_previsao_publicado ?? "";
       const checksumComunidade =
@@ -535,6 +561,7 @@ export function montarIndiceDinamicoCompleto(
           entrada.agora,
           cacheDatasCivis,
           entrada.acumuladorAnomalias,
+          altitudePicoM,
         ),
         arquivos,
       };

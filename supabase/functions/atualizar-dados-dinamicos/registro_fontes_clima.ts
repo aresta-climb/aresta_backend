@@ -23,15 +23,32 @@ export type IdFonteOpenMeteo =
   | "open_meteo_ukmo"
   | "open_meteo_gem";
 
+export type IdFontePrevisaoPublica = IdFonteOpenMeteo | "met_norway";
+
+export type IdFontePrevisaoClima = IdFontePrevisaoPublica | "weathernext_3";
+
+export const FONTES_PREVISAO_PUBLICAS: ReadonlyArray<IdFontePrevisaoPublica> = [
+  "open_meteo_ecmwf_ifs",
+  "open_meteo_ecmwf_aifs",
+  "open_meteo_gfs",
+  "open_meteo_icon",
+  "open_meteo_ukmo",
+  "open_meteo_gem",
+  "met_norway",
+];
+
+export const FONTES_PREVISAO_TODAS: ReadonlyArray<IdFontePrevisaoClima> = [
+  ...FONTES_PREVISAO_PUBLICAS,
+  "weathernext_3",
+];
+
 export type IdFonteClima =
   | "cemaden"
   | "rainviewer"
   | "nasa_firms_inpe"
   | "pardig"
   | "inmet_avisos"
-  | "met_norway"
-  | "weathernext_3"
-  | IdFonteOpenMeteo;
+  | IdFontePrevisaoClima;
 
 export interface DefinicaoFonteClima {
   fonteId: IdFonteClima;
@@ -45,6 +62,8 @@ export interface DefinicaoFonteClima {
   modeloOpenMeteo?: string;
   /** Horizonte máximo nativo em horas consultado no Open-Meteo para arquivamento no Data Lake privado. */
   horizonteHoras?: number;
+  /** Resolução espacial nativa de deduplicação por célula em graus (declarada nos 8 modelos de previsão, PEA-0040). */
+  gradeDeduplicacaoGraus?: number;
   incluiUvIndex?: boolean;
 }
 
@@ -112,12 +131,13 @@ export const FONTES_CLIMA_REGISTRADAS: ReadonlyArray<DefinicaoFonteClima> = [
     fonteId: "open_meteo_ecmwf_ifs",
     categoria: "PREVISAO",
     exposicao: "PUBLICO_DINAMICO",
-    nomeFonte: "ECMWF IFS 0.25°",
+    nomeFonte: "ECMWF IFS 9 km",
     cicloMinutos: 358,
     resolucaoNativaHoras: 3,
     slotPreferencial: 0,
-    modeloOpenMeteo: "ecmwf_ifs025",
+    modeloOpenMeteo: "ecmwf_ifs",
     horizonteHoras: 360,
+    gradeDeduplicacaoGraus: 0.09,
   },
   {
     fonteId: "open_meteo_ecmwf_aifs",
@@ -129,6 +149,7 @@ export const FONTES_CLIMA_REGISTRADAS: ReadonlyArray<DefinicaoFonteClima> = [
     slotPreferencial: 1,
     modeloOpenMeteo: "ecmwf_aifs025_single",
     horizonteHoras: 360,
+    gradeDeduplicacaoGraus: 0.25,
   },
   {
     fonteId: "open_meteo_gfs",
@@ -140,6 +161,7 @@ export const FONTES_CLIMA_REGISTRADAS: ReadonlyArray<DefinicaoFonteClima> = [
     slotPreferencial: 2,
     modeloOpenMeteo: "gfs_seamless",
     horizonteHoras: 384,
+    gradeDeduplicacaoGraus: 0.125,
     incluiUvIndex: true,
   },
   {
@@ -152,6 +174,7 @@ export const FONTES_CLIMA_REGISTRADAS: ReadonlyArray<DefinicaoFonteClima> = [
     slotPreferencial: 3,
     modeloOpenMeteo: "icon_global",
     horizonteHoras: 180,
+    gradeDeduplicacaoGraus: 0.125,
   },
   {
     fonteId: "open_meteo_ukmo",
@@ -163,6 +186,7 @@ export const FONTES_CLIMA_REGISTRADAS: ReadonlyArray<DefinicaoFonteClima> = [
     slotPreferencial: 4,
     modeloOpenMeteo: "ukmo_global_deterministic_10km",
     horizonteHoras: 168,
+    gradeDeduplicacaoGraus: 0.09,
   },
   {
     fonteId: "met_norway",
@@ -172,6 +196,7 @@ export const FONTES_CLIMA_REGISTRADAS: ReadonlyArray<DefinicaoFonteClima> = [
     cicloMinutos: 358,
     resolucaoNativaHoras: 1,
     slotPreferencial: 5,
+    gradeDeduplicacaoGraus: 0.09,
   },
   {
     fonteId: "open_meteo_gem",
@@ -183,6 +208,7 @@ export const FONTES_CLIMA_REGISTRADAS: ReadonlyArray<DefinicaoFonteClima> = [
     slotPreferencial: 5,
     modeloOpenMeteo: "gem_global",
     horizonteHoras: 240,
+    gradeDeduplicacaoGraus: 0.15,
   },
   {
     fonteId: "weathernext_3",
@@ -192,6 +218,7 @@ export const FONTES_CLIMA_REGISTRADAS: ReadonlyArray<DefinicaoFonteClima> = [
     cicloMinutos: 0,
     resolucaoNativaHoras: 1,
     slotPreferencial: null,
+    gradeDeduplicacaoGraus: 0.1,
   },
 ];
 

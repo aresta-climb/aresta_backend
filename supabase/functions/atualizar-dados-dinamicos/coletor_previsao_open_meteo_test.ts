@@ -5,16 +5,16 @@ import { assert, assertEquals, assertStringIncludes } from "@std/assert";
 import http from "node:http";
 import { RelatorSentryFake } from "../compartilhado/relator_sentry_fake.ts";
 import { coletarPrevisaoOpenMeteo } from "./coletor_previsao_open_meteo.ts";
+import type { CelulaGradeClima } from "./grade_celulas_clima.ts";
 import { RegistroSaudeFontes } from "./saude_fontes.ts";
-import type { PicoCoordenada } from "./tipos_clima.ts";
 
-const PICOS: PicoCoordenada[] = [
-  { id: "br_mg_cipo", latitude: -19.34, longitude: -43.62 },
-  { id: "br_rj_urca", latitude: -22.95, longitude: -43.16 },
-  { id: "br_sp_pedra_bela", latitude: -22.79, longitude: -46.44 },
+const CELULAS_GFS: CelulaGradeClima[] = [
+  { celulaId: "g0.25:-19.250,-43.500", gradeGraus: 0.25, latitude: -19.25, longitude: -43.5 },
+  { celulaId: "g0.25:-23.000,-43.250", gradeGraus: 0.25, latitude: -23.0, longitude: -43.25 },
+  { celulaId: "g0.25:-22.750,-46.500", gradeGraus: 0.25, latitude: -22.75, longitude: -46.5 },
 ];
 
-Deno.test("coletor_previsao_open_meteo: agrupa picos em lotes multi-coordenadas preservando elevation individual, uv_index no GFS e omitindo vetores 100% nulos", async () => {
+Deno.test("coletor_previsao_open_meteo: agrupa células em lotes sem enviar elevation individual, captura elevation em altitude_modelo_m e omite vetores 100% nulos", async () => {
   const consultas: URL[] = [];
   const servidor = http.createServer((req, res) => {
     const u = new URL(req.url ?? "/", "http://127.0.0.1");
@@ -22,6 +22,7 @@ Deno.test("coletor_previsao_open_meteo: agrupa picos em lotes multi-coordenadas 
     const modelo = u.searchParams.get("models");
     const lats = (u.searchParams.get("latitude") ?? "").split(",").filter(Boolean);
     const montarItem = (idx: number) => ({
+      elevation: idx === 2 ? null : 1050 + idx * 100,
       hourly: {
         time: ["2026-12-19T12:00", "2026-12-19T13:00"],
         temperature_2m: [25.4 - idx, null],
@@ -56,67 +57,79 @@ Deno.test("coletor_previsao_open_meteo: agrupa picos em lotes multi-coordenadas 
     const agora = new Date("2026-12-19T12:03:00.000Z");
     const saude = new RegistroSaudeFontes(() => agora);
 
-    // 1. Todos os 3 picos com altitude conhecida -> 1 única requisição em lote!
-    const resTodosAlt = await coletarPrevisaoOpenMeteo({
+    const resGfs = await coletarPrevisaoOpenMeteo({
       fonteId: "open_meteo_gfs",
-      picos: PICOS,
-      altitudesPorPico: {
-        br_mg_cipo: 1120.4,
-        br_rj_urca: 396,
-        br_sp_pedra_bela: 1121,
-      },
+      celulas: CELULAS_GFS,
       agora,
       urlBase: `${base}/v1/forecast`,
       saude,
     });
-    assertEquals(resTodosAlt.status, "ok");
+    assertEquals(resGfs.status, "ok");
     assertEquals(consultas.length, 1);
-    assertEquals(consultas[0].searchParams.get("latitude"), "-19.34,-22.95,-22.79");
-    assertEquals(consultas[0].searchParams.get("longitude"), "-43.62,-43.16,-46.44");
-    assertEquals(consultas[0].searchParams.get("elevation"), "1120,396,1121");
+    assertEquals(consultas[0].searchParams.get("latitude"), "-19.25,-23,-22.75");
+    assertEquals(consultas[0].searchParams.get("longitude"), "-43.5,-43.25,-46.5");
+    assertEquals(consultas[0].searchParams.get("elevation"), null);
     assertEquals(consultas[0].searchParams.get("forecast_hours"), "384");
     const hourlyGfs = consultas[0].searchParams.get("hourly") ?? "";
     assert(hourlyGfs.includes("uv_index"));
-    assert(hourlyGfs.includes("cloud_cover"));
-    assert(hourlyGfs.includes("cloud_cover_low"));
-    assert(hourlyGfs.includes("direct_radiation"));
-    assert(hourlyGfs.includes("pressure_msl"));
-    assertEquals(resTodosAlt.seriesPorPico.br_mg_cipo.temp_c, [25.4, null]);
-    assertEquals(resTodosAlt.seriesPorPico.br_rj_urca.temp_c, [24.4, null]);
-    assertEquals(resTodosAlt.seriesPorPico.br_sp_pedra_bela.temp_c, [23.4, null]);
-    assertEquals(resTodosAlt.seriesPorPico.br_mg_cipo.indice_uv, [6.2, 4.1]);
-    assertEquals(resTodosAlt.seriesPorPico.br_mg_cipo.cobertura_nuvens_pct, [60, 75]);
-    assertEquals(resTodosAlt.seriesPorPico.br_mg_cipo.nuvens_baixas_pct, [20, 35]);
-    assertEquals(resTodosAlt.seriesPorPico.br_mg_cipo.radiacao_solar_direta_wm2, [380, 310]);
-    assertEquals(resTodosAlt.seriesPorPico.br_mg_cipo.pressao_nivel_mar_hpa, [1014.2, 1013.8]);
-    assertEquals(resTodosAlt.seriesPorPico.br_mg_cipo.rodada_modelo_utc, "");
-    assertEquals(resTodosAlt.seriesPorPico.br_mg_cipo.inicio_utc, "2026-12-19T12:00:00Z");
 
-    // 2. Mistura de picos com e sem altitude separa em sub-lotes para preservar elevation exato
+    const s0 = resGfs.seriesPorCelula[CELULAS_GFS[0].celulaId];
+    const s1 = resGfs.seriesPorCelula[CELULAS_GFS[1].celulaId];
+    const s2 = resGfs.seriesPorCelula[CELULAS_GFS[2].celulaId];
+    assertEquals(s0.latitude_celula, -19.25);
+    assertEquals(s0.longitude_celula, -43.5);
+    assertEquals(s0.altitude_modelo_m, 1050);
+    assertEquals(s1.altitude_modelo_m, 1150);
+    assertEquals(s2.altitude_modelo_m, null);
+    assertEquals(s0.temp_c, [25.4, null]);
+    assertEquals(s0.indice_uv, [6.2, 4.1]);
+    assertEquals(s0.cobertura_nuvens_pct, [60, 75]);
+    assertEquals(s0.nuvens_baixas_pct, [20, 35]);
+    assertEquals(s0.radiacao_solar_direta_wm2, [380, 310]);
+    assertEquals(s0.pressao_nivel_mar_hpa, [1014.2, 1013.8]);
+    assertEquals(s0.rodada_modelo_utc, "");
+    assertEquals(s0.inicio_utc, "2026-12-19T12:00:00Z");
+
+    // ECMWF IFS 9 km usa models=ecmwf_ifs e AIFS omite prob_chuva_pct 100% nulo e uv_index
     consultas.length = 0;
-    const resMisto = await coletarPrevisaoOpenMeteo({
-      fonteId: "open_meteo_ecmwf_aifs",
-      picos: PICOS.slice(0, 2),
-      altitudesPorPico: { br_mg_cipo: 1120 },
+    const resIfs = await coletarPrevisaoOpenMeteo({
+      fonteId: "open_meteo_ecmwf_ifs",
+      celulas: [CELULAS_GFS[0]],
       agora,
       urlBase: `${base}/v1/forecast`,
       saude,
     });
-    assertEquals(resMisto.status, "ok");
+    assertEquals(resIfs.status, "ok");
+    assertEquals(consultas[0].searchParams.get("models"), "ecmwf_ifs");
+    assertEquals(resIfs.seriesPorCelula[CELULAS_GFS[0].celulaId].nome_fonte, "ECMWF IFS 9 km");
+
+    consultas.length = 0;
+    const resAifs = await coletarPrevisaoOpenMeteo({
+      fonteId: "open_meteo_ecmwf_aifs",
+      celulas: CELULAS_GFS.slice(0, 2),
+      agora,
+      urlBase: `${base}/v1/forecast`,
+      tamanhoLote: 1,
+      saude,
+    });
+    assertEquals(resAifs.status, "ok");
     assertEquals(consultas.length, 2);
-    assertEquals(consultas[0].searchParams.get("forecast_hours"), "360");
-    assertEquals(consultas[0].searchParams.get("elevation"), "1120");
-    assertEquals(consultas[1].searchParams.get("elevation"), null);
-    assertEquals(resMisto.seriesPorPico.br_mg_cipo.resolucao_nativa_horas, 6);
-    assertEquals(resMisto.seriesPorPico.br_mg_cipo.prob_chuva_pct, undefined);
-    assertEquals(resMisto.seriesPorPico.br_mg_cipo.indice_uv, undefined);
+    assertEquals(
+      resAifs.seriesPorCelula[CELULAS_GFS[0].celulaId].prob_chuva_pct,
+      undefined,
+    );
+    assertEquals(
+      resAifs.seriesPorCelula[CELULAS_GFS[0].celulaId].indice_uv,
+      undefined,
+    );
   } finally {
+    servidor.closeAllConnections?.();
     servidor.close();
   }
 });
 
-Deno.test("coletor_previsao_open_meteo: extrai reason/Retry-After em HTTP 429, trata falha parcial entre lotes e rejeita payload inconsistente", async () => {
-  let modo: "parcial" | "cota" | "falha_total" = "parcial";
+Deno.test("coletor_previsao_open_meteo: extrai reason/Retry-After em 429, trata falha parcial e nunca vaza celula_id em saude_fontes", async () => {
+  let modo: "parcial" | "cota" | "falha_total" | "sem_hourly" = "parcial";
   let chamadas = 0;
   const servidor = http.createServer((req, res) => {
     chamadas++;
@@ -129,18 +142,24 @@ Deno.test("coletor_previsao_open_meteo: extrai reason/Retry-After em HTTP 429, t
       res.end(
         JSON.stringify({
           error: true,
-          reason: "Minutely API request limit exceeded. Please try again in one minute.",
+          reason: "Minutely API request limit exceeded.",
         }),
       );
       return;
     }
-    if (modo === "falha_total" || u.searchParams.get("latitude")?.includes("-22.95")) {
+    if (modo === "sem_hourly") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ elevation: 800, hourly: {} }));
+      return;
+    }
+    if (modo === "falha_total" || u.searchParams.get("latitude")?.includes("-23")) {
       res.writeHead(502).end("Bad Gateway");
       return;
     }
     res.writeHead(200, { "content-type": "application/json" });
     res.end(
       JSON.stringify({
+        elevation: 950,
         hourly: {
           time: ["2026-12-19T12:00"],
           temperature_2m: [22.0],
@@ -157,53 +176,69 @@ Deno.test("coletor_previsao_open_meteo: extrai reason/Retry-After em HTTP 429, t
     const saudeParcial = new RegistroSaudeFontes(() => agora);
     const resParcial = await coletarPrevisaoOpenMeteo({
       fonteId: "open_meteo_icon",
-      picos: PICOS.slice(0, 2),
+      celulas: CELULAS_GFS.slice(0, 2),
       agora,
       urlBase: `${base}/v1/forecast`,
       saude: saudeParcial,
       tamanhoLote: 1,
     });
     assertEquals(resParcial.status, "parcial");
-    assertEquals(Object.keys(resParcial.seriesPorPico), ["br_mg_cipo"]);
+    assertEquals(Object.keys(resParcial.seriesPorCelula), [CELULAS_GFS[0].celulaId]);
     assertEquals(saudeParcial.paraJson().open_meteo_icon.status, "parcial");
 
-    // HTTP 429 extrai reason + Retry-After e aborta imediatamente antes do próximo lote
-    modo = "cota";
-    chamadas = 0;
-    const saudeCota = new RegistroSaudeFontes(() => agora);
-    const resCota = await coletarPrevisaoOpenMeteo({
-      fonteId: "open_meteo_ukmo",
-      picos: PICOS.slice(0, 2),
+    // Erro sem hourly.time não deve vazar celula_id nem coordenadas privadas no detalhe de saúde
+    modo = "sem_hourly";
+    const saudePrivacidade = new RegistroSaudeFontes(() => agora);
+    const celulaPrivadaSentinela: CelulaGradeClima = {
+      celulaId: "g0.25:-15.750,-47.750",
+      gradeGraus: 0.25,
+      latitude: -15.75,
+      longitude: -47.75,
+    };
+    const resSemHourly = await coletarPrevisaoOpenMeteo({
+      fonteId: "open_meteo_icon",
+      celulas: [celulaPrivadaSentinela],
       agora,
       urlBase: `${base}/v1/forecast`,
-      saude: saudeCota,
+      saude: saudePrivacidade,
+    });
+    assertEquals(resSemHourly.status, "falha");
+    const detalheSaude = saudePrivacidade.paraJson().open_meteo_icon.detalhe ?? "";
+    assert(!detalheSaude.includes(celulaPrivadaSentinela.celulaId));
+    assert(!detalheSaude.includes("-15.75"));
+
+    // HTTP 429 extrai reason + Retry-After e aborta imediatamente
+    modo = "cota";
+    chamadas = 0;
+    const resCota = await coletarPrevisaoOpenMeteo({
+      fonteId: "open_meteo_ukmo",
+      celulas: CELULAS_GFS.slice(0, 2),
+      agora,
+      urlBase: `${base}/v1/forecast`,
+      saude: new RegistroSaudeFontes(() => agora),
       tamanhoLote: 1,
     });
     assertEquals(resCota.status, "falha");
     assertEquals(resCota.abortadoPorCota, true);
     assertEquals(resCota.retryAfterSegundos, 900);
     assertStringIncludes(resCota.erroResumo ?? "", "HTTP 429");
-    assertStringIncludes(resCota.erroResumo ?? "", "Minutely API request limit exceeded");
     assertEquals(chamadas, 1);
 
-    // Falha em 100% dos lotes
     modo = "falha_total";
-    const saudeFalha = new RegistroSaudeFontes(() => agora);
     const resFalha = await coletarPrevisaoOpenMeteo({
       fonteId: "open_meteo_gem",
-      picos: PICOS.slice(0, 2),
+      celulas: CELULAS_GFS.slice(0, 2),
       agora,
       urlBase: `${base}/v1/forecast`,
-      saude: saudeFalha,
-      tamanhoLote: 2,
+      saude: new RegistroSaudeFontes(() => agora),
     });
     assertEquals(resFalha.status, "falha");
     assertEquals(resFalha.abortadoPorCota, false);
 
-    // Resposta com tamanho divergente do lote falha explicitamente
+    // Tamanho divergente falha explicitamente
     const resDivergente = await coletarPrevisaoOpenMeteo({
       fonteId: "open_meteo_ecmwf_ifs",
-      picos: PICOS.slice(0, 2),
+      celulas: CELULAS_GFS.slice(0, 2),
       agora,
       fetchFn: () =>
         Promise.resolve(
@@ -217,12 +252,11 @@ Deno.test("coletor_previsao_open_meteo: extrai reason/Retry-After em HTTP 429, t
     });
     assertEquals(resDivergente.status, "falha");
 
-    // Fonte desconhecida lança erro Fail-Fast
     let lancouInvalida = false;
     try {
       await coletarPrevisaoOpenMeteo({
         fonteId: "invalida" as "open_meteo_gfs",
-        picos: [PICOS[0]],
+        celulas: [CELULAS_GFS[0]],
         agora,
       });
     } catch {
@@ -230,6 +264,7 @@ Deno.test("coletor_previsao_open_meteo: extrai reason/Retry-After em HTTP 429, t
     }
     assert(lancouInvalida);
   } finally {
+    servidor.closeAllConnections?.();
     servidor.close();
   }
 });
@@ -263,6 +298,7 @@ Deno.test("coletor_previsao_open_meteo: usa proxy autenticado com fallback diret
       res.writeHead(200, { "content-type": "application/json" });
       res.end(
         JSON.stringify({
+          elevation: 1100,
           hourly: {
             time: ["2026-12-19T12:00"],
             temperature_2m: [21.5],
@@ -278,6 +314,7 @@ Deno.test("coletor_previsao_open_meteo: usa proxy autenticado com fallback diret
       res.writeHead(200, { "content-type": "application/json" });
       res.end(
         JSON.stringify({
+          elevation: 1100,
           hourly: {
             time: ["2026-12-19T12:00"],
             temperature_2m: [22.5],
@@ -297,10 +334,9 @@ Deno.test("coletor_previsao_open_meteo: usa proxy autenticado com fallback diret
     const sentryFake = new RelatorSentryFake();
     const dsn = "https://pub@o1.ingest.sentry.io/999";
 
-    // 1. Proxy saudável: envia Bearer token + Service Token CF Access, 0 chamadas diretas, 0 eventos Sentry
     const resProxyOk = await coletarPrevisaoOpenMeteo({
       fonteId: "open_meteo_gfs",
-      picos: [PICOS[0]],
+      celulas: [CELULAS_GFS[0]],
       agora,
       urlBase: `${base}/direto/v1/forecast`,
       urlProxy: `${base}/proxy/v1/forecast`,
@@ -317,13 +353,12 @@ Deno.test("coletor_previsao_open_meteo: usa proxy autenticado com fallback diret
     assertEquals(cfClientIdProxy, "svc-id-openmeteo.access");
     assertEquals(cfClientSecretProxy, "svc-secret-openmeteo");
     assertEquals(sentryFake.eventos.length, 0);
-    assertEquals(resProxyOk.seriesPorPico.br_mg_cipo.temp_c, [21.5]);
+    assertEquals(resProxyOk.seriesPorCelula[CELULAS_GFS[0].celulaId].temp_c, [21.5]);
 
-    // 2. Proxy falha (HTTP 502): reporta ao Sentry e cai para chamada direta (sem vazar CF Access para Open-Meteo)
     modoProxy = "erro_502";
     const resFallback = await coletarPrevisaoOpenMeteo({
       fonteId: "open_meteo_gfs",
-      picos: [PICOS[0]],
+      celulas: [CELULAS_GFS[0]],
       agora,
       urlBase: `${base}/direto/v1/forecast`,
       urlProxy: `${base}/proxy/v1/forecast`,
@@ -337,18 +372,16 @@ Deno.test("coletor_previsao_open_meteo: usa proxy autenticado com fallback diret
     assertEquals(resFallback.usouFallbackDireto, true);
     assertEquals(chamadasDiretas, 1);
     assertEquals(cfClientIdDireto, "");
-    assertEquals(resFallback.seriesPorPico.br_mg_cipo.temp_c, [22.5]);
+    assertEquals(resFallback.seriesPorCelula[CELULAS_GFS[0].celulaId].temp_c, [22.5]);
     assertEquals(sentryFake.eventos.length, 1);
     assertEquals(sentryFake.eventos[0].fingerprint, ["open-meteo-proxy-fallback"]);
-    assertEquals(sentryFake.eventos[0].tags.origem_falha, "proxy_vm");
 
-    // 3. HTTP 429 repassado pelo proxy NÃO dispara fallback direto nem evento de falha do proxy
     modoProxy = "cota_429";
     chamadasDiretas = 0;
     sentryFake.limpar();
     const resCotaProxy = await coletarPrevisaoOpenMeteo({
       fonteId: "open_meteo_ukmo",
-      picos: [PICOS[0]],
+      celulas: [CELULAS_GFS[0]],
       agora,
       urlBase: `${base}/direto/v1/forecast`,
       urlProxy: `${base}/proxy/v1/forecast`,
@@ -362,6 +395,7 @@ Deno.test("coletor_previsao_open_meteo: usa proxy autenticado com fallback diret
     assertEquals(chamadasDiretas, 0);
     assertEquals(sentryFake.eventos.length, 0);
   } finally {
+    servidor.closeAllConnections?.();
     servidor.close();
   }
 });

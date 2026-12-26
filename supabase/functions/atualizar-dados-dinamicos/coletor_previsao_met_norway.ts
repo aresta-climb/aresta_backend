@@ -3,15 +3,17 @@
 
 /**
  * Coletor de previsões do MET Norway (`locationforecast/2.0/complete`, licença CC BY 4.0)
- * com `User-Agent` identificável obrigatório, truncamento de coordenadas a 4 casas decimais,
- * respeito estrito a `Expires` e revalidação condicional via `If-Modified-Since` -> `HTTP 304`.
+ * deduplicado em células da grade `0.09°`, sem envio de `altitude` individual, capturando
+ * `geometry.coordinates[2]` em `altitude_modelo_m`, com respeito estrito a `Expires`,
+ * `If-Modified-Since` -> `HTTP 304` e detecção de `mesmaRodada` inclusive para células
+ * exclusivas de calibração sem `serieAnterior` em `estado_celulas_clima`.
  */
 
-import type { SeriePrevisaoHistoricoR2 } from "../../../aresta_api/openapi/generated/ts/clima_dinamico.ts";
+import type { SerieCelulaPrevisaoR2 } from "../../../aresta_api/openapi/generated/ts/clima_dinamico.ts";
 import { arredondar } from "./geometria_contornos.ts";
+import type { CelulaGradeClima } from "./grade_celulas_clima.ts";
 import { obterDefinicaoFonte } from "./registro_fontes_clima.ts";
 import type { RegistroSaudeFontes } from "./saude_fontes.ts";
-import type { PicoCoordenada } from "./tipos_clima.ts";
 
 export const URL_BASE_MET_NORWAY =
   "https://api.met.no/weatherapi/locationforecast/2.0/complete";
@@ -19,18 +21,24 @@ export const USER_AGENT_MET_NORWAY =
   "ArestaClimb/1.0 (+https://arestaclimb.com)";
 const FATOR_MS_PARA_KMH = 3.6;
 
-export interface CacheMetNorwayPico {
+export interface CacheMetNorwayCelula {
   expires_em?: string;
   last_modified?: string;
-  /** Horizonte completo (h) da última rodada coletada, preservado entre 304/200 mesmo com `estado_picos` em 120 h. */
+  /** Horizonte completo (h) da última rodada coletada, preservado entre 304/200 mesmo sem `serieAnterior`. */
   ultimo_horizonte_horas?: number;
+  /** Último `rodada_modelo_utc` (`meta.updated_at`) observado na célula (evita duplicação em células privadas). */
+  ultima_rodada_modelo_utc?: string;
+  /** Último `inicio_utc` observado na célula (complementa detecção de `mesmaRodada` em células privadas). */
+  ultimo_inicio_utc?: string;
 }
 
+/** Alias preservado para compatibilidade tipada com a coluna SQL `cache_met_norway_por_pico`. */
+export type CacheMetNorwayPico = CacheMetNorwayCelula;
+
 export interface OpcoesColetaMetNorway {
-  picos: ReadonlyArray<PicoCoordenada>;
-  altitudesPorPico?: Readonly<Record<string, number | null>>;
-  cacheAnterior: Readonly<Record<string, CacheMetNorwayPico>>;
-  seriesAnterioresPorPico: Readonly<Record<string, SeriePrevisaoHistoricoR2>>;
+  celulas: ReadonlyArray<CelulaGradeClima>;
+  cacheAnterior: Readonly<Record<string, CacheMetNorwayCelula>>;
+  seriesAnterioresPorCelula: Readonly<Record<string, SerieCelulaPrevisaoR2>>;
   agora: Date;
   urlBase?: string;
   saude?: RegistroSaudeFontes;
@@ -42,11 +50,11 @@ export interface OpcoesColetaMetNorway {
 export interface ResultadoColetaMetNorway {
   status: "ok" | "parcial" | "falha";
   abortadoPorCota: boolean;
-  seriesPorPico: Record<string, SeriePrevisaoHistoricoR2>;
-  /** Subconjunto de `seriesPorPico` contendo apenas os picos que receberam nova rodada nesta invocação. */
-  seriesAtualizadasPorPico: Record<string, SeriePrevisaoHistoricoR2>;
-  cacheAtualizado: Record<string, CacheMetNorwayPico>;
-  /** Quantidade de picos que efetivamente receberam nova rodada meteorológica nesta invocação. */
+  seriesPorCelula: Record<string, SerieCelulaPrevisaoR2>;
+  /** Subconjunto contendo apenas as células que receberam nova rodada meteorológica nesta invocação. */
+  seriesAtualizadasPorCelula: Record<string, SerieCelulaPrevisaoR2>;
+  cacheAtualizado: Record<string, CacheMetNorwayCelula>;
+  /** Quantidade de células que efetivamente receberam nova rodada meteorológica nesta invocação. */
   atualizadosNaRodada: number;
   erroResumo?: string;
 }
@@ -67,10 +75,20 @@ function parsearCabecalhoDataIso(bruto: string | null): string | undefined {
   return Number.isFinite(ms) ? new Date(ms).toISOString() : undefined;
 }
 
+function extrairAltitudeGeometry(json: Record<string, unknown>): number | null {
+  const geom = json.geometry as Record<string, unknown> | undefined;
+  const coords = geom?.coordinates;
+  if (Array.isArray(coords) && coords.length >= 3) {
+    return lerNumeroValido(coords[2]);
+  }
+  return null;
+}
+
 function extrairSerieMetNorway(
   json: Record<string, unknown>,
+  celula: CelulaGradeClima,
   coletadoEm: string,
-): SeriePrevisaoHistoricoR2 {
+): SerieCelulaPrevisaoR2 {
   const def = obterDefinicaoFonte("met_norway")!;
   const props = json.properties as Record<string, unknown> | undefined;
   const meta = props?.meta as Record<string, unknown> | undefined;
@@ -125,11 +143,13 @@ function extrairSerieMetNorway(
       orvalhoC[idx] = lerNumeroValido(instant.dew_point_temperature);
       umidade[idx] = lerNumeroValido(instant.relative_humidity);
       const ventoMs = lerNumeroValido(instant.wind_speed);
-      ventoKmh[idx] =
-        ventoMs !== null ? arredondar(ventoMs * FATOR_MS_PARA_KMH, 2) : null;
+      ventoKmh[idx] = ventoMs !== null
+        ? arredondar(ventoMs * FATOR_MS_PARA_KMH, 2)
+        : null;
       const rajadaMs = lerNumeroValido(instant.wind_speed_of_gust);
-      rajadaKmh[idx] =
-        rajadaMs !== null ? arredondar(rajadaMs * FATOR_MS_PARA_KMH, 2) : null;
+      rajadaKmh[idx] = rajadaMs !== null
+        ? arredondar(rajadaMs * FATOR_MS_PARA_KMH, 2)
+        : null;
       ventoDir[idx] = lerNumeroValido(instant.wind_from_direction);
       uvCeuLimpo[idx] = lerNumeroValido(instant.ultraviolet_index_clear_sky);
       neblina[idx] = lerNumeroValido(instant.fog_area_fraction);
@@ -148,8 +168,8 @@ function extrairSerieMetNorway(
   }
 
   const rodadaRaw = typeof meta?.updated_at === "string" ? meta.updated_at : "";
-  const serie: SeriePrevisaoHistoricoR2 = {
-    fonte_id: def.fonteId,
+  const serie: SerieCelulaPrevisaoR2 = {
+    fonte_id: "met_norway",
     nome_fonte: def.nomeFonte,
     coletado_em: coletadoEm,
     rodada_modelo_utc: rodadaRaw,
@@ -157,6 +177,9 @@ function extrairSerieMetNorway(
     passo_horas: 1,
     horizonte_horas: horizonte,
     resolucao_nativa_horas: def.resolucaoNativaHoras,
+    latitude_celula: celula.latitude,
+    longitude_celula: celula.longitude,
+    altitude_modelo_m: extrairAltitudeGeometry(json),
   };
 
   const cTemp = compactarSePossuiValores(tempC);
@@ -189,7 +212,9 @@ function extrairSerieMetNorway(
 }
 
 /**
- * Coleta as séries do MET Norway para todos os picos, respeitando `Expires` e `If-Modified-Since` (`304`).
+ * Coleta as séries do MET Norway para todas as células (`0.09°`), respeitando `Expires`,
+ * `If-Modified-Since` (`304`) e detecção de `mesmaRodada` inclusive em células privadas
+ * sem `serieAnterior` em `estado_celulas_clima`.
  */
 export async function coletarPrevisaoMetNorway(
   opcoes: OpcoesColetaMetNorway,
@@ -201,46 +226,52 @@ export async function coletarPrevisaoMetNorway(
   const agoraMs = opcoes.agora.getTime();
   const coletadoEm = opcoes.agora.toISOString();
 
-  const seriesPorPico: Record<string, SeriePrevisaoHistoricoR2> = {};
-  const seriesAtualizadasPorPico: Record<string, SeriePrevisaoHistoricoR2> = {};
-  const cacheAtualizado: Record<string, CacheMetNorwayPico> = {
+  const seriesPorCelula: Record<string, SerieCelulaPrevisaoR2> = {};
+  const seriesAtualizadasPorCelula: Record<string, SerieCelulaPrevisaoR2> = {};
+  const cacheAtualizado: Record<string, CacheMetNorwayCelula> = {
     ...opcoes.cacheAnterior,
   };
+  let celulasPreservadasSemSerie = 0;
   let atualizadosNaRodada = 0;
   let falhas = 0;
   let abortadoPorCota = false;
   let ultimoErro = "";
   let idx = 0;
 
-  const processarPico = async (pico: PicoCoordenada): Promise<void> => {
-    const cachePico = opcoes.cacheAnterior[pico.id];
-    const serieAnterior = opcoes.seriesAnterioresPorPico[pico.id];
+  const processarCelula = async (celula: CelulaGradeClima): Promise<void> => {
+    const cacheCelula = opcoes.cacheAnterior[celula.celulaId];
+    const serieAnterior = opcoes.seriesAnterioresPorCelula[celula.celulaId];
+    const possuiReferenciaAnterior = Boolean(
+      serieAnterior ||
+        (cacheCelula?.ultima_rodada_modelo_utc &&
+          cacheCelula.ultima_rodada_modelo_utc.length > 0),
+    );
 
-    // Respeita janela Expires sem gerar tráfego redundante
+    // Respeita janela Expires sem gerar tráfego redundante (inclusive para células privadas)
     if (
-      serieAnterior &&
-      cachePico?.expires_em &&
-      Date.parse(cachePico.expires_em) > agoraMs
+      possuiReferenciaAnterior &&
+      cacheCelula?.expires_em &&
+      Date.parse(cacheCelula.expires_em) > agoraMs
     ) {
-      seriesPorPico[pico.id] = serieAnterior;
+      if (serieAnterior) {
+        seriesPorCelula[celula.celulaId] = serieAnterior;
+      } else {
+        celulasPreservadasSemSerie++;
+      }
       return;
     }
 
     const params = new URLSearchParams({
-      lat: pico.latitude.toFixed(4),
-      lon: pico.longitude.toFixed(4),
+      lat: celula.latitude.toFixed(4),
+      lon: celula.longitude.toFixed(4),
     });
-    const altitude = opcoes.altitudesPorPico?.[pico.id];
-    if (typeof altitude === "number" && Number.isFinite(altitude)) {
-      params.set("altitude", String(Math.round(altitude)));
-    }
 
     const headers: Record<string, string> = {
       "User-Agent": USER_AGENT_MET_NORWAY,
       Accept: "application/json",
     };
-    if (serieAnterior && cachePico?.last_modified) {
-      headers["If-Modified-Since"] = cachePico.last_modified;
+    if (possuiReferenciaAnterior && cacheCelula?.last_modified) {
+      headers["If-Modified-Since"] = cacheCelula.last_modified;
     }
 
     const resp = await fetchFn(`${urlBase}?${params.toString()}`, {
@@ -259,13 +290,21 @@ export async function coletarPrevisaoMetNorway(
     const novoExpires = parsearCabecalhoDataIso(resp.headers.get("expires"));
     const novoLastModified = resp.headers.get("last-modified") ?? undefined;
 
-    if (resp.status === 304 && serieAnterior) {
+    if (resp.status === 304 && possuiReferenciaAnterior) {
       await resp.body?.cancel();
-      seriesPorPico[pico.id] = serieAnterior;
-      cacheAtualizado[pico.id] = {
-        expires_em: novoExpires ?? cachePico?.expires_em,
-        last_modified: novoLastModified ?? cachePico?.last_modified,
-        ultimo_horizonte_horas: cachePico?.ultimo_horizonte_horas,
+      if (serieAnterior) {
+        seriesPorCelula[celula.celulaId] = serieAnterior;
+      } else {
+        celulasPreservadasSemSerie++;
+      }
+      cacheAtualizado[celula.celulaId] = {
+        expires_em: novoExpires ?? cacheCelula?.expires_em,
+        last_modified: novoLastModified ?? cacheCelula?.last_modified,
+        ultimo_horizonte_horas: cacheCelula?.ultimo_horizonte_horas,
+        ultima_rodada_modelo_utc: cacheCelula?.ultima_rodada_modelo_utc ??
+          serieAnterior?.rodada_modelo_utc,
+        ultimo_inicio_utc: cacheCelula?.ultimo_inicio_utc ??
+          serieAnterior?.inicio_utc,
       };
       return;
     }
@@ -276,86 +315,102 @@ export async function coletarPrevisaoMetNorway(
     }
 
     const json = (await resp.json()) as Record<string, unknown>;
-    const novaSerie = extrairSerieMetNorway(json, coletadoEm);
-    const mesmaRodada =
-      Boolean(
-        serieAnterior &&
-          novaSerie.rodada_modelo_utc.length > 0 &&
-          serieAnterior.rodada_modelo_utc === novaSerie.rodada_modelo_utc &&
-          serieAnterior.inicio_utc === novaSerie.inicio_utc &&
-          cachePico?.ultimo_horizonte_horas === novaSerie.horizonte_horas,
-      );
-    if (mesmaRodada && serieAnterior) {
-      // Servidor devolveu HTTP 200 sem nova rodada meteorológica: preserva série anterior e SHA-256
-      seriesPorPico[pico.id] = serieAnterior;
+    const novaSerie = extrairSerieMetNorway(json, celula, coletadoEm);
+    const rodadaAnterior = serieAnterior?.rodada_modelo_utc ||
+      cacheCelula?.ultima_rodada_modelo_utc || "";
+    const inicioAnterior = serieAnterior?.inicio_utc ||
+      cacheCelula?.ultimo_inicio_utc || "";
+    const mesmaRodada = Boolean(
+      novaSerie.rodada_modelo_utc.length > 0 &&
+        rodadaAnterior === novaSerie.rodada_modelo_utc &&
+        inicioAnterior === novaSerie.inicio_utc &&
+        cacheCelula?.ultimo_horizonte_horas === novaSerie.horizonte_horas,
+    );
+
+    if (mesmaRodada) {
+      // Servidor devolveu HTTP 200 sem nova rodada meteorológica: preserva estado e evita duplicação no R2
+      if (serieAnterior) {
+        seriesPorCelula[celula.celulaId] = serieAnterior;
+      } else {
+        celulasPreservadasSemSerie++;
+      }
     } else {
-      seriesPorPico[pico.id] = novaSerie;
-      seriesAtualizadasPorPico[pico.id] = novaSerie;
+      seriesPorCelula[celula.celulaId] = novaSerie;
+      seriesAtualizadasPorCelula[celula.celulaId] = novaSerie;
       atualizadosNaRodada++;
     }
-    cacheAtualizado[pico.id] = {
+
+    cacheAtualizado[celula.celulaId] = {
       ...(novoExpires ? { expires_em: novoExpires } : {}),
       ...(novoLastModified ? { last_modified: novoLastModified } : {}),
       ultimo_horizonte_horas: novaSerie.horizonte_horas,
+      ...(novaSerie.rodada_modelo_utc.length > 0
+        ? { ultima_rodada_modelo_utc: novaSerie.rodada_modelo_utc }
+        : {}),
+      ultimo_inicio_utc: novaSerie.inicio_utc,
     };
   };
 
   await Promise.all(
-    Array.from({ length: Math.min(concorrencia, opcoes.picos.length) }, async () => {
-      while (idx < opcoes.picos.length && !abortadoPorCota) {
-        const pico = opcoes.picos[idx++];
-        try {
-          await processarPico(pico);
-        } catch (erro) {
-          falhas++;
-          ultimoErro = erro instanceof Error ? erro.message : String(erro);
+    Array.from(
+      { length: Math.min(concorrencia, opcoes.celulas.length) },
+      async () => {
+        while (idx < opcoes.celulas.length && !abortadoPorCota) {
+          const celula = opcoes.celulas[idx++];
+          try {
+            await processarCelula(celula);
+          } catch (erro) {
+            falhas++;
+            ultimoErro = erro instanceof Error ? erro.message : String(erro);
+          }
         }
-      }
-    }),
+      },
+    ),
   );
 
-  const totalDisponivel = Object.keys(seriesPorPico).length;
+  const totalDisponivel =
+    Object.keys(seriesPorCelula).length + celulasPreservadasSemSerie;
   if (abortadoPorCota || totalDisponivel === 0) {
-    const detalhe = ultimoErro || "Nenhum pico coletado";
+    const detalhe = ultimoErro || "Nenhuma célula coletada";
     opcoes.saude?.registrarFalha("met_norway", detalhe);
     return {
       status: "falha",
       abortadoPorCota,
-      seriesPorPico,
-      seriesAtualizadasPorPico,
+      seriesPorCelula,
+      seriesAtualizadasPorCelula,
       cacheAtualizado,
       atualizadosNaRodada,
       erroResumo: detalhe,
     };
   }
   if (falhas > 0) {
-    const detalhe = `${totalDisponivel}/${opcoes.picos.length} picos (${ultimoErro})`;
+    const detalhe = `${totalDisponivel}/${opcoes.celulas.length} células (${ultimoErro})`;
     opcoes.saude?.registrarParcial("met_norway", detalhe);
     return {
       status: "parcial",
       abortadoPorCota: false,
-      seriesPorPico,
-      seriesAtualizadasPorPico,
+      seriesPorCelula,
+      seriesAtualizadasPorCelula,
       cacheAtualizado,
       atualizadosNaRodada,
       erroResumo: detalhe,
     };
   }
   let maiorHorizonte = 0;
-  for (const [picoId, serie] of Object.entries(seriesPorPico)) {
-    const h = cacheAtualizado[picoId]?.ultimo_horizonte_horas ??
-      serie.horizonte_horas;
+  for (const celula of opcoes.celulas) {
+    const h = cacheAtualizado[celula.celulaId]?.ultimo_horizonte_horas ??
+      seriesPorCelula[celula.celulaId]?.horizonte_horas ?? 0;
     if (h > maiorHorizonte) maiorHorizonte = h;
   }
   opcoes.saude?.registrarSucesso(
     "met_norway",
-    `${totalDisponivel} picos (${atualizadosNaRodada} atualizados, até ${maiorHorizonte} h)`,
+    `${totalDisponivel} células (${atualizadosNaRodada} atualizadas, até ${maiorHorizonte} h)`,
   );
   return {
     status: "ok",
     abortadoPorCota: false,
-    seriesPorPico,
-    seriesAtualizadasPorPico,
+    seriesPorCelula,
+    seriesAtualizadasPorCelula,
     cacheAtualizado,
     atualizadosNaRodada,
   };

@@ -3,21 +3,19 @@
 
 /**
  * Coletor privado em 2 passos do Google DeepMind WeatherNext 3 (`0.1°`, BigQuery REST API v2)
- * destinado exclusivamente ao Data Lake histórico privado (`aresta-clima-historico`, PEA-0035).
+ * destinado exclusivamente ao Data Lake histórico privado (`aresta-clima-historico`, PEA-0035 / PEA-0040).
  *
  * Regras operacionais:
- * - Passo 1 (ping de 1 ponto âncora com `useQueryCache: false`, ~10 MB) só dispara após a janela
- *   mínima (`7h55` em `00/06/12/18Z`, `7h10` nas intermediárias) e valida `horizonte_h >= 360`/`48`.
- * - Passo 2 (`MULTIPOINT` sem `JOIN`, até 2 rodadas do mesmo dia UTC) extrai as 21 métricas com
- *   arredondamento explícito, `inicio_utc = rodada + 1h`, fan-out por célula `0.1°` e checagem
- *   de completude `(célula × rodada)`.
- * - Falhas de credencial, OAuth2 ou HTTP ficam isoladas em `weathernext_3` com detalhe genérico.
+ * - Cobre a união deduplicada em grade `0.10°` (`g0.1:lat,lon`) de picos públicos e pontos
+ *   privados de calibração (filtrados por países restritos) em um único `MULTIPOINT` sem `JOIN`.
+ * - Retorna séries indexadas por `celula_id` (`SerieCelulaPrevisaoR2`, `altitude_modelo_m: null`)
+ *   agrupadas por `rodadaModeloUtc` (`initIso`) para gravação direta em `v2/` e avanço contíguo
+ *   do ponteiro item a item pelo orquestrador.
+ * - Falhas de credencial, OAuth2 ou HTTP ficam isoladas em `weathernext_3` com detalhe genérico
+ *   (jamais interpolando `celula_id` em `saude_fontes`).
  */
 
-import type {
-  RodadaPrevisaoPicoR2,
-  SeriePrevisaoHistoricoR2,
-} from "../../../aresta_api/openapi/generated/ts/clima_dinamico.ts";
+import type { SerieCelulaPrevisaoR2 } from "../../../aresta_api/openapi/generated/ts/clima_dinamico.ts";
 import {
   type InterfaceRelatorSentry,
   relatarErroSentry,
@@ -34,12 +32,16 @@ import {
   parsearNumeroBigQuery,
 } from "./cliente_bigquery_rest.ts";
 import {
-  chaveCelulaGrade0p1,
-  deduplicarCelulasGrade0p1,
   filtrarPicosElegiveisWeatherNext,
   montarLiteralMultipoint,
 } from "./filtro_paises_restritos.ts";
 import { arredondar } from "./geometria_contornos.ts";
+import {
+  type CelulaGradeClima,
+  deduplicarPontosPorGrade,
+  gerarChaveCelula,
+  type PontoGeograficoGrade,
+} from "./grade_celulas_clima.ts";
 import { deslocarDataIso } from "./historico_chuva_cemaden.ts";
 import {
   type GuardaOrcamentoExecucao,
@@ -62,6 +64,7 @@ export const LIMIAR_ALERTA_COTA_BIGQUERY_BYTES = Math.floor(
   0.8 * 1024 * 1024 * 1024 * 1024,
 );
 
+const GRADE_WEATHERNEXT_GRAUS = 0.1;
 const UMA_HORA_MS = 3_600_000;
 const JANELA_PRINCIPAL_MS = (7 * 60 + 55) * 60_000;
 const JANELA_INTERMEDIARIA_MS = (7 * 60 + 10) * 60_000;
@@ -87,8 +90,15 @@ export interface ResultadoCotaMensalBigQuery {
   alertouNestaChamada: boolean;
 }
 
+export interface RodadaColetadaWeatherNextV2 {
+  rodadaModeloUtc: string;
+  coletadoEm: string;
+  previsoesPorCelula: Record<string, SerieCelulaPrevisaoR2>;
+}
+
 export interface OpcoesColetaWeatherNext {
   picos: ReadonlyArray<PicoCoordenada>;
+  pontosCalibracao?: ReadonlyArray<PontoGeograficoGrade>;
   credenciaisJson?: string;
   projectId?: string;
   dataset?: string;
@@ -108,8 +118,8 @@ export interface OpcoesColetaWeatherNext {
 }
 
 export interface ResultadoColetaWeatherNext {
-  rodadasColetadas: RodadaPrevisaoPicoR2[];
-  /** Novo cursor candidato: deve ser persistido pelo orquestrador SOMENTE após `acumular` bem-sucedido. */
+  rodadasColetadas: RodadaColetadaWeatherNextV2[];
+  /** Novo cursor candidato para lacunas puladas ou última rodada coletada (avançar contiguamente por item confirmado no R2). */
   ultimoInitCandidatoUtc: string | null;
   lacunasPuladas: string[];
   bytesCobrados: number;
@@ -149,9 +159,15 @@ function compactarVetorSeNaoVazio(
   return vetor.some((v) => v !== null) ? vetor : undefined;
 }
 
-function calcularDirecaoVentoGraus(u: number | null, v: number | null): number | null {
+function calcularDirecaoVentoGraus(
+  u: number | null,
+  v: number | null,
+): number | null {
   if (u === null || v === null) return null;
-  const graus = arredondar(((Math.atan2(-u, -v) * 180) / Math.PI + 360) % 360, 1);
+  const graus = arredondar(
+    ((Math.atan2(-u, -v) * 180) / Math.PI + 360) % 360,
+    1,
+  );
   return graus === 360 ? 0 : graus;
 }
 
@@ -180,12 +196,13 @@ function converterPaParaHpa(pa: number | null): number | null {
 }
 
 function construirSerieWeatherNextDeStruct(opcoes: {
+  celula: CelulaGradeClima;
   initIso: string;
   coletadoEm: string;
   horizonteAlvo: number;
   nomeFonte: string;
   structArrayBruto: unknown;
-}): SeriePrevisaoHistoricoR2 {
+}): SerieCelulaPrevisaoR2 {
   const n = opcoes.horizonteAlvo;
   const tempC: (number | null)[] = new Array(n).fill(null);
   const tempP10: (number | null)[] = new Array(n).fill(null);
@@ -211,18 +228,26 @@ function construirSerieWeatherNextDeStruct(opcoes: {
   const pressao: (number | null)[] = new Array(n).fill(null);
 
   if (!Array.isArray(opcoes.structArrayBruto)) {
-    throw new Error("Resposta WeatherNext 3 sem array estruturado de passos horários.");
+    throw new Error(
+      "Resposta WeatherNext 3 sem array estruturado de passos horários.",
+    );
   }
-  const lista = opcoes.structArrayBruto as Array<{ v?: { f?: CelulaBigQuery[] } }>;
+  const lista = opcoes.structArrayBruto as Array<
+    { v?: { f?: CelulaBigQuery[] } }
+  >;
 
   for (const item of lista) {
     const f = item?.v?.f;
     if (!Array.isArray(f) || f.length < 24) {
-      throw new Error("Item estruturado malformado na série WeatherNext 3 (< 24 colunas).");
+      throw new Error(
+        "Item estruturado malformado na série WeatherNext 3 (< 24 colunas).",
+      );
     }
     const hora = parsearInteiroNaoNegativoBigQuery(f[0]?.v);
     if (hora === null || hora < 1) {
-      throw new Error("Passo horário inválido (hours < 1 ou nulo) na série WeatherNext 3.");
+      throw new Error(
+        "Passo horário inválido (hours < 1 ou nulo) na série WeatherNext 3.",
+      );
     }
     if (hora > n) continue;
     const idx = hora - 1;
@@ -231,7 +256,9 @@ function construirSerieWeatherNextDeStruct(opcoes: {
     tempP10[idx] = converterKelvinParaCelsius(parsearNumeroBigQuery(f[2]?.v));
     tempP50[idx] = converterKelvinParaCelsius(parsearNumeroBigQuery(f[3]?.v));
     tempP90[idx] = converterKelvinParaCelsius(parsearNumeroBigQuery(f[4]?.v));
-    pontoOrvalho[idx] = converterKelvinParaCelsius(parsearNumeroBigQuery(f[5]?.v));
+    pontoOrvalho[idx] = converterKelvinParaCelsius(
+      parsearNumeroBigQuery(f[5]?.v),
+    );
     chuva[idx] = converterMetrosParaMm(parsearNumeroBigQuery(f[6]?.v));
     chuvaP10[idx] = converterMetrosParaMm(parsearNumeroBigQuery(f[7]?.v));
     chuvaP25[idx] = converterMetrosParaMm(parsearNumeroBigQuery(f[8]?.v));
@@ -255,7 +282,7 @@ function construirSerieWeatherNextDeStruct(opcoes: {
   }
 
   const inicioMs = Date.parse(opcoes.initIso) + UMA_HORA_MS;
-  const serie: SeriePrevisaoHistoricoR2 = {
+  const serie: SerieCelulaPrevisaoR2 = {
     fonte_id: "weathernext_3",
     nome_fonte: opcoes.nomeFonte,
     coletado_em: opcoes.coletadoEm,
@@ -264,10 +291,13 @@ function construirSerieWeatherNextDeStruct(opcoes: {
     passo_horas: 1,
     horizonte_horas: n,
     resolucao_nativa_horas: 1,
+    latitude_celula: opcoes.celula.latitude,
+    longitude_celula: opcoes.celula.longitude,
+    altitude_modelo_m: null,
   };
 
   const atribuirSePresente = (
-    chave: keyof SeriePrevisaoHistoricoR2,
+    chave: keyof SerieCelulaPrevisaoR2,
     vetor: (number | null)[],
   ): void => {
     const compactado = compactarVetorSeNaoVazio(vetor);
@@ -362,7 +392,8 @@ function sanitizarErroWeatherNext(erro: unknown): string {
 }
 
 /**
- * Executa a coleta incremental em 2 passos do WeatherNext 3 no Google BigQuery.
+ * Executa a coleta incremental em 2 passos do WeatherNext 3 no Google BigQuery
+ * cobrindo picos públicos e pontos privados de calibração deduplicados em grade `0.10°`.
  * Nunca propaga exceção ao orquestrador (falha estritamente isolada por fonte).
  */
 export async function coletarPrevisaoWeatherNext(
@@ -386,8 +417,16 @@ export async function coletarPrevisaoWeatherNext(
     );
 
     const picosElegiveis = filtrarPicosElegiveisWeatherNext(opcoes.picos);
-    if (picosElegiveis.length === 0) {
-      opcoes.saude?.registrarSucesso("weathernext_3", "0 picos elegíveis");
+    const calibracaoElegivel = filtrarPicosElegiveisWeatherNext(
+      opcoes.pontosCalibracao ?? [],
+    );
+    const { celulasTodas } = deduplicarPontosPorGrade({
+      picosPublicos: picosElegiveis,
+      pontosCalibracao: calibracaoElegivel,
+      passoGraus: GRADE_WEATHERNEXT_GRAUS,
+    });
+    if (celulasTodas.length === 0) {
+      opcoes.saude?.registrarSucesso("weathernext_3", "0 células elegíveis");
       return {
         rodadasColetadas: [],
         ultimoInitCandidatoUtc: ultimoInitCandidato,
@@ -417,17 +456,24 @@ export async function coletarPrevisaoWeatherNext(
               formatarInitUtcCanonico(pisoAbertoMs - UMA_HORA_MS)
             }`,
           );
-          ultimoInitCandidato = formatarInitUtcCanonico(pisoAbertoMs - UMA_HORA_MS);
+          ultimoInitCandidato = formatarInitUtcCanonico(
+            pisoAbertoMs - UMA_HORA_MS,
+          );
         }
         proximoMs = pisoAbertoMs;
       }
     }
 
     // Atraso > 24 h: salta a lacuna longa de uma vez em vez de avançar 1 h por tick
-    if (possuiCursorAnterior && alvoColdStartMs - proximoMs > LIMITE_SALTO_ATRASO_LONGO_MS) {
+    if (
+      possuiCursorAnterior &&
+      alvoColdStartMs - proximoMs > LIMITE_SALTO_ATRASO_LONGO_MS
+    ) {
       const ultimoPuladoMs = alvoColdStartMs - UMA_HORA_MS;
       lacunasPuladas.push(
-        `${formatarInitUtcCanonico(proximoMs)}..${formatarInitUtcCanonico(ultimoPuladoMs)}`,
+        `${formatarInitUtcCanonico(proximoMs)}..${
+          formatarInitUtcCanonico(ultimoPuladoMs)
+        }`,
       );
       ultimoInitCandidato = formatarInitUtcCanonico(ultimoPuladoMs);
       proximoMs = alvoColdStartMs;
@@ -458,8 +504,8 @@ export async function coletarPrevisaoWeatherNext(
       };
     }
 
-    const { celulas, picosPorCelula } = deduplicarCelulasGrade0p1(picosElegiveis);
-    const celulaAncora = celulas[0];
+    const celulasPorId = new Map(celulasTodas.map((c) => [c.celulaId, c]));
+    const celulaAncora = celulasTodas[0];
     const accessToken = await obterAccessTokenGoogleBigQuery({
       credenciais,
       agora: opcoes.agora,
@@ -493,12 +539,12 @@ export async function coletarPrevisaoWeatherNext(
         {
           name: "lon_ancora",
           parameterType: { type: "FLOAT64" },
-          parameterValue: { value: String(celulaAncora.lon) },
+          parameterValue: { value: String(celulaAncora.longitude) },
         },
         {
           name: "lat_ancora",
           parameterType: { type: "FLOAT64" },
-          parameterValue: { value: String(celulaAncora.lat) },
+          parameterValue: { value: String(celulaAncora.latitude) },
         },
       ],
       useQueryCache: false,
@@ -515,11 +561,15 @@ export async function coletarPrevisaoWeatherNext(
       horizonteH: number;
     }> = [];
     for (const row of resPasso1.rows) {
-      const initBruto = typeof row.f[0]?.v === "string" ? row.f[0].v.trim() : "";
+      const initBruto = typeof row.f[0]?.v === "string"
+        ? row.f[0].v.trim()
+        : "";
       const initMs = Date.parse(initBruto);
       const horizonteH = parsearInteiroNaoNegativoBigQuery(row.f[1]?.v);
       if (!Number.isFinite(initMs) || horizonteH === null) {
-        throw new Error("Linha inválida no Passo 1 WeatherNext 3 (init_time ou horizonte_h).");
+        throw new Error(
+          "Linha inválida no Passo 1 WeatherNext 3 (init_time ou horizonte_h).",
+        );
       }
       disponiveis.push({
         initIso: formatarInitUtcCanonico(initMs),
@@ -569,7 +619,9 @@ export async function coletarPrevisaoWeatherNext(
         ultimoInitCandidato = proximoIso;
       }
       if (lacunasPuladas.length > 0) {
-        const msg = `Lacuna permanente WeatherNext (>12h): ${lacunasPuladas.join(", ")}`;
+        const msg = `Lacuna permanente WeatherNext (>12h): ${
+          lacunasPuladas.join(", ")
+        }`;
         opcoes.saude?.registrarParcial("weathernext_3", msg);
         await reportarLacunaSentry(msg, lacunasPuladas, opcoes);
       } else {
@@ -590,7 +642,9 @@ export async function coletarPrevisaoWeatherNext(
     // Se a primeira rodada completa disponível é posterior a proximoMs, decide entre esperar ou pular lacuna
     if (completas[0].initMs > proximoMs) {
       const primeiraPosterior = completas[0];
-      const janelaPosterior = janelaMinimaMsParaRodada(new Date(primeiraPosterior.initMs));
+      const janelaPosterior = janelaMinimaMsParaRodada(
+        new Date(primeiraPosterior.initMs),
+      );
       const estourou12h =
         agoraMs - (proximoMs + janelaMinimaMs) > LIMITE_LACUNA_PERMANENTE_MS;
       const posteriorMadura =
@@ -636,7 +690,13 @@ export async function coletarPrevisaoWeatherNext(
       )
       ? HORIZONTE_PRINCIPAL_WEATHERNEXT_H
       : HORIZONTE_INTERMEDIARIO_WEATHERNEXT_H;
-    const wktMultipoint = montarLiteralMultipoint(celulas);
+    const wktMultipoint = montarLiteralMultipoint(
+      celulasTodas.map((c) => ({
+        chave: c.celulaId,
+        lat: c.latitude,
+        lon: c.longitude,
+      })),
+    );
 
     // Passo 2: Consulta completa de 21 métricas via MULTIPOINT (sem JOIN)
     const sqlPasso2 = [
@@ -705,7 +765,10 @@ export async function coletarPrevisaoWeatherNext(
     });
     bytesCobrados += resPasso2.totalBytesBilled;
 
-    const previsoesPorInit = new Map<string, Record<string, SeriePrevisaoHistoricoR2>>();
+    const previsoesPorInit = new Map<
+      string,
+      Record<string, SerieCelulaPrevisaoR2>
+    >();
     const celulasRecebidasPorInit = new Map<string, Set<string>>();
     for (const r of selecionadas) {
       previsoesPorInit.set(r.initIso, {});
@@ -713,27 +776,34 @@ export async function coletarPrevisaoWeatherNext(
     }
 
     for (const row of resPasso2.rows) {
-      const initBruto = typeof row.f[0]?.v === "string" ? row.f[0].v.trim() : "";
+      const initBruto = typeof row.f[0]?.v === "string"
+        ? row.f[0].v.trim()
+        : "";
       const initMs = Date.parse(initBruto);
       const lon = parsearNumeroBigQuery(row.f[1]?.v);
       const lat = parsearNumeroBigQuery(row.f[2]?.v);
       if (!Number.isFinite(initMs) || lat === null || lon === null) {
-        throw new Error("Linha malformada no Passo 2 WeatherNext 3 (init_time, lat ou lon).");
+        throw new Error(
+          "Linha malformada no Passo 2 WeatherNext 3 (init_time, lat ou lon).",
+        );
       }
 
       const initIso = formatarInitUtcCanonico(initMs);
-      const mapaPicosRodada = previsoesPorInit.get(initIso);
-      if (!mapaPicosRodada) {
-        throw new Error(`Passo 2 WeatherNext 3 retornou rodada não solicitada: ${initIso}`);
+      const mapaCelulasRodada = previsoesPorInit.get(initIso);
+      if (!mapaCelulasRodada) {
+        throw new Error(
+          `Passo 2 WeatherNext 3 retornou rodada não solicitada: ${initIso}`,
+        );
       }
 
-      const chaveCelula = chaveCelulaGrade0p1(lat, lon);
-      const picosCelula = picosPorCelula.get(chaveCelula);
-      if (!picosCelula) {
-        throw new Error(`Passo 2 WeatherNext 3 retornou célula não solicitada: ${chaveCelula}`);
+      const celulaId = gerarChaveCelula(GRADE_WEATHERNEXT_GRAUS, lat, lon);
+      const celula = celulasPorId.get(celulaId);
+      if (!celula) {
+        throw new Error("Passo 2 WeatherNext 3 retornou célula não solicitada.");
       }
 
       const serie = construirSerieWeatherNextDeStruct({
+        celula,
         initIso,
         coletadoEm,
         horizonteAlvo: horizonteEsperadoParaRodada(new Date(initMs)),
@@ -741,40 +811,42 @@ export async function coletarPrevisaoWeatherNext(
         structArrayBruto: row.f[3]?.v,
       });
 
-      celulasRecebidasPorInit.get(initIso)!.add(chaveCelula);
-      for (const picoId of picosCelula) {
-        mapaPicosRodada[picoId] = serie;
-      }
+      celulasRecebidasPorInit.get(initIso)!.add(celulaId);
+      mapaCelulasRodada[celulaId] = serie;
     }
 
-    const paresFaltantes: string[] = [];
-    const rodadasColetadas: RodadaPrevisaoPicoR2[] = [];
+    let totalParesFaltantes = 0;
+    const rodadasIncompletas = new Set<string>();
+    const rodadasColetadas: RodadaColetadaWeatherNextV2[] = [];
     for (const r of selecionadas) {
       const recebidas = celulasRecebidasPorInit.get(r.initIso)!;
-      for (const celula of celulas) {
-        if (!recebidas.has(celula.chave)) {
-          paresFaltantes.push(`${r.initIso}@${celula.chave}`);
+      for (const celula of celulasTodas) {
+        if (!recebidas.has(celula.celulaId)) {
+          totalParesFaltantes++;
+          rodadasIncompletas.add(r.initIso);
         }
       }
-      const mapaPicos = previsoesPorInit.get(r.initIso)!;
-      if (Object.keys(mapaPicos).length > 0) {
+      const mapaCelulas = previsoesPorInit.get(r.initIso)!;
+      if (Object.keys(mapaCelulas).length > 0) {
         rodadasColetadas.push({
-          coletado_em: coletadoEm,
-          fonte_id: "weathernext_3",
-          previsoes_por_pico: mapaPicos,
+          rodadaModeloUtc: r.initIso,
+          coletadoEm,
+          previsoesPorCelula: mapaCelulas,
         });
       }
     }
 
     if (rodadasColetadas.length === 0) {
-      throw new Error("Consulta completa WeatherNext 3 retornou 0 células elegíveis.");
+      throw new Error(
+        "Consulta completa WeatherNext 3 retornou 0 células elegíveis.",
+      );
     }
 
     ultimoInitCandidato = selecionadas[selecionadas.length - 1].initIso;
 
-    if (paresFaltantes.length > 0) {
+    if (totalParesFaltantes > 0) {
       const msgFaltantes =
-        `WeatherNext 3 retornou incompleto (${paresFaltantes.length} par(es) célula×rodada ausentes).`;
+        `WeatherNext 3 retornou incompleto (${totalParesFaltantes} par(es) célula×rodada ausentes).`;
       await relatarErroSentry(
         new Error(msgFaltantes),
         {
@@ -784,7 +856,10 @@ export async function coletarPrevisaoWeatherNext(
           nivel: "warning",
           fingerprint: ["weathernext-celula-faltante"],
           tags: { fonte: "weathernext_3" },
-          extras: { pares_faltantes: paresFaltantes.slice(0, 20) },
+          extras: {
+            total_pares_faltantes: totalParesFaltantes,
+            rodadas_incompletas: [...rodadasIncompletas],
+          },
         },
         opcoes.relatorSentry,
       );
@@ -798,10 +873,10 @@ export async function coletarPrevisaoWeatherNext(
       );
     }
 
-    if (lacunasPuladas.length > 0 || paresFaltantes.length > 0) {
+    if (lacunasPuladas.length > 0 || totalParesFaltantes > 0) {
       opcoes.saude?.registrarParcial(
         "weathernext_3",
-        `${rodadasColetadas.length} rodadas até ${ultimoInitCandidato} (lacunas=${lacunasPuladas.length}, faltantes=${paresFaltantes.length})`,
+        `${rodadasColetadas.length} rodadas até ${ultimoInitCandidato} (lacunas=${lacunasPuladas.length}, faltantes=${totalParesFaltantes})`,
       );
     } else {
       opcoes.saude?.registrarSucesso(

@@ -17,6 +17,7 @@ import {
   relatarErroSentry,
 } from "../compartilhado/relator_sentry.ts";
 import { arredondar } from "./geometria_contornos.ts";
+import type { PontoGeograficoGrade } from "./grade_celulas_clima.ts";
 import type { RegistroSaudeFontes } from "./saude_fontes.ts";
 import type { PicoCoordenada } from "./tipos_clima.ts";
 
@@ -37,6 +38,8 @@ const FATOR_MH_PARA_MM_15M = 250;
 
 export interface OpcoesColetaPardig {
   picos: ReadonlyArray<PicoCoordenada>;
+  /** Pontos privados de calibração extraídos na mesma descompressão Zstd em mapa separado. */
+  pontosCalibracao?: ReadonlyArray<PontoGeograficoGrade>;
   ultimoQuadroPardigUtc: string | null;
   agora: Date;
   urlBase?: string;
@@ -122,8 +125,12 @@ async function buscarPardigComRetryCurto(
   }
 }
 
+export interface QuadroColetadoPardigV2 extends QuadroPardigObservacaoR2 {
+  precipitacao_mm_por_calibracao: Record<string, number | null>;
+}
+
 export interface ResultadoColetaPardig {
-  quadrosColetados: QuadroPardigObservacaoR2[];
+  quadrosColetados: QuadroColetadoPardigV2[];
   ultimoQuadroPardigUtc: string | null;
   lacunasPuladas: string[];
   houveErroFatal: boolean;
@@ -147,7 +154,7 @@ export function formatarCarimboPardig(instante: Date): string {
  */
 export function extrairPrecipitacaoDeBufferPardig(
   descomprimido: Uint8Array,
-  picos: ReadonlyArray<PicoCoordenada>,
+  picos: ReadonlyArray<PontoGeograficoGrade>,
 ): Record<string, number | null> {
   if (descomprimido.byteLength !== PARDIG_TOTAL_BYTES) {
     throw new Error(
@@ -218,7 +225,7 @@ export async function coletarQuadrosPardig(
   const agoraMs = opcoes.agora.getTime();
   const coletadoEm = opcoes.agora.toISOString();
 
-  const quadrosColetados: QuadroPardigObservacaoR2[] = [];
+  const quadrosColetados: QuadroColetadoPardigV2[] = [];
   const lacunasPuladas: string[] = [];
   let ultimoQuadro = opcoes.ultimoQuadroPardigUtc;
   let proximoMs = calcularProximoQuadroInicialMs(ultimoQuadro, agoraMs);
@@ -282,11 +289,19 @@ export async function coletarQuadrosPardig(
         descomprimido,
         opcoes.picos,
       );
+      const precipitacaoPorCalibracao =
+        opcoes.pontosCalibracao && opcoes.pontosCalibracao.length > 0
+          ? extrairPrecipitacaoDeBufferPardig(
+            descomprimido,
+            opcoes.pontosCalibracao,
+          )
+          : {};
 
       quadrosColetados.push({
         quadro_utc: quadroIso,
         coletado_em: coletadoEm,
         precipitacao_mm_por_pico: precipitacaoPorPico,
+        precipitacao_mm_por_calibracao: precipitacaoPorCalibracao,
       });
       ultimoQuadro = quadroIso;
       proximoMs += PASSO_QUADRO_PARDIG_MS;

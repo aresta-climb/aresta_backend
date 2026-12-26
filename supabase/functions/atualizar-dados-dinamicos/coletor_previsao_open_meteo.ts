@@ -2,23 +2,23 @@
 // SPDX-License-Identifier: MPL-2.0
 
 /**
- * Coletor de previsões horárias (120 h, UTC) dos 6 modelos determinísticos globais via Open-Meteo
- * em lotes multi-coordenadas sequenciais (até 50 picos por requisição, preservando `elevation`
- * individual por pico e ausências sem zeros sintéticos), com suporte a proxy dedicado + fallback
- * direto explícito reportado ao Sentry.
+ * Coletor de previsões horárias (horizonte nativo, UTC) dos 6 modelos determinísticos globais
+ * via Open-Meteo deduplicados por célula da grade espacial nativa (até 50 células por requisição,
+ * sem `elevation` individual, capturando `elevation` retornado pela API em `altitude_modelo_m`),
+ * com suporte a proxy dedicado + fallback direto explícito reportado ao Sentry.
  */
 
-import type { SeriePrevisaoHistoricoR2 } from "../../../aresta_api/openapi/generated/ts/clima_dinamico.ts";
+import type { SerieCelulaPrevisaoR2 } from "../../../aresta_api/openapi/generated/ts/clima_dinamico.ts";
 import {
   type InterfaceRelatorSentry,
   relatarErroSentry,
 } from "../compartilhado/relator_sentry.ts";
+import type { CelulaGradeClima } from "./grade_celulas_clima.ts";
 import {
   type IdFonteOpenMeteo,
   obterDefinicaoFonte,
 } from "./registro_fontes_clima.ts";
 import type { RegistroSaudeFontes } from "./saude_fontes.ts";
-import type { PicoCoordenada } from "./tipos_clima.ts";
 
 export const URL_BASE_OPEN_METEO = "https://api.open-meteo.com/v1/forecast";
 export const TAMANHO_LOTE_OPEN_METEO_PADRAO = 50;
@@ -42,8 +42,7 @@ const VARIAVEIS_HORARIAS_BASE = [
 
 export interface OpcoesColetaOpenMeteo {
   fonteId: IdFonteOpenMeteo;
-  picos: ReadonlyArray<PicoCoordenada>;
-  altitudesPorPico?: Readonly<Record<string, number | null>>;
+  celulas: ReadonlyArray<CelulaGradeClima>;
   agora: Date;
   urlBase?: string;
   /** URL opcional do proxy reverso dedicado na VM GCP (ex.: `https://open-meteo-proxy.arestaclimb.com/v1/forecast`). */
@@ -54,7 +53,7 @@ export interface OpcoesColetaOpenMeteo {
   cfAccessClientId?: string;
   /** Client Secret opcional de Cloudflare Access Service Token para Zero Trust no proxy. */
   cfAccessClientSecret?: string;
-  /** Máximo de picos por requisição multi-coordenadas sequencial (padrão `50`). */
+  /** Máximo de células por requisição multi-coordenadas sequencial (padrão `50`). */
   tamanhoLote?: number;
   saude?: RegistroSaudeFontes;
   timeoutMs?: number;
@@ -67,15 +66,10 @@ export interface OpcoesColetaOpenMeteo {
 export interface ResultadoColetaOpenMeteo {
   status: "ok" | "parcial" | "falha";
   abortadoPorCota: boolean;
-  seriesPorPico: Record<string, SeriePrevisaoHistoricoR2>;
+  seriesPorCelula: Record<string, SerieCelulaPrevisaoR2>;
   erroResumo?: string;
   retryAfterSegundos?: number;
   usouFallbackDireto?: boolean;
-}
-
-interface ItemLoteOpenMeteo {
-  pico: PicoCoordenada;
-  altitudeArredondada: number | null;
 }
 
 function normalizarTimestampIsoUtc(bruto: string): string {
@@ -143,42 +137,30 @@ async function extrairMotivoErroHttp(resp: Response): Promise<string> {
   }
 }
 
-function fatiarLotesOpenMeteo(
-  picos: ReadonlyArray<PicoCoordenada>,
-  altitudesPorPico: Readonly<Record<string, number | null>> | undefined,
+function fatiarLotesCelulas(
+  celulas: ReadonlyArray<CelulaGradeClima>,
   tamanhoLote: number,
-): ItemLoteOpenMeteo[][] {
-  const comAltitude: ItemLoteOpenMeteo[] = [];
-  const semAltitude: ItemLoteOpenMeteo[] = [];
-  for (const pico of picos) {
-    const alt = altitudesPorPico?.[pico.id];
-    if (typeof alt === "number" && Number.isFinite(alt)) {
-      comAltitude.push({ pico, altitudeArredondada: Math.round(alt) });
-    } else {
-      semAltitude.push({ pico, altitudeArredondada: null });
-    }
-  }
-  const lotes: ItemLoteOpenMeteo[][] = [];
-  for (const grupo of [comAltitude, semAltitude]) {
-    for (let i = 0; i < grupo.length; i += tamanhoLote) {
-      lotes.push(grupo.slice(i, i + tamanhoLote));
-    }
+): CelulaGradeClima[][] {
+  const lotes: CelulaGradeClima[][] = [];
+  for (let i = 0; i < celulas.length; i += tamanhoLote) {
+    lotes.push(celulas.slice(i, i + tamanhoLote));
   }
   return lotes;
 }
 
 /**
- * Coleta as séries horárias de 120 h de um modelo Open-Meteo em lotes multi-coordenadas sequenciais.
- * Em `HTTP 429` ou `HTTP 403` (direto), lê `reason` e `Retry-After` e interrompe imediatamente.
- * Quando `urlProxy` está configurada e o proxy falha (rede/timeout/HTTP != 200 exceto 429), reporta
- * imediatamente ao Sentry e executa fallback explícito direto contra `urlBase`.
+ * Coleta as séries horárias de um modelo Open-Meteo por células deduplicadas na grade nativa.
+ * Não envia `elevation` individual; registra a altitude da grade devolvida em `altitude_modelo_m`.
+ * Nunca interpola `celula_id` nem coordenadas em mensagens de erro de `saude_fontes`.
  */
 export async function coletarPrevisaoOpenMeteo(
   opcoes: OpcoesColetaOpenMeteo,
 ): Promise<ResultadoColetaOpenMeteo> {
   const def = obterDefinicaoFonte(opcoes.fonteId);
   if (!def || !def.modeloOpenMeteo || !def.horizonteHoras) {
-    throw new Error(`Fonte Open-Meteo desconhecida ou sem horizonteHoras: ${opcoes.fonteId}`);
+    throw new Error(
+      `Fonte Open-Meteo desconhecida ou sem horizonteHoras: ${opcoes.fonteId}`,
+    );
   }
   const urlBase = (opcoes.urlBase ?? URL_BASE_OPEN_METEO).replace(/\?+$/, "");
   const urlProxy = opcoes.urlProxy?.trim()
@@ -200,12 +182,8 @@ export async function coletarPrevisaoOpenMeteo(
   const coletadoEm = opcoes.agora.toISOString();
   const agoraMs = opcoes.agora.getTime();
 
-  const lotes = fatiarLotesOpenMeteo(
-    opcoes.picos,
-    opcoes.altitudesPorPico,
-    tamanhoLote,
-  );
-  const seriesPorPico: Record<string, SeriePrevisaoHistoricoR2> = {};
+  const lotes = fatiarLotesCelulas(opcoes.celulas, tamanhoLote);
+  const seriesPorCelula: Record<string, SerieCelulaPrevisaoR2> = {};
   let falhas = 0;
   let abortadoPorCota = false;
   let ultimoErro = "";
@@ -293,19 +271,13 @@ export async function coletarPrevisaoOpenMeteo(
   for (const lote of lotes) {
     if (abortadoPorCota) break;
     const params = new URLSearchParams({
-      latitude: lote.map((i) => String(i.pico.latitude)).join(","),
-      longitude: lote.map((i) => String(i.pico.longitude)).join(","),
+      latitude: lote.map((c) => String(c.latitude)).join(","),
+      longitude: lote.map((c) => String(c.longitude)).join(","),
       hourly: variaveis.join(","),
       models: def.modeloOpenMeteo,
       forecast_hours: String(horizonteAlvo),
       timezone: "GMT",
     });
-    if (lote[0].altitudeArredondada !== null) {
-      params.set(
-        "elevation",
-        lote.map((i) => String(i.altitudeArredondada)).join(","),
-      );
-    }
 
     try {
       const resp = await requisitarComFallbackProxy(params.toString());
@@ -330,26 +302,32 @@ export async function coletarPrevisaoOpenMeteo(
       const json = await resp.json();
       const listaRespostas = (
         Array.isArray(json) ? json : [json]
-      ) as Array<{ hourly?: Record<string, unknown> }>;
+      ) as Array<{ elevation?: unknown; hourly?: Record<string, unknown> }>;
       if (listaRespostas.length !== lote.length) {
         throw new Error(
-          `Resposta Open-Meteo com ${listaRespostas.length} itens para lote de ${lote.length} picos`,
+          `Resposta Open-Meteo com ${listaRespostas.length} itens para lote de ${lote.length} células`,
         );
       }
 
       for (let idxItem = 0; idxItem < lote.length; idxItem++) {
-        const pico = lote[idxItem].pico;
-        const hourly = listaRespostas[idxItem]?.hourly;
+        const celula = lote[idxItem];
+        const itemResp = listaRespostas[idxItem];
+        const hourly = itemResp?.hourly;
         const tempos = hourly?.time;
         if (!hourly || !Array.isArray(tempos) || tempos.length === 0) {
           throw new Error(
-            `Resposta Open-Meteo sem série hourly.time para ${pico.id}`,
+            `Resposta Open-Meteo sem série hourly.time no item ${idxItem} do lote`,
           );
         }
 
+        const altitudeModeloM =
+          typeof itemResp?.elevation === "number" &&
+            Number.isFinite(itemResp.elevation)
+            ? itemResp.elevation
+            : null;
         const horizonte = Math.min(horizonteAlvo, tempos.length);
-        const serie: SeriePrevisaoHistoricoR2 = {
-          fonte_id: def.fonteId,
+        const serie: SerieCelulaPrevisaoR2 = {
+          fonte_id: opcoes.fonteId,
           nome_fonte: def.nomeFonte,
           coletado_em: coletadoEm,
           // Open-Meteo /v1/forecast não informa o instante de inicialização da rodada (Princípio XI).
@@ -358,6 +336,9 @@ export async function coletarPrevisaoOpenMeteo(
           passo_horas: 1,
           horizonte_horas: horizonte,
           resolucao_nativa_horas: def.resolucaoNativaHoras,
+          latitude_celula: celula.latitude,
+          longitude_celula: celula.longitude,
+          altitude_modelo_m: altitudeModeloM,
         };
 
         const tempC = extrairVetorNumericoOpcional(
@@ -451,7 +432,7 @@ export async function coletarPrevisaoOpenMeteo(
         if (pressao) serie.pressao_nivel_mar_hpa = pressao;
         if (uv) serie.indice_uv = uv;
 
-        seriesPorPico[pico.id] = serie;
+        seriesPorCelula[celula.celulaId] = serie;
       }
     } catch (erro) {
       falhas += lote.length;
@@ -459,40 +440,40 @@ export async function coletarPrevisaoOpenMeteo(
     }
   }
 
-  const coletados = Object.keys(seriesPorPico).length;
+  const coletados = Object.keys(seriesPorCelula).length;
   if (abortadoPorCota || coletados === 0) {
-    const detalhe = ultimoErro || "Nenhum pico coletado";
+    const detalhe = ultimoErro || "Nenhuma célula coletada";
     opcoes.saude?.registrarFalha(def.fonteId, detalhe);
     return {
       status: "falha",
       abortadoPorCota,
-      seriesPorPico,
+      seriesPorCelula,
       erroResumo: detalhe,
       ...(retryAfterSegundos !== undefined ? { retryAfterSegundos } : {}),
       ...(usouFallbackDireto ? { usouFallbackDireto } : {}),
     };
   }
   if (falhas > 0) {
-    const detalhe = `${coletados}/${opcoes.picos.length} picos coletados (${ultimoErro})`;
+    const detalhe = `${coletados}/${opcoes.celulas.length} células coletadas (${ultimoErro})`;
     opcoes.saude?.registrarParcial(def.fonteId, detalhe);
     return {
       status: "parcial",
       abortadoPorCota: false,
-      seriesPorPico,
+      seriesPorCelula,
       erroResumo: detalhe,
       ...(usouFallbackDireto ? { usouFallbackDireto } : {}),
     };
   }
   opcoes.saude?.registrarSucesso(
     def.fonteId,
-    `${coletados} picos (${horizonteAlvo} h, ${lotes.length} lote${lotes.length > 1 ? "s" : ""})${
+    `${coletados} células (${horizonteAlvo} h, ${lotes.length} lote${lotes.length > 1 ? "s" : ""})${
       usouFallbackDireto ? " [fallback direto]" : ""
     }`,
   );
   return {
     status: "ok",
     abortadoPorCota: false,
-    seriesPorPico,
+    seriesPorCelula,
     ...(usouFallbackDireto ? { usouFallbackDireto } : {}),
   };
 }

@@ -17,10 +17,12 @@ import {
   type EstacaoPluviometricaCemaden,
   interpolarChuvaPluviometrosCemaden,
 } from "./pluviometros_cemaden.ts";
+import type { PontoGeograficoGrade } from "./grade_celulas_clima.ts";
 import {
   amostrarRadarComCobertura,
   amostrarTaxaRadarMmHora,
   carregarMetadadosRadarRainViewer,
+  carregarMosaicoRadarParaPontos,
   carregarMosaicoRadarRegiao,
   type DiagnosticoMosaicoRadar,
 } from "./radar_chuva_rainviewer.ts";
@@ -42,11 +44,17 @@ export interface OpcoesColetaContornosChuva {
   estacoesCemaden?: ReadonlyArray<EstacaoPluviometricaCemaden>;
   /** Registro de saúde das fontes; falhas de radar ficam gravadas no snapshot sob `"rainviewer"`. */
   saude?: RegistroSaudeFontes;
-  /** Mapa opcional preenchido com a amostra de radar por pico para o Data Lake privado (PEA-0017). */
+  /** Mapa opcional preenchido com a amostra de radar por pico para o Data Lake privado (PEA-0017 / PEA-0040). */
   observacoesRadarPorPico?: Record<string, ObservacaoRadarPicoR2>;
+  /** Pontos privados de calibração amostrados pontualmente no radar sem gerar regiões/bolhas públicas. */
+  pontosCalibracao?: ReadonlyArray<PontoGeograficoGrade>;
+  /** Mapa opcional preenchido com a amostra de radar por ponto privado (`v2/calibracao/observacoes/tempo_real/`). */
+  observacoesRadarPorPontoCalibracao?: Record<string, ObservacaoRadarPicoR2>;
   /** Timeout HTTP por requisição ao RainViewer (padrão `8_000 ms`). */
   timeoutMs?: number;
 }
+
+const MARGEM_PREFILTRO_CEMADEN_GRAUS = 0.20;
 
 /**
  * Extrai contornos vetoriais de chuva ao vivo exclusivamente a partir de observações físicas
@@ -140,7 +148,7 @@ export async function coletarContornosChuvaAoVivo(
     const meioPassoLat = passoLat * 0.5;
     const meioPassoLon = passoLon * 0.5;
 
-    if (opcoes.observacoesRadarPorPico) {
+    if (opcoes.observacoesRadarPorPico && mosaicoRadar) {
       for (const pico of picos) {
         if (
           pico.latitude < regiao.minLat ||
@@ -150,39 +158,38 @@ export async function coletarContornosChuvaAoVivo(
         ) {
           continue;
         }
-        if (mosaicoRadar) {
-          const amostra = amostrarRadarComCobertura(
-            mosaicoRadar,
-            pico.latitude,
-            pico.longitude,
-            meioPassoLat,
-            meioPassoLon,
-          );
-          opcoes.observacoesRadarPorPico[pico.id] = {
-            coberto: amostra.cobertoPorRadar,
-            baixa_altitude: amostra.coberturaBaixaAltitude,
-            taxa_mm_h: amostra.cobertoPorRadar ? arredondar(amostra.mmHora, 2) : null,
-            deslocamento_rumo_graus: null,
-            deslocamento_kmh: null,
-          };
-        } else if (!opcoes.observacoesRadarPorPico[pico.id]) {
-          opcoes.observacoesRadarPorPico[pico.id] = {
-            coberto: false,
-            baixa_altitude: false,
-            taxa_mm_h: null,
-            deslocamento_rumo_graus: null,
-            deslocamento_kmh: null,
-          };
-        }
+        const amostra = amostrarRadarComCobertura(
+          mosaicoRadar,
+          pico.latitude,
+          pico.longitude,
+          meioPassoLat,
+          meioPassoLon,
+        );
+        opcoes.observacoesRadarPorPico[pico.id] = {
+          coberto: amostra.cobertoPorRadar,
+          baixa_altitude: amostra.coberturaBaixaAltitude,
+          taxa_mm_h: amostra.cobertoPorRadar ? arredondar(amostra.mmHora, 2) : null,
+          deslocamento_rumo_graus: null,
+          deslocamento_kmh: null,
+        };
       }
     }
+
+    // Pré-filtragem espacial de estações CEMADEN pelo bounding-box da região (± 0,20° > raio IDW 0,16°)
+    const estacoesDaRegiao = estacoesCemaden.filter(
+      (e) =>
+        e.latitude >= regiao.minLat - MARGEM_PREFILTRO_CEMADEN_GRAUS &&
+        e.latitude <= regiao.maxLat + MARGEM_PREFILTRO_CEMADEN_GRAUS &&
+        e.longitude >= regiao.minLon - MARGEM_PREFILTRO_CEMADEN_GRAUS &&
+        e.longitude <= regiao.maxLon + MARGEM_PREFILTRO_CEMADEN_GRAUS,
+    );
 
     for (let r = 1; r <= rowsInt; r++) {
       const lat = latsGrade[r];
       for (let c = 1; c <= colsInt; c++) {
         const lon = lonsGrade[c];
         const mmPluviometroSolo = interpolarChuvaPluviometrosCemaden(
-          estacoesCemaden,
+          estacoesDaRegiao,
           lat,
           lon,
         );
@@ -369,8 +376,11 @@ export async function coletarContornosChuvaAoVivo(
     }
   }
 
+  const falhaTotalRadar = !metadadosRadar ||
+    (diagAtual.totalRadar > 0 && diagAtual.falhasRadar === diagAtual.totalRadar);
+
   if (metadadosRadar && saude) {
-    if (diagAtual.totalRadar > 0 && diagAtual.falhasRadar === diagAtual.totalRadar) {
+    if (falhaTotalRadar) {
       saude.registrarFalha(
         "rainviewer",
         `todos os ${diagAtual.totalRadar} tiles de radar falharam`,
@@ -418,6 +428,10 @@ export async function coletarContornosChuvaAoVivo(
     ...item.bolha,
   }));
 
+  if (falhaTotalRadar) {
+    return bolhasFinais;
+  }
+
   if (opcoes.observacoesRadarPorPico) {
     for (const pico of picos) {
       const obs = opcoes.observacoesRadarPorPico[pico.id];
@@ -430,6 +444,45 @@ export async function coletarContornosChuvaAoVivo(
       if (bolhaComVetor) {
         obs.deslocamento_rumo_graus = bolhaComVetor.deslocamento_rumo_graus ?? null;
         obs.deslocamento_kmh = bolhaComVetor.deslocamento_kmh ?? null;
+      }
+    }
+  }
+
+  // Amostragem pontual para pontos privados de calibração (reaproveita cache + baixa apenas tiles ausentes)
+  if (
+    metadadosRadar &&
+    opcoes.pontosCalibracao &&
+    opcoes.pontosCalibracao.length > 0 &&
+    opcoes.observacoesRadarPorPontoCalibracao
+  ) {
+    const mosaicoCal = await carregarMosaicoRadarParaPontos(
+      metadadosRadar,
+      opcoes.pontosCalibracao,
+      cacheTilesRadar,
+      cacheCoberturaRadar,
+      { timeoutMs: opcoes.timeoutMs },
+    );
+    if (mosaicoCal) {
+      for (const ponto of opcoes.pontosCalibracao) {
+        const amostra = amostrarRadarComCobertura(
+          mosaicoCal,
+          ponto.latitude,
+          ponto.longitude,
+          0.0375,
+          0.0375,
+        );
+        const bolhaComVetor = bolhasFinais.find(
+          (b) =>
+            b.fonte_deslocamento === "radar" &&
+            pontoEmPoligono(ponto.longitude, ponto.latitude, b.contorno_externo),
+        );
+        opcoes.observacoesRadarPorPontoCalibracao[ponto.id] = {
+          coberto: amostra.cobertoPorRadar,
+          baixa_altitude: amostra.coberturaBaixaAltitude,
+          taxa_mm_h: amostra.cobertoPorRadar ? arredondar(amostra.mmHora, 2) : null,
+          deslocamento_rumo_graus: bolhaComVetor?.deslocamento_rumo_graus ?? null,
+          deslocamento_kmh: bolhaComVetor?.deslocamento_kmh ?? null,
+        };
       }
     }
   }

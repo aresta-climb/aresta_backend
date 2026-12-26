@@ -7,7 +7,7 @@
  * de coordenadas na grade de `0.1°` para consultas `MULTIPOINT` no BigQuery.
  */
 
-import type { PicoCoordenada } from "./tipos_clima.ts";
+import type { PontoGeograficoGrade } from "./grade_celulas_clima.ts";
 
 interface CaixaGeografica {
   latMin: number;
@@ -46,8 +46,8 @@ export interface ResultadoDeduplicacaoCelulas {
   picosPorCelula: Map<string, string[]>;
 }
 
-/** Verifica se o pico pertence a um país restrito por prefixo ISO ou caixa geográfica conservadora. */
-export function ehPicoEmPaisRestrito(pico: PicoCoordenada): boolean {
+/** Verifica se o ponto pertence a um país restrito por prefixo ISO ou caixa geográfica conservadora. */
+export function ehPicoEmPaisRestrito(pico: PontoGeograficoGrade): boolean {
   const idNormalizado = pico.id.trim().toLowerCase();
   if (PREFIXOS_ISO_RESTRITOS.some((prefixo) => idNormalizado.startsWith(prefixo))) {
     return true;
@@ -61,10 +61,10 @@ export function ehPicoEmPaisRestrito(pico: PicoCoordenada): boolean {
   );
 }
 
-/** Retorna apenas os picos elegíveis para consulta ao WeatherNext 3 (excluindo países restritos). */
-export function filtrarPicosElegiveisWeatherNext(
-  picos: ReadonlyArray<PicoCoordenada>,
-): PicoCoordenada[] {
+/** Retorna apenas os pontos elegíveis para consulta ao WeatherNext 3 (excluindo países restritos). */
+export function filtrarPicosElegiveisWeatherNext<
+  T extends PontoGeograficoGrade,
+>(picos: ReadonlyArray<T>): T[] {
   return picos.filter((pico) => !ehPicoEmPaisRestrito(pico));
 }
 
@@ -86,7 +86,7 @@ export function chaveCelulaGrade0p1(lat: number, lon: number): string {
  * mantendo o mapeamento ordenado `chaveCelula -> pico_id[]` para fan-out da série.
  */
 export function deduplicarCelulasGrade0p1(
-  picos: ReadonlyArray<PicoCoordenada>,
+  picos: ReadonlyArray<PontoGeograficoGrade>,
 ): ResultadoDeduplicacaoCelulas {
   const picosPorCelula = new Map<string, string[]>();
   const celulasPorChave = new Map<string, CelulaGrade0p1>();

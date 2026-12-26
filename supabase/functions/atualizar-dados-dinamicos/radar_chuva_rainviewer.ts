@@ -99,6 +99,75 @@ export async function carregarMetadadosRadarRainViewer(
   }
 }
 
+async function baixarTilesPendentesRadar(
+  meta: MetadadosRadarAoVivo,
+  chavesRadarPendentes: ReadonlyArray<{ chave: string; tx: number; ty: number }>,
+  chavesCovPendentes: ReadonlyArray<{ chave: string; tx: number; ty: number }>,
+  cacheCompartilhado: Map<string, Float32Array>,
+  cacheCoberturaCompartilhado: Map<string, Uint8Array>,
+  opcoes: {
+    caminhoQuadro: string;
+    timeoutMs: number;
+    diagnostico?: DiagnosticoMosaicoRadar;
+  },
+): Promise<void> {
+  const z = ZOOM_RADAR_RAINVIEWER;
+  const zCov = ZOOM_MASCARA_COBERTURA_RADAR;
+  let falhasRadar = 0;
+  let falhasCobertura = 0;
+
+  const tarefasDownload: Array<() => Promise<void>> = [
+    ...chavesRadarPendentes.map(({ chave, tx, ty }) => async () => {
+      try {
+        const url = `${meta.host}${opcoes.caminhoQuadro}/256/${z}/${tx}/${ty}/2/1_0.png`;
+        const resp = await fetch(url, {
+          headers: { "User-Agent": "ArestaSupabaseClimaSync/2.4" },
+          signal: AbortSignal.timeout(opcoes.timeoutMs),
+        });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const bytes = new Uint8Array(await resp.arrayBuffer());
+        const gradeMm = await decodificarPngRadarParaMmHora(bytes);
+        cacheCompartilhado.set(chave, gradeMm);
+      } catch (_) {
+        falhasRadar++;
+      }
+    }),
+    ...chavesCovPendentes.map(({ chave, tx, ty }) => async () => {
+      try {
+        const url = `${meta.host}/v2/coverage/0/256/${zCov}/${tx}/${ty}/0/0_0.png`;
+        const resp = await fetch(url, {
+          headers: { "User-Agent": "ArestaSupabaseClimaSync/2.4" },
+          signal: AbortSignal.timeout(opcoes.timeoutMs),
+        });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const bytes = new Uint8Array(await resp.arrayBuffer());
+        const alfa = await decodificarPngMascaraAlfa256(bytes);
+        if (!alfa) throw new Error("PNG de cobertura inválido");
+        cacheCoberturaCompartilhado.set(chave, alfa);
+      } catch (_) {
+        falhasCobertura++;
+      }
+    }),
+  ];
+
+  let idxTarefa = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(12, tarefasDownload.length) }, async () => {
+      while (idxTarefa < tarefasDownload.length) {
+        const executar = tarefasDownload[idxTarefa++];
+        await executar();
+      }
+    }),
+  );
+
+  if (opcoes.diagnostico) {
+    opcoes.diagnostico.totalRadar += chavesRadarPendentes.length;
+    opcoes.diagnostico.falhasRadar += falhasRadar;
+    opcoes.diagnostico.totalCobertura += chavesCovPendentes.length;
+    opcoes.diagnostico.falhasCobertura += falhasCobertura;
+  }
+}
+
 /**
  * Baixa e decodifica com concorrência controlada os tiles de refletividade `z=7` (`~1,1 km/px`)
  * e a máscara leve `z=5` de cobertura física das estações de radar (`DECEA/REDEMET` + `CEMADEN`).
@@ -151,59 +220,91 @@ export async function carregarMosaicoRadarRegiao(
     }
   }
 
-  let falhasRadar = 0;
-  let falhasCobertura = 0;
-  const tarefasDownload: Array<() => Promise<void>> = [
-    ...chavesRadarPendentes.map(({ chave, tx, ty }) => async () => {
-      try {
-        const url = `${meta.host}${caminhoQuadro}/256/${z}/${tx}/${ty}/2/1_0.png`;
-        const resp = await fetch(url, {
-          headers: { "User-Agent": "ArestaSupabaseClimaSync/2.4" },
-          signal: AbortSignal.timeout(timeoutMs),
-        });
-        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-        const bytes = new Uint8Array(await resp.arrayBuffer());
-        const gradeMm = await decodificarPngRadarParaMmHora(bytes);
-        cacheCompartilhado.set(chave, gradeMm);
-      } catch (_) {
-        // Tile ausente vira "sem dado" (não "seco") na amostragem; a falha é contabilizada abaixo
-        falhasRadar++;
-      }
-    }),
-    ...chavesCovPendentes.map(({ chave, tx, ty }) => async () => {
-      try {
-        const url = `${meta.host}/v2/coverage/0/256/${zCov}/${tx}/${ty}/0/0_0.png`;
-        const resp = await fetch(url, {
-          headers: { "User-Agent": "ArestaSupabaseClimaSync/2.4" },
-          signal: AbortSignal.timeout(timeoutMs),
-        });
-        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-        const bytes = new Uint8Array(await resp.arrayBuffer());
-        const alfa = await decodificarPngMascaraAlfa256(bytes);
-        if (!alfa) throw new Error("PNG de cobertura inválido");
-        cacheCoberturaCompartilhado.set(chave, alfa);
-      } catch (_) {
-        falhasCobertura++;
-      }
-    }),
-  ];
-
-  let idxTarefa = 0;
-  await Promise.all(
-    Array.from({ length: Math.min(12, tarefasDownload.length) }, async () => {
-      while (idxTarefa < tarefasDownload.length) {
-        const executar = tarefasDownload[idxTarefa++];
-        await executar();
-      }
-    }),
+  await baixarTilesPendentesRadar(
+    meta,
+    chavesRadarPendentes,
+    chavesCovPendentes,
+    cacheCompartilhado,
+    cacheCoberturaCompartilhado,
+    { caminhoQuadro, timeoutMs, diagnostico: opcoes.diagnostico },
   );
 
-  if (opcoes.diagnostico) {
-    opcoes.diagnostico.totalRadar += chavesRadarPendentes.length;
-    opcoes.diagnostico.falhasRadar += falhasRadar;
-    opcoes.diagnostico.totalCobertura += chavesCovPendentes.length;
-    opcoes.diagnostico.falhasCobertura += falhasCobertura;
+  if (cacheCompartilhado.size === 0) return null;
+  return {
+    zoom: z,
+    zoomCobertura: zCov,
+    tilesMmHora: cacheCompartilhado,
+    tilesCoberturaAlfa: cacheCoberturaCompartilhado,
+  };
+}
+
+/**
+ * Baixa pontualmente apenas os tiles `(z=7, tx, ty)` e `(z=5, cx, cy)` ausentes do cache
+ * para amostrar pontos privados de calibração fora das regiões sinóticas públicas, sem
+ * gerar bolhas públicas nem baixar grades regionais desnecessárias.
+ */
+export async function carregarMosaicoRadarParaPontos(
+  meta: MetadadosRadarAoVivo,
+  pontos: ReadonlyArray<{ latitude: number; longitude: number }>,
+  cacheCompartilhado: Map<string, Float32Array>,
+  cacheCoberturaCompartilhado: Map<string, Uint8Array> = new Map(),
+  opcoes: {
+    caminhoQuadro?: string;
+    timeoutMs?: number;
+  } = {},
+): Promise<MosaicoRadarRegiao | null> {
+  if (pontos.length === 0) return null;
+  const caminhoQuadro = opcoes.caminhoQuadro ?? meta.caminhoQuadroAtual;
+  const timeoutMs = opcoes.timeoutMs ?? TIMEOUT_RADAR_RAINVIEWER_MS;
+  const z = ZOOM_RADAR_RAINVIEWER;
+  const maxTile = (1 << z) - 1;
+  const zCov = ZOOM_MASCARA_COBERTURA_RADAR;
+  const maxCov = (1 << zCov) - 1;
+
+  const radarVistos = new Set<string>();
+  const chavesRadarPendentes: Array<{ chave: string; tx: number; ty: number }> =
+    [];
+  const covVistos = new Set<string>();
+  const chavesCovPendentes: Array<{ chave: string; tx: number; ty: number }> = [];
+
+  for (const pt of pontos) {
+    const txMin = Math.max(0, Math.min(maxTile, lonParaTileX(pt.longitude - 0.02, z)));
+    const txMax = Math.max(0, Math.min(maxTile, lonParaTileX(pt.longitude + 0.02, z)));
+    const tyMin = Math.max(0, Math.min(maxTile, latParaTileY(pt.latitude + 0.02, z)));
+    const tyMax = Math.max(0, Math.min(maxTile, latParaTileY(pt.latitude - 0.02, z)));
+    for (let ty = tyMin; ty <= tyMax; ty++) {
+      for (let tx = txMin; tx <= txMax; tx++) {
+        const chave = `${z}/${tx}/${ty}`;
+        if (!cacheCompartilhado.has(chave) && !radarVistos.has(chave)) {
+          radarVistos.add(chave);
+          chavesRadarPendentes.push({ chave, tx, ty });
+        }
+      }
+    }
+
+    const cxMin = Math.max(0, Math.min(maxCov, lonParaTileX(pt.longitude - 0.34, zCov)));
+    const cxMax = Math.max(0, Math.min(maxCov, lonParaTileX(pt.longitude + 0.34, zCov)));
+    const cyMin = Math.max(0, Math.min(maxCov, latParaTileY(pt.latitude + 0.34, zCov)));
+    const cyMax = Math.max(0, Math.min(maxCov, latParaTileY(pt.latitude - 0.34, zCov)));
+    for (let ty = cyMin; ty <= cyMax; ty++) {
+      for (let tx = cxMin; tx <= cxMax; tx++) {
+        const chave = `${zCov}/${tx}/${ty}`;
+        if (!cacheCoberturaCompartilhado.has(chave) && !covVistos.has(chave)) {
+          covVistos.add(chave);
+          chavesCovPendentes.push({ chave, tx, ty });
+        }
+      }
+    }
   }
+
+  await baixarTilesPendentesRadar(
+    meta,
+    chavesRadarPendentes,
+    chavesCovPendentes,
+    cacheCompartilhado,
+    cacheCoberturaCompartilhado,
+    { caminhoQuadro, timeoutMs },
+  );
 
   if (cacheCompartilhado.size === 0) return null;
   return {

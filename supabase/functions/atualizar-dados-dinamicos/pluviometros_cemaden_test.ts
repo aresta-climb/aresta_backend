@@ -10,6 +10,7 @@ import {
   calcularHashPicosCemaden,
   coletarPluviometrosCemadenAoVivo,
   interpolarChuvaPluviometrosCemaden,
+  UFS_BRASIL_27,
 } from "./pluviometros_cemaden.ts";
 import { RegistroSaudeFontes } from "./saude_fontes.ts";
 import { coletarContornosChuvaAoVivo } from "./fusao_contornos_chuva.ts";
@@ -433,9 +434,10 @@ test(
 );
 
 test(
-  "Pluviômetros CEMADEN: acc24hr ausente vira null (nunca 0 mm), falha total retorna cadastro desconhecido e picos fora das UFs não consultam a rede",
+  "Pluviômetros CEMADEN: coleta sempre todas as 27 UFs, extrai os 9 acumulados preservando null, inclui inativas em cadastroCompletoNacional e retorna UFS_BRASIL_27 em falha total",
   async () => {
     let falhar = false;
+    const ufsConsultadas = new Set<string>();
     const servidor = http.createServer((req, res) => {
       const u = new URL(req.url ?? "/", "http://127.0.0.1");
       if (falhar) {
@@ -447,30 +449,60 @@ test(
         res.end(
           "estacoes(" +
             JSON.stringify([{
-              estacao: [{
-                idestacao: 3064,
-                uf: "MG",
-                nomeestacao: "Cipó",
-                latitude: -19.37,
-                longitude: -43.62,
-                status: 0,
-              }],
+              estacao: [
+                {
+                  idestacao: 3064,
+                  codestacao: "310620001A",
+                  uf: "MG",
+                  cidade: "SANTANA DO RIACHO",
+                  nomeestacao: "Cipó",
+                  latitude: -19.37,
+                  longitude: -43.62,
+                  idtipoestacao: 1,
+                  tipoestacao: "Pluviométrica",
+                  status: 0,
+                },
+                {
+                  idestacao: 3099,
+                  codestacao: "",
+                  uf: "AM",
+                  cidade: "MANAUS",
+                  nomeestacao: "Desativada",
+                  latitude: -3.1,
+                  longitude: -60.0,
+                  idtipoestacao: 1,
+                  tipoestacao: "Pluviométrica",
+                  status: 1,
+                },
+              ],
             }]) +
             ");",
         );
         return;
       }
+      const uf = u.searchParams.get("uf") ?? "";
+      ufsConsultadas.add(uf);
       res.writeHead(200, { "content-type": "application/json" });
       res.end(
-        JSON.stringify([{
-          idestacao: 3064,
-          uf: "MG",
-          nomeestacao: "Cipó",
-          ultimovalor: 0,
-          acc1hr: 0,
-          acc24hr: "-",
-          datahoraUltimovalor: "12/12/26 15:00",
-        }]),
+        JSON.stringify(
+          uf === "MG"
+            ? [{
+              idestacao: 3064,
+              uf: "MG",
+              nomeestacao: "Cipó",
+              ultimovalor: 0.4,
+              acc1hr: 1.2,
+              acc3hr: 3.4,
+              acc6hr: 5.6,
+              acc12hr: 7.8,
+              acc24hr: "-",
+              acc48hr: 12.0,
+              acc72hr: "18,5",
+              acc96hr: null,
+              datahoraUltimovalor: "12/12/26 15:00",
+            }]
+            : [],
+        ),
       );
     });
     await new Promise<void>((r) => servidor.listen(0, "127.0.0.1", r));
@@ -479,27 +511,54 @@ test(
       urlCadastroJsonp: `${base}/dados/311_24.json`,
       urlLeiturasUfBase: `${base}/graficos/interativo/getJson2.php`,
       agoraUtc: new Date("2026-12-12T15:10:00Z"),
+      atrasoRetentativaMs: 0,
     };
 
     try {
       const picosMg: PicoCoordenada[] = [{ id: "cipo", latitude: -19.34, longitude: -43.62 }];
+      assert.ok(calcularHashPicosCemaden(picosMg).startsWith("nacional-v2-"));
+      assert.equal(UFS_BRASIL_27.length, 27);
+
       const coleta = await coletarPluviometrosCemadenAoVivo(picosMg, opcoes);
-      assert.equal(coleta.validas[0].acumulado24hMm, null);
+      assert.deepEqual([...ufsConsultadas].sort(), [...UFS_BRASIL_27]);
+      assert.deepEqual(coleta.ufsFalhas, []);
+      assert.equal(coleta.validas.length, 1);
+      const est = coleta.validas[0];
+      assert.equal(est.ultimos10mMm, 0.4);
+      assert.equal(est.acumulado1hBrutoMm, 1.2);
+      assert.equal(est.acumulado3hMm, 3.4);
+      assert.equal(est.acumulado6hMm, 5.6);
+      assert.equal(est.acumulado12hMm, 7.8);
+      assert.equal(est.acumulado24hMm, null);
+      assert.equal(est.acumulado48hMm, 12.0);
+      assert.equal(est.acumulado72hMm, 18.5);
+      assert.equal(est.acumulado96hMm, null);
+      // cadastroCompletoNacional inclui ativas (status=0) e inativas (status=1)
+      assert.equal(coleta.cadastroCompletoNacional?.length, 2);
+      assert.equal(coleta.cadastroCompletoNacional?.[0].codestacao, "310620001A");
+      assert.equal(coleta.cadastroCompletoNacional?.[1].codestacao, null);
+      assert.equal(coleta.cadastroCompletoNacional?.[1].status, 1);
+      // cadastradas (ativas) mantém apenas status=0
+      assert.equal(coleta.cadastradas?.length, 1);
+
+      // forcarRenovacaoCadastro baixa 311_24.json mesmo com cache fresco
+      const coletaForcada = await coletarPluviometrosCemadenAoVivo(picosMg, {
+        ...opcoes,
+        cacheCadastroAnterior: coleta.cacheCadastroAtualizado,
+        forcarRenovacaoCadastro: true,
+      });
+      assert.equal(coletaForcada.cadastroCompletoNacional?.length, 2);
 
       falhar = true;
       const saude = new RegistroSaudeFontes();
       const emFalha = await coletarPluviometrosCemadenAoVivo(picosMg, { ...opcoes, saude });
-      assert.deepEqual(emFalha, { validas: [], cadastradas: null });
+      assert.deepEqual(emFalha, {
+        validas: [],
+        cadastradas: null,
+        ufsFalhas: [...UFS_BRASIL_27],
+      });
       assert.equal(saude.possuiFalha("cemaden"), true);
       assert.equal(saude.paraJson()["cemaden_pluviometros"], undefined);
-
-      falhar = false;
-      const foraDoBrasil = await coletarPluviometrosCemadenAoVivo(
-        [{ id: "chamonix", latitude: 45.92, longitude: 6.87 }],
-        opcoes,
-      );
-      assert.deepEqual(foraDoBrasil.validas, []);
-      assert.deepEqual(foraDoBrasil.cadastradas, []);
     } finally {
       servidor.close();
     }
@@ -596,7 +655,11 @@ test(
           atrasoRetentativaMs: 0,
         },
       );
-      assert.deepEqual(falha404, { validas: [], cadastradas: null });
+      assert.deepEqual(falha404, {
+        validas: [],
+        cadastradas: null,
+        ufsFalhas: [...UFS_BRASIL_27],
+      });
       assert.equal(saude404.possuiFalha("cemaden"), true);
     } finally {
       servidor.close();
@@ -705,7 +768,7 @@ test(
         atrasoRetentativaMs: 0,
       });
       assert.equal(downloadsCadastro, 1);
-      assert.deepEqual(res1.cacheCadastroAtualizado?.ufs_alvo, ["MG", "PA"]);
+      assert.deepEqual(res1.cacheCadastroAtualizado?.ufs_alvo, [...UFS_BRASIL_27]);
       assert.equal(res1.cacheCadastroAtualizado?.hash_picos, calcularHashPicosCemaden(picosMgPa));
       assert.equal(res1.validas.length, 2);
       assert.equal(saude1.paraJson()["cemaden"].status, "ok");
@@ -745,6 +808,7 @@ test(
       assert.equal(downloadsCadastro, 2);
       assert.equal(res3.cacheCadastroAtualizado, undefined);
       assert.equal(res3.validas.length, 1); // MG continuou funcionando via cache!
+      assert.deepEqual(res3.ufsFalhas, ["PA"]);
       assert.equal(saude3.paraJson()["cemaden"].status, "parcial");
       assert.match(saude3.paraJson()["cemaden"].detalhe, /cache anterior reutilizado/);
       assert.match(saude3.paraJson()["cemaden"].detalhe, /PA \(.*502/);
@@ -853,6 +917,7 @@ test(
         agoraUtc: new Date("2026-12-24T04:53:00.000Z"),
         saude,
         cacheCadastroAnterior: cacheFresco,
+        ufsAlvoOverride: ufs,
         atrasoRetentativaMs: 25,
         jitterMaximoMs: 30,
         aleatorio: () => {
@@ -939,12 +1004,17 @@ test(
         agoraUtc: new Date("2026-12-24T04:53:00.000Z"),
         saude,
         cacheCadastroAnterior: cacheFresco,
+        ufsAlvoOverride: ufs,
         timeoutLeituraUfMs: 80,
         maxTentativas: 2,
         atrasoRetentativaMs: 0,
       });
 
-      assert.deepEqual(coleta, { validas: [], cadastradas: null });
+      assert.deepEqual(coleta, {
+        validas: [],
+        cadastradas: null,
+        ufsFalhas: [...ufs],
+      });
       // Apenas o 1º lote (3 UFs) tentou 1 vez; 2ª tentativa e os outros 5 estados foram abortados
       assert.deepEqual(ufsRequisitadas.sort(), ["BA", "DF", "ES"]);
       assert.equal(saude.possuiFalha("cemaden"), true);
@@ -1043,10 +1113,15 @@ test(
         agoraUtc: new Date("2026-12-24T04:53:00.000Z"),
         saude: saude503,
         cacheCadastroAnterior: cacheFresco,
+        ufsAlvoOverride: ufs,
         maxTentativas: 2,
         atrasoRetentativaMs: 0,
       });
-      assert.deepEqual(res503, { validas: [], cadastradas: null });
+      assert.deepEqual(res503, {
+        validas: [],
+        cadastradas: null,
+        ufsFalhas: [...ufs],
+      });
       assert.equal(ufsRequisitadas.length, 6);
       assert.equal(
         ufsRequisitadas.every((uf) => ["BA", "DF", "ES"].includes(uf)),
@@ -1068,12 +1143,15 @@ test(
         agoraUtc: new Date("2026-12-24T04:53:00.000Z"),
         saude: saudeParcial,
         cacheCadastroAnterior: cacheFresco,
+        ufsAlvoOverride: ufs,
         timeoutLeituraUfMs: 80,
         maxTentativas: 2,
         atrasoRetentativaMs: 0,
       });
       assert.equal(resParcial.validas.length, 3);
       assert.notEqual(resParcial.cadastradas, null);
+      // ufsFalhas inclui tanto o lote que falhou (GO, MG, PR) quanto as abortadas pelo circuit-breaker (RJ, SP)!
+      assert.deepEqual(resParcial.ufsFalhas, ["GO", "MG", "PR", "RJ", "SP"]);
       assert.deepEqual(ufsRequisitadas.sort(), [
         "BA",
         "DF",
@@ -1229,23 +1307,27 @@ test(
         agoraUtc: new Date("2026-12-24T04:53:00.000Z"),
         saude: saude1,
         cacheCadastroAnterior: cacheTresUfs,
+        ufsAlvoOverride: ["MG", "RJ", "SP"],
         maxTentativas: 3,
         atrasoRetentativaMs: 0,
       });
       assert.equal(res1.validas.length, 1);
       assert.equal(res1.validas[0].acumulado24hMm, null);
+      assert.deepEqual(res1.ufsFalhas, ["RJ", "SP"]);
       assert.equal(contagemPorUf["RJ"], 1);
       assert.equal(contagemPorUf["SP"], 2);
       assert.equal(saude1.paraJson()["cemaden"].status, "parcial");
 
-      // 2. Cadastro com estação inativa (status=1) descartada
+      // 2. Cadastro com estação inativa (status=1) descartada das ativas e preservada em cadastroCompletoNacional
       const resCad = await coletarPluviometrosCemadenAoVivo([picos[0]], {
         urlCadastroJsonp: `${base}/dados/311_24.json`,
         urlLeiturasUfBase: `${base}/graficos/interativo/getJson2.php`,
         agoraUtc: new Date("2026-12-24T04:53:00.000Z"),
+        ufsAlvoOverride: ["MG"],
         atrasoRetentativaMs: 0,
       });
       assert.equal(resCad.cadastradas?.length, 1);
+      assert.equal(resCad.cadastroCompletoNacional?.length, 2);
 
       // 3. Lote único de 3 UFs dando timeout total: circuit-breaker pula 2ª tentativa sem UFs abortadas extras
       modo = "lote_unico_timeout";
@@ -1256,11 +1338,16 @@ test(
         agoraUtc: new Date("2026-12-24T04:53:00.000Z"),
         saude: saude2,
         cacheCadastroAnterior: cacheTresUfs,
+        ufsAlvoOverride: ["MG", "RJ", "SP"],
         timeoutLeituraUfMs: 60,
         maxTentativas: 2,
         atrasoRetentativaMs: 0,
       });
-      assert.deepEqual(res2, { validas: [], cadastradas: null });
+      assert.deepEqual(res2, {
+        validas: [],
+        cadastradas: null,
+        ufsFalhas: ["MG", "RJ", "SP"],
+      });
       assert.match(
         saude2.paraJson()["cemaden"].detalhe ?? "",
         /Todas as 3 UFs do CEMADEN falharam \(circuit-breaker acionado\):/,
@@ -1276,7 +1363,11 @@ test(
         saude: saude3,
         atrasoRetentativaMs: 0,
       });
-      assert.deepEqual(res3, { validas: [], cadastradas: null });
+      assert.deepEqual(res3, {
+        validas: [],
+        cadastradas: null,
+        ufsFalhas: [...UFS_BRASIL_27],
+      });
       assert.match(
         saude3.paraJson()["cemaden"].detalhe ?? "",
         /Formato JSONP inesperado/,
