@@ -18,6 +18,7 @@ Este repositório contém a infraestrutura de backend e as Edge Functions do **A
    - `feedback` (`feedback.arestaclimb.com`): Proxy com cache imutável para anexos de feedback e redirecionamento para diagnóstico no Supabase.
    - `app-links` (`aresta.cc`, `arestaclimb.com/croquis*` e `serving.arestaclimb.com/api/v1/perfil/midia*`): Verificação de Android App Links / iOS Universal Links (`.well-known`), redirecionamento `301` de links curtos preservando CGI args/UTMs, vitrine web SSR indexável e API de mídia de perfil autenticada do titular no R2 (bloqueio `403 CONTA_EXCLUSAO_AGENDADA` em carência; zero rotas `/admin` públicas).
    - `previa` (`previa.arestaclimb.com`): Proxy de artefatos de prévia de Pull Requests e túnel WebSocket do Editor Desktop.
+   - `painel-api` (`aresta-painel-api`, via Service Binding `PAINEL_API` em `painel.arestaclimb.com`): BFF privado do Painel Unificado de Observabilidade, Métricas de Croquis e Explorador de Dados (`PEA-0044`), responsável por autenticação/RBAC no Supabase, gestão auditável de contas, cron de uptime de 5 min com logs diários `.ndjson`/`.ndjson.gz` no R2 Privado, ingestão da VM GCP e proxy live Sentry Business.
    - `alertas` (`alertas.arestaclimb.com`): Roteador central de webhooks assinados (Sentry e GitHub) com coordenação atômica cross-isolate via Durable Object SQLite (`CoordenadorAlertasDurableObject`, incluindo reprocessamento agendado de retentativas), classificação automática de ambiente (`DEV`, `TESTE`, `PRODUÇÃO`), propagação de rastreabilidade de commit (`git_sha` / `git_commit_data`) nas Issues do GitHub e alertas, promoção monotônica (*High-Water Mark*) de Issues e cores de labels no GitHub, guarda anti-cascata para fechamentos `not_planned`/`duplicate`, notificações push móveis imediatas em 3 tópicos dedicados no `ntfy` (`ntfy.arestaclimb.com`: `incidentes-prod`, `bugs-pre-prod` e `comunidade-e-prs`), 3 canais somente-leitura no Discord e fallback automático via Resend (`contato@arestaclimb.com`) + fila no Cloudflare KV.
      - 📱 **[Guia: Como acompanhar alertas, bugs e feedbacks no celular (`docs/acompanhamento_alertas_celular.md`)](docs/acompanhamento_alertas_celular.md)**
 
@@ -31,6 +32,7 @@ cloudflare/
 ├── app-links/            # Worker de App Links, OpenGraph SSR e Umami (aresta.cc)
 ├── catalogo/             # Worker de Delta Sync do catálogo SQLite (catalogo.arestaclimb.com)
 ├── feedback/             # Worker de proxy de anexos de feedback (feedback.arestaclimb.com)
+├── painel-api/           # Worker privado BFF do Painel de Observabilidade (Service Binding em painel.arestaclimb.com, PEA-0044)
 └── previa/               # Worker de prévia de Pull Requests (previa.arestaclimb.com)
 gcp/
 └── vm-servicos/          # Docker Compose da VM dedicada GCP (ntfy + WAHA + proxy Open-Meteo Brotli + Cloudflare Tunnel + monitor-saude Sentry)
@@ -94,6 +96,7 @@ As Edge Functions utilizam as seguintes variáveis de ambiente:
 * `RESEND_API_KEY`: **(Obrigatório — `processar-exclusoes-agendadas`)** Chave dedicada do Resend (*Sending access* em `arestaclimb.com`) para envio dos e-mails transacionais de confirmação de exclusão de conta (`conta@arestaclimb.com`).
 * `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY`: **(Automáticos)** Injetadas automaticamente pelo runtime do Supabase nas Edge Functions (em projetos com chaves modernas, o runtime injeta a chave `default` do tipo `secret`, prefixo `sb_secret_*`). Também devem ser configuradas no **Supabase Vault** como `supabase_url` e `service_role_key` (usando o mesmo valor `sb_secret_*`, **não** o JWT legado `eyJ...`) para os disparos `pg_cron` (`atualizar-dados-dinamicos-10m` e `processar-exclusoes-agendadas-diario`). No GitHub Actions, o smoke pós-deploy resolve dinamicamente a chave `default` (`type: "secret"`) via Supabase Management API usando `SUPABASE_ACCESS_TOKEN` e `SUPABASE_PROJECT_ID`.
 * `R2_DINAMICO_ACCOUNT_ID` / `R2_DINAMICO_ACCESS_KEY_ID` / `R2_DINAMICO_SECRET_ACCESS_KEY` / `R2_BUCKET_HISTORICO` *(opcional, padrão `aresta-clima-historico`)* + `GOOGLE_DRIVE_CLIENT_ID` / `GOOGLE_DRIVE_CLIENT_SECRET` / `GOOGLE_DRIVE_REFRESH_TOKEN` / `GOOGLE_DRIVE_PASTA_RAIZ_ID` + `SENTRY_DSN`: **(Obrigatórios nos GitHub Actions do Data Lake Frio — `PEA-0040`)** Utilizados pelos workflows `.github/workflows/arquivar-datalake-google-drive.yml` (`06:00 UTC`) e `.github/workflows/sincronizar-inmet-historico.yml` (`07:00 UTC`) e pelos utilitários em `scripts/datalake/` (veja [`scripts/datalake/README.md`](scripts/datalake/README.md)).
+* `PAINEL_INGESTAO_CLIMA_TOKEN` / `PAINEL_INGESTAO_URL` *(opcional, padrão `https://painel.arestaclimb.com`)*: **(Opcional — `atualizar-dados-dinamicos`, `PEA-0044`)** Segredo Bearer de máquina e URL base para enviar o snapshot histórico das 13 fontes climáticas ao endpoint `POST /api/v1/painel/ingestao/saude-clima` do Worker `aresta-painel-api`.
 
 ---
 
@@ -102,7 +105,7 @@ As Edge Functions utilizam as seguintes variáveis de ambiente:
 Conforme estabelecido em nossos [Princípios de Engenharia](AGENTS.md), seguimos TDD com testes orientados a comportamento e 100% de cobertura. Para rodar todos os testes unitários, de integração e de conformidade SPDX (incluindo Supabase Edge Functions e Cloudflare Workers):
 
 ```bash
-deno test -A --config supabase/functions/deno.json supabase/functions/ scripts/datalake/ gcp/vm-servicos/ cloudflare/alertas/test/ cloudflare/app-links/test/ cloudflare/catalogo/test/ cloudflare/feedback/test/ cloudflare/fixalog/test/ cloudflare/previa/test/
+deno test -A --config supabase/functions/deno.json supabase/functions/ scripts/datalake/ gcp/vm-servicos/ cloudflare/alertas/test/ cloudflare/app-links/test/ cloudflare/catalogo/test/ cloudflare/feedback/test/ cloudflare/fixalog/test/ cloudflare/painel-api/test/ cloudflare/previa/test/
 ```
 
 ---

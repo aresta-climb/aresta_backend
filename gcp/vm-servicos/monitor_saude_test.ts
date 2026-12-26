@@ -3,6 +3,7 @@
 
 import { assertEquals, assertRejects, assertThrows } from "@std/assert";
 import { ClienteSentryVmFake } from "./cliente_sentry_vm_fake.ts";
+import { ClienteIngestaoPainelFake } from "./cliente_ingestao_painel_fake.ts";
 import {
   analisarLoadAvgProc,
   analisarMemoriaProcMeminfo,
@@ -914,4 +915,67 @@ Deno.test("monitor_saude: coletarMetricasHostVm classifica falhas por coletor co
   } finally {
     await Deno.remove(dirProc, { recursive: true });
   }
+});
+
+Deno.test("monitor_saude: envia snapshot autenticado ao Painel Aresta e deduplica falha na mesma lista de alertas ativos", async () => {
+  const sentryFake = new ClienteSentryVmFake();
+  const painelFake = new ClienteIngestaoPainelFake();
+  const controlador = new ControladorAlertasTransicao();
+  const agora = Date.parse("2026-12-26T00:15:00Z");
+
+  const metricasRamAlta = {
+    memoria: { totalKb: 1000, disponivelKb: 100, percentualUso: 90 },
+    disco: { totalKb: 1000, usadoKb: 300, disponivelKb: 700, percentualUso: 30 },
+    carga: { media1m: 0.4, media5m: 0.5, media15m: 0.3 },
+    containers: { saudaveis: ["ntfy"], degradados: [] },
+  };
+
+  // 1. Ciclo com envio OK ao painel + RAM alta -> envia snapshot e alerta ram_alta
+  const res1 = await executarCicloMonitoramento({
+    dsnSentry: "https://chave@o123.ingest.sentry.io/456",
+    clienteSentry: sentryFake,
+    clienteIngestaoPainel: painelFake,
+    ingestaoPainel: {
+      urlDestino: "https://painel.arestaclimb.com/api/v1/painel/ingestao/vm-gcp",
+      token: "token-vm",
+    },
+    controladorAlertas: controlador,
+    agoraMs: () => agora,
+    coletarMetricas: () => Promise.resolve(metricasRamAlta),
+  });
+  assertEquals(painelFake.envios.length, 1);
+  assertEquals(res1.alertasEnviados, 1);
+  assertEquals(sentryFake.checkIns.map((c) => c.status), ["in_progress", "ok"]);
+
+  // 2. Ciclo seguinte (5 min depois): painel falha, RAM continua alta -> alerta APENAS ingestao_painel_vm sem resetar deduplicacao de ram_alta
+  painelFake.falhaForcada = "HTTP 502";
+  const res2 = await executarCicloMonitoramento({
+    dsnSentry: "https://chave@o123.ingest.sentry.io/456",
+    clienteSentry: sentryFake,
+    clienteIngestaoPainel: painelFake,
+    ingestaoPainel: {
+      urlDestino: "https://painel.arestaclimb.com/api/v1/painel/ingestao/vm-gcp",
+      token: "token-vm",
+    },
+    controladorAlertas: controlador,
+    agoraMs: () => agora + 5 * 60_000,
+    coletarMetricas: () => Promise.resolve(metricasRamAlta),
+  });
+  assertEquals(res2.alertasEnviados, 1);
+  assertEquals(sentryFake.eventos[1].fingerprint, ["vm-servicos-saude", "ingestao_painel_vm"]);
+  assertEquals(res2.checkInFinalEnviado, true);
+
+  // 3. Carregamento de variáveis opcionais preserva operação autônoma sem token
+  const cfgSemToken = carregarConfiguracaoMonitorEnv((k) =>
+    k === "SENTRY_DSN" ? "https://chave@o123.ingest.sentry.io/456" : undefined
+  );
+  assertEquals(cfgSemToken.ingestaoPainelToken, undefined);
+
+  const cfgComToken = carregarConfiguracaoMonitorEnv((k) => {
+    if (k === "SENTRY_DSN") return "https://chave@o123.ingest.sentry.io/456";
+    if (k === "PAINEL_INGESTAO_VM_TOKEN") return "tok-prod";
+    if (k === "PAINEL_INGESTAO_VM_URL") return "https://painel.arestaclimb.com/api/v1/painel/ingestao/vm-gcp";
+    return undefined;
+  });
+  assertEquals(cfgComToken.ingestaoPainelToken, "tok-prod");
 });

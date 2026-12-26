@@ -116,6 +116,7 @@ jobs:
           - catalogo
           - feedback
           - fixalog
+          - painel-api
           - previa
 
     steps:

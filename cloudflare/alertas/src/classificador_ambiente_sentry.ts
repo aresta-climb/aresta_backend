@@ -173,6 +173,8 @@ function extrairSlugProjetoDeUrlEvento(url: unknown): string {
 export function resolverRepositorioPorServicoSentry(servicoTag: string): string {
   const tagNormalizada = normalizarIdentificadorProjetoSentry(servicoTag).toLowerCase();
   if (
+    tagNormalizada.includes("painel-api") ||
+    tagNormalizada.includes("painel_api") ||
     tagNormalizada.includes("backend") ||
     tagNormalizada.includes("worker") ||
     tagNormalizada.includes("alertas") ||
@@ -180,6 +182,12 @@ export function resolverRepositorioPorServicoSentry(servicoTag: string): string 
     tagNormalizada.includes("cloudflare")
   ) {
     return "aresta-climb/aresta_backend";
+  }
+  if (
+    tagNormalizada.includes("aresta-painel") ||
+    tagNormalizada.includes("aresta_painel")
+  ) {
+    return "aresta-climb/aresta_painel";
   }
   if (
     tagNormalizada.includes("arestaclimb-com") ||

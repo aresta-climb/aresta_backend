@@ -5,7 +5,7 @@ FROM denoland/deno:alpine-2.1.4
 
 WORKDIR /app
 
-COPY cliente_sentry_vm_fake.ts cliente_sentry_vm.ts monitor_saude.ts ./
+COPY cliente_sentry_vm_fake.ts cliente_sentry_vm.ts cliente_ingestao_painel_fake.ts cliente_ingestao_painel.ts monitor_saude.ts ./
 
 RUN deno cache monitor_saude.ts
 

@@ -19,6 +19,12 @@ import {
   type InterfaceClienteSentryVm,
 } from "./cliente_sentry_vm.ts";
 import type { NivelAlertaSentryVm } from "./cliente_sentry_vm_fake.ts";
+import {
+  clienteIngestaoPainelPadrao,
+  type InterfaceClienteIngestaoPainel,
+  montarSnapshotIngestaoPainel,
+  URL_INGESTAO_VM_PAINEL_PADRAO,
+} from "./cliente_ingestao_painel.ts";
 
 export const INTERVALO_BATIMENTO_PERSISTENCIA_MS = 6 * 60 * 60 * 1000;
 export const LIMITE_RAM_PADRAO_PCT = 85;
@@ -157,6 +163,8 @@ export interface ConfiguracaoMonitorVm {
   socketDocker: string;
   containersEsperados: string[];
   urlIndiceDinamico: string;
+  ingestaoPainelUrl: string;
+  ingestaoPainelToken?: string;
   limites: LimitesSaudeVm;
 }
 
@@ -168,6 +176,11 @@ export interface OpcoesCicloMonitoramento {
   servicoSentry?: string;
   limites?: LimitesSaudeVm;
   clienteSentry?: InterfaceClienteSentryVm;
+  clienteIngestaoPainel?: InterfaceClienteIngestaoPainel;
+  ingestaoPainel?: {
+    urlDestino: string;
+    token: string;
+  };
   controladorAlertas: ControladorAlertasTransicao;
   coletarMetricas: () => Promise<MetricasVm>;
   agoraMs?: () => number;
@@ -690,6 +703,34 @@ export async function executarCicloMonitoramento(
     const metricas = await opcoes.coletarMetricas();
     const alertasAtivos = avaliarSaudeVm(metricas, opcoes.limites);
     const agoraMs = agoraFn();
+
+    if (opcoes.ingestaoPainel?.token) {
+      const clientePainel = opcoes.clienteIngestaoPainel ??
+        clienteIngestaoPainelPadrao;
+      const resultadoEnvio = await clientePainel.enviarSnapshot({
+        urlDestino: opcoes.ingestaoPainel.urlDestino,
+        token: opcoes.ingestaoPainel.token,
+        snapshot: montarSnapshotIngestaoPainel(
+          metricas,
+          new Date(agoraMs).toISOString(),
+        ),
+      });
+      if (!resultadoEnvio.enviado) {
+        alertasAtivos.push({
+          chave: "ingestao_painel_vm",
+          nivel: "error",
+          mensagem:
+            `Falha ao enviar snapshot da VM vm-servicos ao Painel Aresta: ${resultadoEnvio.erro}`,
+          tags: { recurso: "ingestao_painel" },
+          extras: {
+            url_destino: opcoes.ingestaoPainel.urlDestino,
+            status_http: resultadoEnvio.statusHttp,
+            erro: resultadoEnvio.erro,
+          },
+        });
+      }
+    }
+
     const paraEnviar = opcoes.controladorAlertas.avaliarAlertasParaEnvio(
       alertasAtivos,
       agoraMs,
@@ -817,6 +858,9 @@ export function carregarConfiguracaoMonitorEnv(
     containersEsperados,
     urlIndiceDinamico: obterEnv("MONITOR_URL_INDICE_DINAMICO")?.trim() ||
       URL_INDICE_DINAMICO_PADRAO,
+    ingestaoPainelUrl: obterEnv("PAINEL_INGESTAO_VM_URL")?.trim() ||
+      URL_INGESTAO_VM_PAINEL_PADRAO,
+    ingestaoPainelToken: obterEnv("PAINEL_INGESTAO_VM_TOKEN")?.trim() || undefined,
     limites: {
       ramPct: lerNumeroPositivoEnv(
         obterEnv("MONITOR_LIMITE_RAM_PCT"),
@@ -1005,6 +1049,14 @@ if (import.meta.main) {
     monitorSlug: cfg.monitorSlug,
     expressaoCron: `*/${minutosCron} * * * *`,
     limites: cfg.limites,
+    ...(cfg.ingestaoPainelToken
+      ? {
+        ingestaoPainel: {
+          urlDestino: cfg.ingestaoPainelUrl,
+          token: cfg.ingestaoPainelToken,
+        },
+      }
+      : {}),
     controladorAlertas: controlador,
     coletarMetricas: () => coletarMetricasHostVm(cfg),
   };
