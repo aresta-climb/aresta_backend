@@ -15,6 +15,7 @@ import {
   CHAVE_ESTADO_ARQUIVAMENTO_FRIO,
   chaveIndiceFrioR2,
   executarCliArquivarDataLakeDrive,
+  JANELA_FECHAMENTO_BACKUP_DRIVE_DIAS,
   SERVICO_SENTRY_ARQUIVAR_DRIVE,
 } from "./arquivar_datalake_google_drive.ts";
 import { ClienteGoogleDriveFake } from "./cliente_google_drive_fake.ts";
@@ -31,7 +32,7 @@ async function descomprimirGzipJson<T>(bytes: Uint8Array): Promise<T> {
   return JSON.parse(new TextDecoder().decode(buf)) as T;
 }
 
-Deno.test("arquivar_datalake_google_drive (E2E + HTTP Range 206): drena D-14 omitindo pacotes vazios, grava IndiceTar duplo, preserva <14d e v2/meta e permite leitura parcial por Range", async () => {
+Deno.test("arquivar_datalake_google_drive (E2E + HTTP Range 206): faz backup D-2 preservando janela quente 14d no R2, expurga em D-14 somente após confirmar Drive, ignora D-1/D-0 e permite Range 206", async () => {
   const r2 = new ClienteR2DataLakeFake();
   const drive = new ClienteGoogleDriveFake();
   const sentry = new RelatorSentryFake();
@@ -63,7 +64,7 @@ Deno.test("arquivar_datalake_google_drive (E2E + HTTP Range 206): drena D-14 omi
     contentType: "application/json",
   });
 
-  // Dia maduro 1 (2026-12-10 <= 2026-12-12): possui previsoes, catalogo, observacoes e calibracao
+  // Dia maduro 1 (2026-12-10 <= D-14): backup Drive + expurgo no R2
   const chPrev10 =
     "v2/previsoes/ano=2026/mes=12/dia=10/open_meteo_gfs_20261210T060300Z.json.gz";
   const chCat10 =
@@ -73,13 +74,17 @@ Deno.test("arquivar_datalake_google_drive (E2E + HTTP Range 206): drena D-14 omi
   const chCal10 =
     "v2/calibracao/observacoes/tempo_real/ano=2026/mes=12/dia=10/radar_20261210T000300Z.json.gz";
 
-  // Dia maduro 2 (2026-12-11 <= 2026-12-12): apenas observacoes (sem previsoes nem calibracao -> omite pacotes vazios!)
+  // Dia maduro 2 (2026-12-11 <= D-14): apenas observacoes (omite pacotes vazios) + expurgo no R2
   const chObs11 =
     "v2/observacoes/pardig/ano=2026/mes=12/dia=11/pardig_20261211T0015Z.json.gz";
 
-  // Dia quente (2026-12-15 > 2026-12-12): DEVE permanecer no R2!
+  // Dia fechado recente (2026-12-15: entre D-13 e D-2): DEVE ganhar backup no Drive SEM apagar do R2!
   const chQuente15 =
     "v2/previsoes/ano=2026/mes=12/dia=15/met_norway_20261215T060300Z.json.gz";
+
+  // Dia ainda aberto (2026-12-25 = D-1 > D-2): DEVE ser ignorado (nem backup Drive nem remoção R2)!
+  const chAberto25 =
+    "v2/previsoes/ano=2026/mes=12/dia=25/met_norway_20261225T060300Z.json.gz";
 
   for (
     const [chave, payload] of [
@@ -89,6 +94,7 @@ Deno.test("arquivar_datalake_google_drive (E2E + HTTP Range 206): drena D-14 omi
       [chCal10, { radar_privado: "ok" }],
       [chObs11, { pardig: 1.5 }],
       [chQuente15, { quente: true }],
+      [chAberto25, { aberto: true }],
     ] as const
   ) {
     await r2.publicarObjeto({
@@ -100,9 +106,14 @@ Deno.test("arquivar_datalake_google_drive (E2E + HTTP Range 206): drena D-14 omi
   }
 
   const agora = new Date("2026-12-26T06:00:00.000Z");
+  assertEquals(JANELA_FECHAMENTO_BACKUP_DRIVE_DIAS, 2);
   assertEquals(calcularDataLimiteArquivamentoUtc(agora), "2026-12-12");
+  assertEquals(
+    calcularDataLimiteArquivamentoUtc(agora, JANELA_FECHAMENTO_BACKUP_DRIVE_DIAS),
+    "2026-12-24",
+  );
 
-  // Dry-run não grava no Drive nem deleta no R2
+  // Dry-run mostra exatamente o que ganha backup (D-2) e o que será expurgado (D-14) sem tocar em Drive/R2
   const resDry = await arquivarDataLakeParaGoogleDrive({
     clienteR2: r2,
     clienteDrive: drive,
@@ -113,11 +124,21 @@ Deno.test("arquivar_datalake_google_drive (E2E + HTTP Range 206): drena D-14 omi
     relatorSentry: sentry,
     dsnSentry: "https://pub@o1.ingest.sentry.io/1",
   });
-  assertEquals(resDry.datasArquivadas, ["2026-12-10", "2026-12-11"]);
+  assertEquals(resDry.dataLimiteBackupDriveUtc, "2026-12-24");
+  assertEquals(resDry.dataLimiteUtc, "2026-12-12");
+  assertEquals(resDry.datasArquivadas, [
+    "2026-12-10",
+    "2026-12-11",
+    "2026-12-15",
+  ]);
+  assertEquals(resDry.datasExpurgadasR2, ["2026-12-10", "2026-12-11"]);
   assertEquals(drive.uploadsExecutados, 0);
   assertEquals(r2.chavesRemovidas.length, 0);
 
-  // Execução real
+  // Execução real em 2026-12-26:
+  // - 2026-12-10 e 2026-12-11: backup Drive + expurgo no R2
+  // - 2026-12-15: backup Drive (D-2) + PRESERVADO no R2 (ainda < 14d!)
+  // - 2026-12-25: ignorado (D-1 aberto)
   const res = await arquivarDataLakeParaGoogleDrive({
     clienteR2: r2,
     clienteDrive: drive,
@@ -127,16 +148,74 @@ Deno.test("arquivar_datalake_google_drive (E2E + HTTP Range 206): drena D-14 omi
     relatorSentry: sentry,
     dsnSentry: "https://pub@o1.ingest.sentry.io/1",
   });
-  assertEquals(res.datasArquivadas, ["2026-12-10", "2026-12-11"]);
+  assertEquals(res.datasArquivadas, [
+    "2026-12-10",
+    "2026-12-11",
+    "2026-12-15",
+  ]);
+  assertEquals(res.datasExpurgadasR2, ["2026-12-10", "2026-12-11"]);
+  assertEquals(res.datasJaComBackupPreservadasR2, []);
   assertEquals(sentry.eventos.length, 0);
 
-  // Micro-arquivos maduros removidos do R2; dia quente e v2/meta/ preservados!
+  // Micro-arquivos maduros (<= D-14) removidos do R2; dia fechado recente (2026-12-15), D-1 (2026-12-25) e v2/meta/ preservados!
   assertEquals(await r2.baixarObjeto(BUCKET, chPrev10), null);
   assertEquals(await r2.baixarObjeto(BUCKET, chCat10), null);
   assertEquals(await r2.baixarObjeto(BUCKET, chObs10), null);
   assertEquals(await r2.baixarObjeto(BUCKET, chCal10), null);
   assertEquals(await r2.baixarObjeto(BUCKET, chObs11), null);
   assert((await r2.baixarObjeto(BUCKET, chQuente15)) !== null);
+  assert((await r2.baixarObjeto(BUCKET, chAberto25)) !== null);
+
+  // Dia 2026-12-15 já possui índice frio no R2 e .tar no Drive mesmo preservado no R2; 2026-12-25 ainda não!
+  assert((await r2.baixarObjeto(BUCKET, chaveIndiceFrioR2("2026-12-15"))) !== null);
+  assertEquals(await r2.baixarObjeto(BUCKET, chaveIndiceFrioR2("2026-12-25")), null);
+
+  // 2ª execução no mesmo dia: 2026-12-15 já tem backup -> 0 uploads e 0 remoções no R2!
+  const uploadsAposDia26 = drive.uploadsExecutados;
+  const remocoesAposDia26 = r2.chavesRemovidas.length;
+  const resRepetido = await arquivarDataLakeParaGoogleDrive({
+    clienteR2: r2,
+    clienteDrive: drive,
+    bucketHistorico: BUCKET,
+    pastaRaizDriveId: raiz.id,
+    agora,
+    relatorSentry: sentry,
+    dsnSentry: "https://pub@o1.ingest.sentry.io/1",
+  });
+  assertEquals(resRepetido.datasArquivadas, []);
+  assertEquals(resRepetido.datasExpurgadasR2, []);
+  assertEquals(resRepetido.datasJaComBackupPreservadasR2, ["2026-12-15"]);
+  assertEquals(drive.uploadsExecutados, uploadsAposDia26);
+  assertEquals(r2.chavesRemovidas.length, remocoesAposDia26);
+
+  // Dry-run em 2026-12-26 após backup já existir: 2026-12-15 aparece em datasJaComBackupPreservadasR2
+  const resDryMesmoDia = await arquivarDataLakeParaGoogleDrive({
+    clienteR2: r2,
+    clienteDrive: drive,
+    bucketHistorico: BUCKET,
+    pastaRaizDriveId: raiz.id,
+    agora,
+    dryRun: true,
+    relatorSentry: sentry,
+    dsnSentry: "https://pub@o1.ingest.sentry.io/1",
+  });
+  assertEquals(resDryMesmoDia.datasJaComBackupPreservadasR2, ["2026-12-15"]);
+  assertEquals(resDryMesmoDia.datasArquivadas, []);
+
+  // Dry-run após backup prévio também distingue datasJaComBackupPreservadasR2 vs datasRetomadasSemUpload
+  const resDryAposBackup = await arquivarDataLakeParaGoogleDrive({
+    clienteR2: r2,
+    clienteDrive: drive,
+    bucketHistorico: BUCKET,
+    pastaRaizDriveId: raiz.id,
+    agora: new Date("2026-12-29T06:00:00.000Z"), // agora 2026-12-15 completa 14d e 2026-12-25 fecha (D-4)!
+    dryRun: true,
+    relatorSentry: sentry,
+    dsnSentry: "https://pub@o1.ingest.sentry.io/1",
+  });
+  assertEquals(resDryAposBackup.datasArquivadas, ["2026-12-25"]);
+  assertEquals(resDryAposBackup.datasExpurgadasR2, ["2026-12-15"]);
+  assertEquals(resDryAposBackup.datasRetomadasSemUpload, ["2026-12-15"]);
 
   // Índice frio gravado no R2 e no Drive (dia 10 tem 3 pacotes; dia 11 tem APENAS observacoes!)
   const idx10Bytes = await r2.baixarObjeto(
@@ -167,19 +246,40 @@ Deno.test("arquivar_datalake_google_drive (E2E + HTTP Range 206): drena D-14 omi
   ) as IndiceTarArquivoFrio;
   assertEquals(Object.keys(idx11.pacotes), ["observacoes"]);
 
-  // Estado atualizado preservando inmet_por_ano
+  // Estado atualizado preservando inmet_por_ano e registrando 2026-12-15
   const estadoFinal = JSON.parse(
     new TextDecoder().decode(
       (await r2.baixarObjeto(BUCKET, CHAVE_ESTADO_ARQUIVAMENTO_FRIO))!,
     ),
   ) as EstadoArquivamentoFrioR2;
-  assertEquals(estadoFinal.ultima_data_arquivada_drive_utc, "2026-12-11");
+  assertEquals(estadoFinal.ultima_data_arquivada_drive_utc, "2026-12-15");
   assertEquals(estadoFinal.datas_arquivadas_drive, [
     "2026-12-09",
     "2026-12-10",
     "2026-12-11",
+    "2026-12-15",
   ]);
   assertEquals(estadoFinal.inmet_por_ano["2026"].drive_file_id, "id_inmet_2026");
+
+  // 3 dias depois (2026-12-29): 2026-12-15 completa 14 dias -> confirma .tar no Drive SEM novo upload e remove do R2;
+  // enquanto 2026-12-25 ganha backup no Drive mantendo-se no R2!
+  const uploadsAntesDia29 = drive.uploadsExecutados;
+  const resDia29 = await arquivarDataLakeParaGoogleDrive({
+    clienteR2: r2,
+    clienteDrive: drive,
+    bucketHistorico: BUCKET,
+    pastaRaizDriveId: raiz.id,
+    agora: new Date("2026-12-29T06:00:00.000Z"),
+    relatorSentry: sentry,
+    dsnSentry: "https://pub@o1.ingest.sentry.io/1",
+  });
+  assertEquals(resDia29.datasRetomadasSemUpload, ["2026-12-15"]);
+  assertEquals(resDia29.datasExpurgadasR2, ["2026-12-15"]);
+  assertEquals(resDia29.datasArquivadas, ["2026-12-25"]);
+  // 2026-12-15 removido do R2 sem novo upload (apenas 2 uploads de 2026-12-25: 1 .tar + 1 indice)
+  assertEquals(drive.uploadsExecutados, uploadsAntesDia29 + 2);
+  assertEquals(await r2.baixarObjeto(BUCKET, chQuente15), null);
+  assert((await r2.baixarObjeto(BUCKET, chAberto25)) !== null);
 
   // Prova E2E PEA-0044: leitura parcial via HTTP Range 206 do .tar salvo no Drive usando IndiceTarArquivoFrio
   const tarCalBytes = drive.obterBytesArquivo(idx10.pacotes.calibracao.drive_file_id)!;
@@ -333,7 +433,8 @@ Deno.test("arquivar_datalake_google_drive (Retomada anti-sobrescrita): pós-falh
     relatorSentry: sentry,
     dsnSentry: "https://pub@o1.ingest.sentry.io/1",
   });
-  assertEquals(resRetomada.datasArquivadas, ["2026-12-10"]);
+  assertEquals(resRetomada.datasArquivadas, []);
+  assertEquals(resRetomada.datasExpurgadasR2, ["2026-12-10"]);
   assertEquals(resRetomada.datasRetomadasSemUpload, ["2026-12-10"]);
   assertEquals(drive.uploadsExecutados, uploadsAntesRetomada);
   assertEquals(await r2.baixarObjeto(BUCKET, chB), null);
@@ -436,6 +537,28 @@ Deno.test("arquivar_datalake_google_drive (Validações Fail-Fast + CLI Sentry):
   assert(falhouData);
 
   const sentry = new RelatorSentryFake();
+
+  // 1b. Janela de backup Drive inválida (> janelaQuenteDias ou < 1) -> Fail-Fast
+  {
+    const r2 = new ClienteR2DataLakeFake();
+    const drive = new ClienteGoogleDriveFake();
+    const raiz = await drive.criarPastaRaiz("aresta-clima-historico");
+    await assertRejects(
+      () =>
+        arquivarDataLakeParaGoogleDrive({
+          clienteR2: r2,
+          clienteDrive: drive,
+          bucketHistorico: BUCKET,
+          pastaRaizDriveId: raiz.id,
+          janelaBackupDriveDias: 20,
+          janelaQuenteDias: 14,
+          relatorSentry: sentry,
+          dsnSentry: "https://pub@o1.ingest.sentry.io/1",
+        }),
+      Error,
+      "Janela de backup Drive inválida",
+    );
+  }
 
   // 2. Chave sob v2/ sem partição Hive
   {

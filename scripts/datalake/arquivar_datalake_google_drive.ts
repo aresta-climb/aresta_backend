@@ -2,17 +2,22 @@
 // SPDX-License-Identifier: MPL-2.0
 
 /**
- * Drenagem diária da camada quente (`14 dias` no R2 Privado `aresta-clima-historico`) para
- * a camada fria no Google Drive em pacotes `.tar` POSIX `ustar` indexáveis por byte via HTTP
- * `Range` (`IndiceTarArquivoFrio`, PEA-0040 / PEA-0044).
+ * Arquivamento diário em duas janelas do Data Lake privado (`aresta-clima-historico` no R2)
+ * para a camada fria no Google Drive em pacotes `.tar` POSIX `ustar` indexáveis por byte via
+ * HTTP `Range` (`IndiceTarArquivoFrio`, PEA-0040 / PEA-0044):
+ *
+ * - **Backup no Google Drive em `D-2`** (`data_utc <= hojeUtc - 2 dias`): todos os dias já
+ *   fechados (após a janela de ~12h de WeatherNext 3 e PARDIG) ganham `.tar` + índice duplo
+ *   com `SHA-256` confirmado, mantendo os micro-arquivos brutos intactos na janela quente do R2.
+ * - **Expurgo no R2 em `D-14`** (`data_utc <= hojeUtc - 14 dias`): somente após confirmar no
+ *   Google Drive que `indice_{data}.json` e 100% dos `.tar` estão ativos (`trashed = false`)
+ *   com `sha256Checksum` idêntico e que todas as chaves presentes no R2 constam no índice, os
+ *   micro-arquivos brutos são removidos do R2.
  *
  * Garantias anti-perda:
  * - Jamais empacota ou remove objetos sob `v2/meta/`.
- * - Retomada segura pós-falha parcial de `DeleteObject`: verifica previamente
- *   `v2/meta/indices_frio/ano=AAAA/mes=MM/indice_{data}.json` e `sha256Checksum` no Drive
- *   antes de remontar, impedindo sobrescrita de `.tar` completo por pacote truncado.
- * - Somente executa `DeleteObject` no R2 após 100% dos `.tar` e `indice_{data}.json`
- *   validados por `SHA-256` no Drive e cópia gravada em `v2/meta/indices_frio/`.
+ * - Retomada segura / expurgo D-14 pós-backup D-2: jamais sobrescreve `.tar` completo no Drive
+ *   e bloqueia Fail-Fast caso surja micro-arquivo tardio fora do índice ou `.tar` na lixeira.
  */
 
 import type {
@@ -39,6 +44,7 @@ import {
   type EntradaArquivoTar,
 } from "./empacotador_tar_ustar.ts";
 
+export const JANELA_FECHAMENTO_BACKUP_DRIVE_DIAS = 2;
 export const JANELA_QUENTE_R2_DIAS = 14;
 export const BUCKET_HISTORICO_PADRAO = "aresta-clima-historico";
 export const CHAVE_ESTADO_ARQUIVAMENTO_FRIO =
@@ -60,6 +66,7 @@ export interface OpcoesArquivarDataLakeDrive {
   bucketHistorico?: string;
   pastaRaizDriveId: string;
   agora?: Date;
+  janelaBackupDriveDias?: number;
   janelaQuenteDias?: number;
   dryRun?: boolean;
   concorrenciaR2?: number;
@@ -69,9 +76,12 @@ export interface OpcoesArquivarDataLakeDrive {
 }
 
 export interface ResumoArquivamentoFrio {
+  dataLimiteBackupDriveUtc: string;
   dataLimiteUtc: string;
   dryRun: boolean;
   datasArquivadas: string[];
+  datasExpurgadasR2: string[];
+  datasJaComBackupPreservadasR2: string[];
   datasRetomadasSemUpload: string[];
   totalMicroArquivosRemovidos: number;
 }
@@ -265,9 +275,13 @@ async function validarIndiceExistenteParaRetomada(entrada: {
 }
 
 /**
- * Executa a drenagem diária dos dias `data_utc <= hojeUtc - janelaQuenteDias` do R2 Privado
- * para o Google Drive, gravando `.tar` POSIX `ustar` + `IndiceTarArquivoFrio` duplo e removendo
- * micro-arquivos brutos do R2 somente após 100% de confirmação criptográfica.
+ * Executa o arquivamento diário em duas etapas:
+ * 1. **Backup no Drive (`data_utc <= hojeUtc - janelaBackupDriveDias`, padrão `D-2`)**: empacota
+ *    dias fechados em `.tar` POSIX `ustar` + `IndiceTarArquivoFrio` duplo sem apagar o R2 enquanto
+ *    o dia estiver dentro da janela quente (`< 14 dias`).
+ * 2. **Expurgo no R2 (`data_utc <= hojeUtc - janelaQuenteDias`, padrão `D-14`)**: confirma no
+ *    Google Drive a existência ativa e `SHA-256` do índice e de todos os `.tar` cobrindo 100% das
+ *    chaves do dia no R2 antes de remover os micro-arquivos brutos.
  */
 export async function arquivarDataLakeParaGoogleDrive(
   opcoes: OpcoesArquivarDataLakeDrive,
@@ -275,9 +289,16 @@ export async function arquivarDataLakeParaGoogleDrive(
   const bucketHistorico = opcoes.bucketHistorico ?? BUCKET_HISTORICO_PADRAO;
   const agora = opcoes.agora ?? new Date();
   const agoraIso = agora.toISOString();
+  const janelaBackupDriveDias = opcoes.janelaBackupDriveDias ??
+    JANELA_FECHAMENTO_BACKUP_DRIVE_DIAS;
+  const janelaQuenteDias = opcoes.janelaQuenteDias ?? JANELA_QUENTE_R2_DIAS;
+  const dataLimiteBackupDriveUtc = calcularDataLimiteArquivamentoUtc(
+    agora,
+    janelaBackupDriveDias,
+  );
   const dataLimiteUtc = calcularDataLimiteArquivamentoUtc(
     agora,
-    opcoes.janelaQuenteDias ?? JANELA_QUENTE_R2_DIAS,
+    janelaQuenteDias,
   );
   const dryRun = Boolean(opcoes.dryRun);
   const concorrenciaR2 = opcoes.concorrenciaR2 ?? CONCORRENCIA_R2_PADRAO;
@@ -285,15 +306,24 @@ export async function arquivarDataLakeParaGoogleDrive(
   const ambienteSentry = opcoes.ambienteSentry ?? "producao";
 
   const datasArquivadas: string[] = [];
+  const datasExpurgadasR2: string[] = [];
+  const datasJaComBackupPreservadasR2: string[] = [];
   const datasRetomadasSemUpload: string[] = [];
   let totalMicroArquivosRemovidos = 0;
 
   let dataAtualEmErro: string | undefined;
   try {
+    if (janelaBackupDriveDias < 1 || janelaBackupDriveDias > janelaQuenteDias) {
+      throw new Error(
+        `Janela de backup Drive inválida (${janelaBackupDriveDias}d): deve estar entre 1 e janelaQuenteDias (${janelaQuenteDias}d).`,
+      );
+    }
+
     const objetosV2 = await opcoes.clienteR2.listarObjetos(
       bucketHistorico,
       "v2/",
     );
+    const chavesMetaExistentes = new Set<string>();
     const gruposPorData = new Map<
       string,
       Record<NomePacoteArquivoFrio, string[]>
@@ -301,10 +331,11 @@ export async function arquivarDataLakeParaGoogleDrive(
 
     for (const obj of objetosV2) {
       if (obj.chave.startsWith("v2/meta/")) {
+        chavesMetaExistentes.add(obj.chave);
         continue;
       }
       const { dataUtc, pacote } = classificarChaveV2(obj.chave);
-      if (dataUtc > dataLimiteUtc) {
+      if (dataUtc > dataLimiteBackupDriveUtc) {
         continue;
       }
       let grupos = gruposPorData.get(dataUtc);
@@ -317,17 +348,50 @@ export async function arquivarDataLakeParaGoogleDrive(
 
     const datasElegiveis = [...gruposPorData.keys()].sort();
     if (dryRun) {
+      for (const dataUtc of datasElegiveis) {
+        const jaTemIndice = chavesMetaExistentes.has(
+          chaveIndiceFrioR2(dataUtc),
+        );
+        const deveExpurgarR2 = dataUtc <= dataLimiteUtc;
+        if (!jaTemIndice) {
+          datasArquivadas.push(dataUtc);
+        }
+        if (deveExpurgarR2) {
+          datasExpurgadasR2.push(dataUtc);
+          if (jaTemIndice) {
+            datasRetomadasSemUpload.push(dataUtc);
+          }
+        } else if (jaTemIndice) {
+          datasJaComBackupPreservadasR2.push(dataUtc);
+        }
+      }
       return {
+        dataLimiteBackupDriveUtc,
         dataLimiteUtc,
         dryRun: true,
-        datasArquivadas: datasElegiveis,
-        datasRetomadasSemUpload: [],
+        datasArquivadas,
+        datasExpurgadasR2,
+        datasJaComBackupPreservadasR2,
+        datasRetomadasSemUpload,
         totalMicroArquivosRemovidos: 0,
       };
     }
 
     for (const dataUtc of datasElegiveis) {
       dataAtualEmErro = dataUtc;
+      const deveExpurgarR2 = dataUtc <= dataLimiteUtc;
+      const chaveIndiceR2 = chaveIndiceFrioR2(dataUtc);
+      const indiceExistenteBytes = await opcoes.clienteR2.baixarObjeto(
+        bucketHistorico,
+        chaveIndiceR2,
+      );
+
+      // Dia fechado ainda na janela quente (< 14d) cujo backup já foi gravado no Drive: pula sem re-upload nem expurgo
+      if (indiceExistenteBytes && !deveExpurgarR2) {
+        datasJaComBackupPreservadasR2.push(dataUtc);
+        continue;
+      }
+
       const grupos = gruposPorData.get(dataUtc)!;
       const todasChavesDia = [
         ...grupos.previsoes,
@@ -340,14 +404,9 @@ export async function arquivarDataLakeParaGoogleDrive(
         ["v2", `ano=${ano}`, `mes=${mes}`],
       );
 
-      // Proteção anti-sobrescrita em retomada pós-falha parcial de DeleteObject no R2
-      const chaveIndiceR2 = chaveIndiceFrioR2(dataUtc);
-      const indiceExistenteBytes = await opcoes.clienteR2.baixarObjeto(
-        bucketHistorico,
-        chaveIndiceR2,
-      );
-
       if (indiceExistenteBytes) {
+        // Dia maduro (<= D-14) com índice prévio (backup em D-2 ou retomada pós-DeleteObject parcial):
+        // confirma integridade ativa no Drive antes de expurgar no R2 sem sobrescrever .tar!
         await validarIndiceExistenteParaRetomada({
           dataUtc,
           chavesRemanescentesR2: todasChavesDia,
@@ -449,20 +508,25 @@ export async function arquivarDataLakeParaGoogleDrive(
           corpo: bytesIndice,
           contentType: "application/json; charset=utf-8",
         });
+
+        datasArquivadas.push(dataUtc);
       }
 
-      // Somente após 100% dos .tar e índice duplo validados por SHA-256, remove micro-arquivos brutos do dia no R2
-      await mapearComConcorrencia(
-        todasChavesDia,
-        concorrenciaR2,
-        async (chave) => {
-          await opcoes.clienteR2.removerObjeto({
-            bucket: bucketHistorico,
-            chave,
-          });
-          totalMicroArquivosRemovidos++;
-        },
-      );
+      // Somente dias <= D-14 têm os micro-arquivos brutos removidos do R2 (após confirmação criptográfica no Drive)
+      if (deveExpurgarR2) {
+        await mapearComConcorrencia(
+          todasChavesDia,
+          concorrenciaR2,
+          async (chave) => {
+            await opcoes.clienteR2.removerObjeto({
+              bucket: bucketHistorico,
+              chave,
+            });
+            totalMicroArquivosRemovidos++;
+          },
+        );
+        datasExpurgadasR2.push(dataUtc);
+      }
 
       // Re-lê o estado fresco imediatamente antes de persistir para evitar lost update
       const estadoAtual = await lerEstadoArquivamentoFrio(
@@ -482,14 +546,15 @@ export async function arquivarDataLakeParaGoogleDrive(
         bucketHistorico,
         estadoAtual,
       );
-
-      datasArquivadas.push(dataUtc);
     }
 
     return {
+      dataLimiteBackupDriveUtc,
       dataLimiteUtc,
       dryRun: false,
       datasArquivadas,
+      datasExpurgadasR2,
+      datasJaComBackupPreservadasR2,
       datasRetomadasSemUpload,
       totalMicroArquivosRemovidos,
     };
