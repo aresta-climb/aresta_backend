@@ -199,4 +199,13 @@ Deno.test("cliente_supabase_painel_fake: nega carência de exclusão, protege ul
 
   fake.erroForcadoAuth = "Auth 503";
   await assertRejects(() => fake.validarJwtUsuario("qualquer"), Error, "Auth 503");
+
+  const estadoClima = await fake.obterEstadoOrquestradorClima();
+  assertEquals(estadoClima !== null, true);
+  fake.erroForcadoEstadoClima = "Estado clima indisponivel";
+  await assertRejects(
+    () => fake.obterEstadoOrquestradorClima(),
+    Error,
+    "Estado clima indisponivel",
+  );
 });

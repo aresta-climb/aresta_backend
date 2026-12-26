@@ -16,6 +16,7 @@ import type {
 } from "../../../aresta_api/openapi/generated/ts/painel.ts";
 import {
   ErroDominioPainel,
+  type EstadoOrquestradorClimaPainel,
   type InterfaceClienteSupabasePainel,
   type ResultadoResolverSessaoDb,
   type UsuarioAutenticadoSupabase,
@@ -47,6 +48,13 @@ export class ClienteSupabasePainelFake implements InterfaceClienteSupabasePainel
   };
   public erroForcadoSnapshot: string | null = null;
   public erroForcadoAuth: string | null = null;
+  public erroForcadoEstadoClima: string | null = null;
+  public estadoOrquestradorClima: EstadoOrquestradorClimaPainel | null = {
+    ultima_atualizacao_por_fonte: {},
+    saude_fontes: {},
+    cache_estado_tempo_real: {},
+    atualizado_em: "2026-12-26T00:00:00Z",
+  };
 
   public registrarUsuarioAuth(tokenJwt: string, usuario: UsuarioAutenticadoSupabase): void {
     this.usuariosPorJwt.set(tokenJwt, usuario);
@@ -330,6 +338,17 @@ export class ClienteSupabasePainelFake implements InterfaceClienteSupabasePainel
       return Promise.reject(new Error(this.erroForcadoSnapshot));
     }
     return Promise.resolve(structuredClone(this.snapshotBanco));
+  }
+
+  public obterEstadoOrquestradorClima(): Promise<EstadoOrquestradorClimaPainel | null> {
+    if (this.erroForcadoEstadoClima) {
+      return Promise.reject(new Error(this.erroForcadoEstadoClima));
+    }
+    return Promise.resolve(
+      this.estadoOrquestradorClima
+        ? structuredClone(this.estadoOrquestradorClima)
+        : null,
+    );
   }
 
   private registrarAuditoria(
