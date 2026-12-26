@@ -1372,7 +1372,8 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
     );
     assertEquals(removidasOrfas, 1);
 
-    // pontos_calibracao_privados legível apenas via service_role e preserva buffer_historico_clima_diario (etapa diferida)
+    // pontos_calibracao_privados legível apenas via service_role e corte definitivo do legado v1
+    // (tabela buffer_historico_clima_diario e RPCs acumular/remover fisicamente removidas)
     const resInsCal = await executarSqlPsql(
       dbUrl,
       `INSERT INTO public.pontos_calibracao_privados (ponto_id, rotulo, tipo, uf, latitude, longitude, altitude_m, estacao_cemaden_id)
@@ -1386,17 +1387,30 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
     );
     assert(pontosCalLidos.some((p) => p.ponto_id === "smoke_cemaden_bh"));
 
-    const resBufferPreservado = await executarSqlPsql(
+    const resBufferRemovido = await executarSqlPsql(
       dbUrl,
-      "SELECT to_regclass('public.buffer_historico_clima_diario') IS NOT NULL;",
+      "SELECT to_regclass('public.buffer_historico_clima_diario') IS NULL;",
     );
-    assert(resBufferPreservado.sucesso);
-    assertEquals(resBufferPreservado.stdout, "t");
+    assert(resBufferRemovido.sucesso);
+    assertEquals(resBufferRemovido.stdout, "t");
 
-    // 7d. Backfill SQL real v1 -> v2 no PostgreSQL (idempotência da migration,
-    //     paridade exata de celula_id com calcularCelulaGrade inclusive perto de zero,
+    const resRpcsLegadasRemovidas = await executarSqlPsql(
+      dbUrl,
+      `SELECT count(*) FROM pg_proc
+       WHERE pronamespace = 'public'::regnamespace
+         AND proname IN (
+           'acumular_buffer_historico_clima_diario',
+           'remover_buffer_historico_clima_diario'
+         );`,
+    );
+    assert(resRpcsLegadasRemovidas.sucesso);
+    assertEquals(resRpcsLegadasRemovidas.stdout.trim(), "0");
+
+    // 7d. Backfill SQL real v1 -> v2 no PostgreSQL (simula tabela v1 antes da migration de limpeza,
+    //     valida paridade exata de celula_id com calcularCelulaGrade inclusive perto de zero,
     //     vitória do maior coletado_em, altitude_modelo_m = NULL, exclusão de weathernext_3,
-    //     remoção de series_por_fonte em estado_picos e reset de cache_met_norway_por_pico)
+    //     remoção de series_por_fonte em estado_picos, reset de cache_met_norway_por_pico
+    //     e reaplica a migration de corte do legado v1 comprovando idempotência)
     const celGfsEsperada = gerarChaveCelula(0.125, -19.30, -43.55);
     assertEquals(
       celGfsEsperada,
@@ -1408,6 +1422,10 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
     const resPrepBackfill = await executarSqlPsql(
       dbUrl,
       `TRUNCATE TABLE public.estado_celulas_clima;
+       CREATE TABLE IF NOT EXISTS public.buffer_historico_clima_diario (
+         data_utc TEXT PRIMARY KEY,
+         picos_coordenadas JSONB NOT NULL DEFAULT '[]'::jsonb
+       );
        INSERT INTO public.buffer_historico_clima_diario (data_utc, picos_coordenadas)
        VALUES (
          '2026-12-25',
@@ -1539,6 +1557,24 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
     );
     assert(resPosOrq.sucesso, `Falha ao inspecionar estado_orquestrador_clima pós-backfill: ${resPosOrq.stderr}`);
     assertEquals(resPosOrq.stdout.trim(), "f|f|chk-a|{}");
+
+    // 4. Reexecuta migration de corte do legado v1 confirmando remoção idempotente da tabela
+    const caminhoMigracaoCorteV1 = new URL(
+      "../migrations/20261226120000_remover_buffer_historico_clima_diario_legado.sql",
+      import.meta.url,
+    ).pathname.replace(/^\/([A-Za-z]:)/, "$1");
+    const sqlMigracaoCorteV1 = await Deno.readTextFile(caminhoMigracaoCorteV1);
+    const resCorteV1 = await executarSqlPsql(dbUrl, sqlMigracaoCorteV1);
+    assert(
+      resCorteV1.sucesso,
+      `Reexecução da migration de corte do legado v1 falhou: ${resCorteV1.stderr}`,
+    );
+    const resBufferPosCorte = await executarSqlPsql(
+      dbUrl,
+      "SELECT to_regclass('public.buffer_historico_clima_diario') IS NULL;",
+    );
+    assert(resBufferPosCorte.sucesso);
+    assertEquals(resBufferPosCorte.stdout, "t");
   } finally {
     acWorker.abort();
     acS3R2.abort();
