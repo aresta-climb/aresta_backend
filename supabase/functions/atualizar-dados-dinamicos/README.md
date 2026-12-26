@@ -51,4 +51,6 @@ Orquestrador declarativo único dos dados dinâmicos (clima + camada comunitári
 | `GCP_WEATHERNEXT_SA_JSON` | Não (isolado) | — | JSON da chave da Service Account GCP (`aresta-clima`) para consultas BigQuery do WeatherNext 3 (`PEA-0035`) |
 | `GCP_WEATHERNEXT_PROJECT_ID` | Não | `app-escalada-croquis` | Projeto GCP que executa os jobs BigQuery do WeatherNext 3 |
 | `GCP_WEATHERNEXT_DATASET` | Não | `weathernext_3` | Linked dataset Analytics Hub do WeatherNext 3 no BigQuery |
+| `PAINEL_INGESTAO_CLIMA_TOKEN` | Não | — | Segredo Bearer de máquina para gravar o tick histórico das 13 fontes em `POST /api/v1/painel/ingestao/saude-clima` (`PEA-0044`) |
+| `PAINEL_INGESTAO_URL` | Não | `https://painel.arestaclimb.com` | URL base do endpoint de ingestão do Painel Aresta (`PEA-0044`) |
 | `ARESTA_SERVING_INDICE_URL` | Não | `https://serving.arestaclimb.com/v4/indice.binarypb` | Catálogo oficial de coordenadas dos picos |

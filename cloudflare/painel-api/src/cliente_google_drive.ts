@@ -71,6 +71,7 @@ export class ClienteGoogleDriveHttp implements InterfaceClienteGoogleDrive {
       headers: {
         Authorization: `Bearer ${token}`,
         Range: `bytes=${offsetDados}-${fimByte}`,
+        "Accept-Encoding": "identity",
       },
       signal: AbortSignal.timeout(this.timeoutMs),
     });

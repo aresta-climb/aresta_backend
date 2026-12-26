@@ -226,7 +226,7 @@ export class ClienteSupabasePainelHttp implements InterfaceClienteSupabasePainel
     EstadoOrquestradorClimaPainel | null
   > {
     const linhas = await this.consultarTabela<EstadoOrquestradorClimaPainel[]>(
-      "estado_orquestrador_clima?chave=eq.principal&select=ultima_atualizacao_por_fonte,saude_fontes,cache_estado_tempo_real,atualizado_em&limit=1",
+      "estado_orquestrador_clima?chave=eq.principal&select=ultima_atualizacao_por_fonte,ultimo_quadro_pardig_utc,saude_fontes,cache_estado_tempo_real,atualizado_em&limit=1",
     );
     return linhas[0] ?? null;
   }

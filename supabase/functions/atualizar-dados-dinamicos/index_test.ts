@@ -25,6 +25,10 @@ import {
   type SnapshotCadastroCemadenR2,
 } from "../../../aresta_api/openapi/generated/ts/clima_dinamico.ts";
 import { ROTA_LISTAR_INTERACOES_COMUNIDADE } from "../../../aresta_api/openapi/generated/ts/interacoes_comunidade.ts";
+import {
+  type RequisicaoIngestaoSaudeClima,
+  ROTA_INGERIR_SAUDE_CLIMA,
+} from "../../../aresta_api/openapi/generated/ts/painel.ts";
 import { ROTA_CONSULTAR_PERFIS } from "../../../aresta_api/openapi/generated/ts/perfil.ts";
 import {
   decodificarComunidadePico,
@@ -534,6 +538,10 @@ test(
     const rangesCelulasRecebidos: string[] = [];
     const fontesLimpasOrfas: string[] = [];
     const ifModifiedSinceMetPrivada: string[] = [];
+    const ingestaoPainelRecebidas: Array<{
+      auth: string;
+      payload: RequisicaoIngestaoSaudeClima;
+    }> = [];
     let modoMetNorway: "200" | "304" = "200";
     let altitudeCumeAtual = 1400;
     let leiturasCemadenUfs = new Set<string>();
@@ -816,6 +824,14 @@ test(
         res.writeHead(200).end(chunkPardig);
         return;
       }
+      if (u.pathname === ROTA_INGERIR_SAUDE_CLIMA && req.method === "POST") {
+        ingestaoPainelRecebidas.push({
+          auth: String(req.headers["authorization"] ?? ""),
+          payload: JSON.parse(await lerCorpoHttp(req)) as RequisicaoIngestaoSaudeClima,
+        });
+        json({ aceito: true }, 201);
+        return;
+      }
       res.writeHead(404).end();
     });
 
@@ -831,6 +847,8 @@ test(
         NASA_FIRMS_MAP_KEY: "chave-firms-ok",
         GCP_WEATHERNEXT_SA_JSON: credenciaisJsonLocal,
         SENTRY_DSN: "https://pub@o1.ingest.sentry.io/777",
+        PAINEL_INGESTAO_URL: base,
+        PAINEL_INGESTAO_CLIMA_TOKEN: "tok-ingestao-clima-e2e",
       };
       const executar = () =>
         criarManipuladorAtualizarDadosDinamicos({
@@ -1008,6 +1026,25 @@ test(
       assert.ok(!tudoPublico.includes(SENTINELA_ROTULO));
       assert.ok(!tudoPublico.includes("g0.1:-3.100,-60.000"));
       assert.ok(!tudoPublico.includes("g0.09:-3.060,-60.030"));
+
+      // 8b. Ingestão de saúde climática enviada ao Painel Aresta (PEA-0044) com todas as 13 fontes e sem vazamento privado
+      assert.equal(ingestaoPainelRecebidas.length, 1);
+      assert.equal(ingestaoPainelRecebidas[0].auth, "Bearer tok-ingestao-clima-e2e");
+      assert.equal(Object.keys(ingestaoPainelRecebidas[0].payload.fontes).length, 13);
+      assert.equal(ingestaoPainelRecebidas[0].payload.fontes.cemaden.status, "ok");
+      assert.equal(ingestaoPainelRecebidas[0].payload.fontes.cemaden.coletou, true);
+      assert.deepEqual(ingestaoPainelRecebidas[0].payload.ufs_falhas_cemaden, []);
+      assert.equal(ingestaoPainelRecebidas[0].payload.fontes.pardig.coletou, true);
+      assert.equal(
+        ingestaoPainelRecebidas[0].payload.fontes.pardig.rodada_utc,
+        "2026-12-26T14:15:00.000Z",
+      );
+      assert.equal(ingestaoPainelRecebidas[0].payload.fontes.weathernext_3.coletou, true);
+      assert.equal(
+        ingestaoPainelRecebidas[0].payload.fontes.weathernext_3.rodada_utc,
+        "2026-12-26T07:00:00Z",
+      );
+      assert.ok(!JSON.stringify(ingestaoPainelRecebidas[0].payload).includes(SENTINELA_ID));
       // estado_picos não possui series_por_fonte
       assert.equal(
         "series_por_fonte" in
@@ -1038,6 +1075,20 @@ test(
       relogioAtual = new Date("2026-12-26T15:50:00.000Z"); // 57 min (< 58 min incêndios) e slot 5 (met_norway)!
       const r2 = await executar();
       assert.equal(r2.status, 200);
+      assert.equal(ingestaoPainelRecebidas.length, 2);
+      // Fontes ociosas / HTTP 304 no Tick 2 devem registrar coletou: false e preservar rodada_utc real
+      assert.equal(ingestaoPainelRecebidas[1].payload.fontes.met_norway.coletou, false);
+      assert.equal(ingestaoPainelRecebidas[1].payload.fontes.pardig.coletou, false);
+      assert.equal(
+        ingestaoPainelRecebidas[1].payload.fontes.pardig.rodada_utc,
+        "2026-12-26T14:15:00.000Z",
+      );
+      assert.equal(ingestaoPainelRecebidas[1].payload.fontes.weathernext_3.coletou, false);
+      assert.equal(
+        ingestaoPainelRecebidas[1].payload.fontes.weathernext_3.rodada_utc,
+        "2026-12-26T07:00:00Z",
+      );
+      assert.equal(ingestaoPainelRecebidas[1].payload.fontes.nasa_firms_inpe.coletou, false);
       assert.ok(ifModifiedSinceMetPrivada.length >= 1);
       assert.equal(
         r2Fake.publicacoes.filter((p) =>
@@ -1076,6 +1127,14 @@ test(
       const serieMetCumeNovo = prevCumeNovo.series.find((s) => s.fonte_id === "met_norway")!;
       // 20.0 - 0.0065 * (1500 - 1000) = 16.75 °C
       assert.equal(serieMetCumeNovo.temp_c[0], Math.fround(16.75));
+
+      // Tick 4 (+2 min após Tick 3): CEMADEN fora do ciclo de 9 min -> coletou: false e ZERO fabricação das 27 UFs em ufs_falhas_cemaden
+      relogioAtual = new Date("2026-12-26T16:05:00.000Z");
+      const r4 = await executar();
+      assert.equal(r4.status, 200);
+      assert.equal(ingestaoPainelRecebidas.length, 4);
+      assert.equal(ingestaoPainelRecebidas[3].payload.fontes.cemaden.coletou, false);
+      assert.deepEqual(ingestaoPainelRecebidas[3].payload.ufs_falhas_cemaden, []);
     } finally {
       await servidorBq.encerrar();
       servidor.close();
