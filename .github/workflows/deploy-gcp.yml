@@ -109,6 +109,8 @@ jobs:
             gcp/vm-servicos/Dockerfile.monitor \
             gcp/vm-servicos/cliente_sentry_vm.ts \
             gcp/vm-servicos/cliente_sentry_vm_fake.ts \
+            gcp/vm-servicos/cliente_ingestao_painel.ts \
+            gcp/vm-servicos/cliente_ingestao_painel_fake.ts \
             gcp/vm-servicos/monitor_saude.ts \
             "${GCP_VM_NAME}:/tmp/aresta-vm-servicos-staging/"
 
@@ -124,7 +126,7 @@ jobs:
                 echo 'ERRO: ${GCP_VM_APP_DIR}/.env ausente na VM. Consulte gcp/vm-servicos/README.md.' >&2
                 exit 1
               fi
-              for ARQ in docker-compose.yml .env.example Caddyfile Dockerfile.monitor cliente_sentry_vm.ts cliente_sentry_vm_fake.ts monitor_saude.ts; do
+              for ARQ in docker-compose.yml .env.example Caddyfile Dockerfile.monitor cliente_sentry_vm.ts cliente_sentry_vm_fake.ts cliente_ingestao_painel.ts cliente_ingestao_painel_fake.ts monitor_saude.ts; do
                 sudo install -m 644 \"/tmp/aresta-vm-servicos-staging/\${ARQ}\" \"${GCP_VM_APP_DIR}/\${ARQ}\"
               done
               rm -rf /tmp/aresta-vm-servicos-staging
