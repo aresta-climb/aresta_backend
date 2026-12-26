@@ -42,7 +42,7 @@ jobs:
             supabase/functions/compartilhado/validador_cabecalhos_spdx_test.ts
           deno test -A --config supabase/functions/deno.json gcp/vm-servicos/
 
-      - name: Validar Sintaxe do Docker Compose e do Caddyfile
+      - name: Validar Sintaxe do Docker Compose, Caddyfile e Smoke Docker Real
         run: |
           docker compose \
             -f gcp/vm-servicos/docker-compose.yml \
@@ -52,6 +52,7 @@ jobs:
             -e OPEN_METEO_PROXY_TOKEN=token-validacao-ci \
             -v "$PWD/gcp/vm-servicos/Caddyfile:/etc/caddy/Caddyfile:ro" \
             caddy:2.11.9-alpine caddy validate --config /etc/caddy/Caddyfile
+          deno test -A --config supabase/functions/deno.json gcp/tests/smoke_vm_servicos_docker_test.ts
 
   deploy:
     name: Atualizar VM GCP via IAP Tunnel
@@ -128,5 +129,23 @@ jobs:
               done
               rm -rf /tmp/aresta-vm-servicos-staging
               cd \"${GCP_VM_APP_DIR}\"
-              sudo docker compose up -d --build --remove-orphans
-              sudo docker compose ps"
+              if ! sudo docker compose up -d --build --remove-orphans --wait --wait-timeout 90; then
+                echo '::error::docker compose up --wait falhou ao subir os serviços na VM.' >&2
+                sudo docker compose ps -a >&2 || true
+                sudo docker compose logs --tail 50 >&2 || true
+                exit 1
+              fi
+              sleep 5
+              sudo docker compose ps -a
+              FALHA=0
+              for CONTAINER in ntfy waha open-meteo-proxy cloudflared docker-socket-proxy monitor-saude; do
+                STATUS=\$(sudo docker inspect -f '{{.State.Status}}' \"\${CONTAINER}\" 2>/dev/null || echo 'ausente')
+                SAUDE=\$(sudo docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}sem-healthcheck{{end}}' \"\${CONTAINER}\" 2>/dev/null || echo 'desconhecida')
+                echo \"[pos-deploy] \${CONTAINER}: status=\${STATUS} saude=\${SAUDE}\"
+                if [ \"\${STATUS}\" != \"running\" ] || { [ \"\${SAUDE}\" != \"healthy\" ] && [ \"\${SAUDE}\" != \"sem-healthcheck\" ]; }; then
+                  echo \"::error::Contêiner \${CONTAINER} degradado pós-deploy (status=\${STATUS}, saude=\${SAUDE}).\" >&2
+                  sudo docker logs --tail 50 \"\${CONTAINER}\" >&2 || true
+                  FALHA=1
+                fi
+              done
+              exit \"\${FALHA}\""

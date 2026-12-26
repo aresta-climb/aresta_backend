@@ -7,11 +7,16 @@ Define a infraestrutura declarativa, proxy reverso autenticado com compressão B
 ## Requirements
 
 ### Requirement: Empacotamento unificado dos serviços da VM GCP em `gcp/vm-servicos`
-O repositório SHALL manter a definição Docker Compose da VM dedicada exclusivamente em `gcp/vm-servicos/` (sem duplicação em `cloudflare/alertas/infra/`), orquestrando os serviços `ntfy`, `waha`, `open-meteo-proxy`, `cloudflared` e `monitor-saude` com limites explícitos de memória (`mem_limit`) compatíveis com uma instância de 1 GB de RAM.
+O repositório SHALL manter a definição Docker Compose da VM dedicada exclusivamente em `gcp/vm-servicos/` (sem duplicação em `cloudflare/alertas/infra/`), orquestrando os 6 serviços (`ntfy`, `waha`, `open-meteo-proxy`, `cloudflared`, `docker-socket-proxy` e `monitor-saude`) com imagens pinadas, `mem_limit` compatíveis com 1 GB de RAM, rede interna para o proxy Docker e healthchecks nos proxies.
 
 #### Scenario: Validação estrutural do Docker Compose com `.env.example`
 - **WHEN** `docker compose -f gcp/vm-servicos/docker-compose.yml --env-file gcp/vm-servicos/.env.example config -q` é executado em CI ou localmente
-- **THEN** a configuração SHALL ser validada sem erros, declarando os 5 serviços (`ntfy`, `waha`, `open-meteo-proxy`, `cloudflared`, `monitor-saude`), seus limites `mem_limit` e o template completo de variáveis em `.env.example`
+- **THEN** a configuração SHALL ser validada sem erros, declarando os 6 serviços (`ntfy`, `waha`, `open-meteo-proxy`, `cloudflared`, `docker-socket-proxy`, `monitor-saude`), seus limites `mem_limit`, o template completo de variáveis em `.env.example`, a rede interna dedicada `docker-socket-interno` (`internal: true`) e os healthchecks de `docker-socket-proxy` e `open-meteo-proxy`
+
+#### Scenario: `docker-socket-proxy` opera em modo `read_only` com `tmpfs` em `/run` e `/tmp`, dual-stack IPv4/IPv6 e acesso isolado
+- **WHEN** o serviço `docker-socket-proxy` (`tecnativa/docker-socket-proxy:v0.5.0`) inicia na VM ou em CI
+- **THEN** o contêiner SHALL montar `/run` e `/tmp` em `tmpfs` (permitindo gerar `/tmp/haproxy.cfg` e `/run/haproxy.pid` sob `read_only: true`), preservar o bind dual-stack IPv4/IPv6 padrão (`[::]:2375 v4v6`), habilitar apenas leitura (`POST=0`, `CONTAINERS=1`, `PING=1`, demais APIs em `0`), expor `healthcheck` em `GET /_ping` e ficar conectado exclusivamente à rede `docker-socket-interno` acessível apenas pelo `monitor-saude`
+- **AND** `monitor-saude` SHALL aguardar `condition: service_healthy` de `docker-socket-proxy` e `open-meteo-proxy` antes de iniciar o primeiro ciclo de monitoramento
 
 ### Requirement: Proxy reverso Open-Meteo autenticado com compressão Zstd/Gzip e isolamento de IP
 O serviço `open-meteo-proxy` (`Caddyfile`) SHALL responder `HTTP 200` em `/health`, exigir `Authorization: Bearer <OPEN_METEO_PROXY_TOKEN>` em `/v1/forecast` (encaminhando para `https://api.open-meteo.com` sem cabeçalhos do chamador) e comprimir a resposta de saída com Zstd (`zstd`) ou `gzip`.
@@ -22,14 +27,14 @@ O serviço `open-meteo-proxy` (`Caddyfile`) SHALL responder `HTTP 200` em `/heal
 - **AND** qualquer requisição sem o Bearer token exato SHALL receber `HTTP 401`, e rotas desconhecidas fora de `/health` e `/v1/forecast` SHALL receber `HTTP 404`
 
 ### Requirement: Monitoramento contínuo de saúde da VM integrado ao Sentry e Sentry Crons
-O serviço `monitor-saude` SHALL coletar periodicamente RAM, disco, carga de CPU, status dos contêineres Docker esperados via Unix socket e o frescor externo do índice dinâmico público (`HEAD https://dinamico.arestaclimb.com/v1/indice.binarypb`), emitindo check-ins Sentry Crons (`vm-servicos-saude`) e alertas deduplicados ao Sentry por transição de estado e batimento a cada 6 horas.
+O serviço `monitor-saude` SHALL coletar periodicamente RAM, disco, carga sustentada de CPU (`load 5m`), status dos contêineres Docker esperados via `docker-socket-proxy` HTTP somente leitura (sem mount direto de `/var/run/docker.sock`) e o frescor externo do índice dinâmico público (`HEAD https://dinamico.arestaclimb.com/v1/indice.binarypb`), emitindo check-ins Sentry Crons (`vm-servicos-saude`) e alertas deduplicados ao Sentry por transição de estado e batimento a cada 6 horas.
 
 #### Scenario: Coleta saudável emite check-ins Sentry Crons sem gerar alertas falsos
-- **WHEN** RAM, disco e carga estão abaixo dos limites configurados, todos os contêineres esperados (`ntfy`, `waha`, `cloudflared`, `open-meteo-proxy`) estão com estado `running` e `HEAD dinamico.arestaclimb.com/v1/indice.binarypb` responde `HTTP 200` com `Last-Modified` dentro do limite de idade (padrão `30 min`)
+- **WHEN** RAM e disco estão abaixo dos limites configurados, a carga média de 5 min é menor ou igual ao limite (padrão `2.0`, mesmo que `load 1m` tenha pico pontual), todos os contêineres esperados (`ntfy`, `waha`, `cloudflared`, `open-meteo-proxy`, `docker-socket-proxy`) estão com estado `running` e `HEAD dinamico.arestaclimb.com/v1/indice.binarypb` responde `HTTP 200` com `Last-Modified` dentro do limite de idade (padrão `30 min`)
 - **THEN** `executarCicloMonitoramento` SHALL emitir check-ins `in_progress` e `ok` para o monitor `vm-servicos-saude` e SHALL NOT enviar eventos de erro/alerta ao Sentry
 
 #### Scenario: Degradação de recurso ou contêiner caído dispara alerta deduplicado por transição e batimento de 6 horas
-- **WHEN** o uso de RAM ultrapassa o limite (padrão `85%`), o disco ultrapassa o limite (padrão `85%`), a carga de 1 min ultrapassa o limite (padrão `2.0`) ou algum contêiner esperado está ausente ou fora do estado `running`
+- **WHEN** o uso de RAM atinge ou ultrapassa o limite (padrão `85%`), o disco atinge ou ultrapassa o limite (padrão `85%`), a carga de 5 min ultrapassa estritamente o limite (`media5m > 2.0`) ou algum contêiner esperado está ausente ou fora do estado `running`
 - **THEN** o monitor SHALL enviar imediatamente um evento ao Sentry com `fingerprint` determinístico e `transicao = "queda"` no primeiro ciclo degradado, suprimir reenvios enquanto a condição persistir por menos de 6 horas, reenviar com `transicao = "persistencia_6h"` após 6 horas contínuas e resetar o estado ao normalizar para alertar imediatamente em nova queda futura
 
 #### Scenario: Índice dinâmico indisponível ou congelado há mais de 30 minutos dispara alerta deduplicado sem abortar o ciclo da VM
@@ -37,15 +42,20 @@ O serviço `monitor-saude` SHALL coletar periodicamente RAM, disco, carga de CPU
 - **THEN** o monitor SHALL emitir alerta de nível `error` com `chave = "pipeline_dinamico_parado"` e deduplicação por transição/batimento de `6 h` ao Sentry mantendo intactos a coleta local da VM e o check-in `ok` de `vm-servicos-saude`
 
 #### Scenario: Falha na leitura de métricas ou socket Docker reporta erro ao Sentry e emite check-in `error`
-- **WHEN** um coletor local da VM falha (ex.: `/proc/meminfo` malformado, `df` com saída inválida ou falha de conexão no socket Docker)
-- **THEN** `executarCicloMonitoramento` SHALL reportar a exceção ao Sentry, emitir check-in `error` com o mesmo `checkInId` e propagar ou registrar explicitamente a falha conforme o contrato de ciclo
+- **WHEN** um coletor local da VM falha (ex.: `/proc/meminfo` malformado, `/proc/loadavg` inválido, `df` com saída inválida ou falha de conexão/HTTP no `docker-socket-proxy`)
+- **THEN** `executarCicloMonitoramento` SHALL reportar a exceção ao Sentry com `fingerprint = [monitorSlug, "falha-coleta", coletor]` e tag `coletor` indicando a origem (`memoria`, `carga`, `disco`, `docker` ou `desconhecida`) para evitar colisão entre falhas distintas, emitir check-in `error` com o mesmo `checkInId` e propagar ou registrar explicitamente a falha conforme o contrato de ciclo
 
 ### Requirement: Pipeline automatizado de validação e deploy contínuo para a VM GCP
-O repositório SHALL fornecer `.github/workflows/deploy-gcp.yml` (acionado em `push` na `main` em `gcp/vm-servicos/**` e `workflow_dispatch`) validando testes, SPDX e `docker compose config` antes de atualizar a VM via WIF + IAP Tunnel preservando `.env`, além de validar `gcp/vm-servicos` em todo PR via `pr-code-validator.yml`.
+O repositório SHALL fornecer `.github/workflows/deploy-gcp.yml` (acionado em `push` na `main` em `gcp/vm-servicos/**` e `workflow_dispatch`) validando testes Deno, conformidade SPDX, `docker compose config`, validação do `Caddyfile` e smoke test Docker real antes de atualizar a VM via WIF + IAP Tunnel preservando `.env` e verificando a saúde de todos os contêineres após o deploy, além de validar `gcp/vm-servicos` em todo PR via `pr-code-validator.yml`.
 
 #### Scenario: Deploy contínuo seguro preservando segredos e estado local na VM
 - **WHEN** um commit que altera `gcp/vm-servicos/**` é integrado na branch `main`
-- **THEN** o workflow `deploy-gcp.yml` SHALL validar testes Deno, conformidade SPDX e `docker compose config` no job `validar` antes de executar o job `deploy` via WIF + IAP Tunnel sem sobrescrever o arquivo `.env` nem os diretórios de dados persistentes na VM
+- **THEN** o workflow `deploy-gcp.yml` SHALL validar testes Deno, conformidade SPDX, `docker compose config`, `caddy validate` e smoke test Docker real no job `validar` antes de executar o job `deploy` via WIF + IAP Tunnel sem sobrescrever o arquivo `.env` nem os diretórios de dados persistentes na VM
+- **AND** o job `deploy` SHALL subir a pilha com `docker compose up -d --build --remove-orphans --wait --wait-timeout 90` e verificar que todos os 6 serviços (`ntfy`, `waha`, `open-meteo-proxy`, `cloudflared`, `docker-socket-proxy`, `monitor-saude`) estão em estado `running` (e `healthy` quando possuem healthcheck), falhando o workflow com impressão de `docker compose ps` e logs dos contêineres degradados caso qualquer serviço esteja reiniciando ou parado
+
+#### Scenario: Smoke test real de Docker no CI valida proxy somente leitura, rede interna e imagem do monitor
+- **WHEN** `pr-code-validator.yml` (`testar-gcp-infra`) ou `deploy-gcp.yml` (`validar`) executa a suíte de validação de infraestrutura GCP
+- **THEN** o CI SHALL executar `gcp/tests/smoke_vm_servicos_docker_test.ts` subindo `docker-socket-proxy` e `open-meteo-proxy` via `docker-compose.yml` real e construindo `Dockerfile.monitor`, comprovando que ambos atingem estado `healthy` com zero restarts, que `docker-socket-proxy` roda em `read_only: true` isolado na rede `internal: true` respondendo `HTTP 200` em `GET /_ping` e `GET /containers/json?all=1` (via `consultarContainersViaHttp`) e `HTTP 403` em operações proibidas (`POST`, `/images/json`, `/volumes`, `/secrets`), que `df -Pk` executa dentro da imagem `monitor-saude` sem erro de ambiente e que `open-meteo-proxy` responde `200` em `/health`, `401` em `/v1/forecast` sem token e `404` em rotas desconhecidas
 
 ### Requirement: Documentação de configuração única e alertas Cloudflare sem duplicação
 O diretório `gcp/vm-servicos/README.md` SHALL documentar em português a arquitetura dos serviços, o procedimento único de migração de `/opt/waha` para `/opt/aresta-vm-servicos`, a criação do Workload Identity Federation + GitHub Secrets, a rota `open-meteo-proxy.arestaclimb.com` no Cloudflare Tunnel, os segredos no Supabase e a configuração dos 3 alertas Cloudflare Notifications sem duplicação com os erros já reportados ao Sentry (cota de Workers, cota de R2 e queda do Cloudflare Tunnel).

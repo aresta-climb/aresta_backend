@@ -18,10 +18,12 @@ import {
   ControladorAlertasTransicao,
   criarExecutorSemSobreposicao,
   criarOpcoesComandoDf,
+  ErroColetaMetricasVm,
   executarCicloMonitoramento,
   executarTickSeguro,
   INTERVALO_BATIMENTO_PERSISTENCIA_MS,
   LIMITE_IDADE_INDICE_DINAMICO_PADRAO_MIN,
+  LIMITE_LOAD_5M_PADRAO,
   type MetricasVm,
   URL_DOCKER_API_PADRAO,
   URL_INDICE_DINAMICO_PADRAO,
@@ -183,10 +185,19 @@ Deno.test("monitor_saude: avalia containers Docker e metricas de saude contra li
     { nome: "open-meteo-proxy", estado: "ausente", status: "container nao encontrado" },
   ]);
 
+  // Pico transitório de load 1m (ex.: deploy) com load 5m <= 2.0 não deve gerar alerta
+  const metricasPicoDeploy: MetricasVm = {
+    memoria: { totalKb: 1_000_000, disponivelKb: 600_000, percentualUso: 40 },
+    disco: { totalKb: 20_000_000, usadoKb: 5_000_000, disponivelKb: 15_000_000, percentualUso: 25 },
+    carga: { media1m: 3.4, media5m: 2.0, media15m: 0.4 },
+    containers: { saudaveis: ["ntfy", "waha", "cloudflared", "open-meteo-proxy"], degradados: [] },
+  };
+  assertEquals(avaliarSaudeVm(metricasPicoDeploy), []);
+
   const metricasDegradadas: MetricasVm = {
     memoria: { totalKb: 1_000_000, disponivelKb: 80_000, percentualUso: 92 },
     disco: { totalKb: 20_000_000, usadoKb: 18_000_000, disponivelKb: 2_000_000, percentualUso: 90 },
-    carga: { media1m: 2.5, media5m: 1.9, media15m: 1.2 },
+    carga: { media1m: 2.5, media5m: 2.1, media15m: 1.2 },
     containers: resultadoContainers,
   };
 
@@ -196,6 +207,8 @@ Deno.test("monitor_saude: avalia containers Docker e metricas de saude contra li
     ["ram_alta", "disco_cheio", "load_alto", "container:waha", "container:open-meteo-proxy"],
   );
   assertEquals(alertas[0].nivel, "warning");
+  assertEquals(alertas[2].mensagem.includes("load 5m=2.1 (limite 2)"), true);
+  assertEquals(alertas[2].extras.limite_load_5m, 2);
   assertEquals(alertas[3].nivel, "error");
 });
 
@@ -306,7 +319,7 @@ Deno.test("monitor_saude: executarCicloMonitoramento emite Crons ok em ciclo sau
   assertEquals(resDedup.alertasEnviados, 0);
   assertEquals(sentryFake.eventos.length, 1);
 
-  // 3. Falha na coleta: reporta erro ao Sentry, emite check-in error e propaga excecao
+  // 3. Falha na coleta: reporta erro ao Sentry com fingerprint granular por coletor e emite check-in error
   sentryFake.limpar();
   await assertRejects(
     () =>
@@ -314,19 +327,64 @@ Deno.test("monitor_saude: executarCicloMonitoramento emite Crons ok em ciclo sau
         dsnSentry: dsn,
         clienteSentry: sentryFake,
         controladorAlertas: controlador,
-        coletarMetricas: () => Promise.reject(new Error("socket docker recusado")),
+        coletarMetricas: () => Promise.reject(new Error("erro generico inesperado")),
       }),
     Error,
-    "socket docker recusado",
+    "erro generico inesperado",
   );
   assertEquals(sentryFake.eventos.length, 1);
   assertEquals(sentryFake.eventos[0].fingerprint, [
     "vm-servicos-saude",
     "falha-coleta",
+    "desconhecida",
   ]);
+  assertEquals(sentryFake.eventos[0].tags.coletor, "desconhecida");
   assertEquals(sentryFake.checkIns.length, 2);
   assertEquals(sentryFake.checkIns[0].status, "in_progress");
   assertEquals(sentryFake.checkIns[1].status, "error");
+
+  // 4. Falha tipada por coletor (ex.: docker vs disco) gera fingerprints distintos no Sentry
+  sentryFake.limpar();
+  await assertRejects(
+    () =>
+      executarCicloMonitoramento({
+        dsnSentry: dsn,
+        clienteSentry: sentryFake,
+        controladorAlertas: controlador,
+        coletarMetricas: () =>
+          Promise.reject(
+            new ErroColetaMetricasVm("docker", "DNS falhou para docker-socket-proxy"),
+          ),
+      }),
+    ErroColetaMetricasVm,
+    "docker-socket-proxy",
+  );
+  assertEquals(sentryFake.eventos[0].fingerprint, [
+    "vm-servicos-saude",
+    "falha-coleta",
+    "docker",
+  ]);
+  assertEquals(sentryFake.eventos[0].tags.coletor, "docker");
+
+  sentryFake.limpar();
+  await assertRejects(
+    () =>
+      executarCicloMonitoramento({
+        dsnSentry: dsn,
+        clienteSentry: sentryFake,
+        controladorAlertas: controlador,
+        coletarMetricas: () =>
+          Promise.reject(new ErroColetaMetricasVm("disco", "df -Pk falhou")),
+      }),
+    ErroColetaMetricasVm,
+    "df -Pk",
+  );
+  assertEquals(sentryFake.eventos[0].fingerprint, [
+    "vm-servicos-saude",
+    "falha-coleta",
+    "disco",
+  ]);
+  assertEquals(sentryFake.eventos[0].tags.coletor, "disco");
 });
 
 Deno.test("monitor_saude: carregarConfiguracaoMonitorEnv aplica padroes e falha rapido sem SENTRY_DSN", () => {
@@ -344,7 +402,8 @@ Deno.test("monitor_saude: carregarConfiguracaoMonitorEnv aplica padroes e falha 
   assertEquals(cfgPadrao.monitorSlug, "vm-servicos-saude");
   assertEquals(cfgPadrao.limites.ramPct, 85);
   assertEquals(cfgPadrao.limites.discoPct, 85);
-  assertEquals(cfgPadrao.limites.load1m, 2.0);
+  assertEquals(cfgPadrao.limites.load5m, LIMITE_LOAD_5M_PADRAO);
+  assertEquals(cfgPadrao.limites.load5m, 2.0);
   assertEquals(
     cfgPadrao.limites.idadeIndiceDinamicoMin,
     LIMITE_IDADE_INDICE_DINAMICO_PADRAO_MIN,
@@ -377,7 +436,7 @@ Deno.test("monitor_saude: carregarConfiguracaoMonitorEnv aplica padroes e falha 
   assertEquals(cfgCustom.limites, {
     ramPct: 90,
     discoPct: 80,
-    load1m: 1.5,
+    load5m: 1.5,
     idadeIndiceDinamicoMin: 25,
   });
   assertEquals(cfgCustom.urlIndiceDinamico, "https://dinamico.teste.local/v1/indice.binarypb");
@@ -687,7 +746,7 @@ Deno.test("monitor_saude: sentinela externo verifica frescor de indice.binarypb 
   assertEquals(
     avaliarSaudeVm(
       { ...metricasBase, pipelineDinamico: saudeCongelada },
-      { ramPct: 85, discoPct: 85, load1m: 2.0 },
+      { ramPct: 85, discoPct: 85, load5m: 2.0 },
     ).length,
     1,
   );
@@ -760,4 +819,99 @@ Deno.test("monitor_saude: consulta containers via HTTP somente leitura no docker
     Error,
     "HTTP 403",
   );
+});
+
+Deno.test("monitor_saude: coletarMetricasHostVm classifica falhas por coletor com ErroColetaMetricasVm", async () => {
+  const dirProc = await Deno.makeTempDir({ prefix: "proc_vm_falhas_" });
+  const dfOk = () =>
+    Promise.resolve(
+      "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 10000 3000 7000 30% /\n",
+    );
+  const dockerOk = () =>
+    Promise.resolve(
+      new Response(JSON.stringify([{ Names: ["/ntfy"], State: "running", Status: "Up 1h" }]), {
+        status: 200,
+      }),
+    );
+  const pipelineOk = () =>
+    Promise.resolve(
+      new Response(null, {
+        status: 200,
+        headers: { "Last-Modified": "Fri, 25 Dec 2026 04:13:17 GMT" },
+      }),
+    );
+  const cfgBase = {
+    caminhoProc: dirProc,
+    caminhoRaizDisco: "/",
+    dockerApiUrl: "http://docker-socket-proxy:2375",
+    socketDocker: "/var/run/docker.sock",
+    containersEsperados: ["ntfy"],
+    urlIndiceDinamico: "https://dinamico.arestaclimb.com/v1/indice.binarypb",
+  };
+
+  try {
+    await Deno.writeTextFile(
+      `${dirProc}/meminfo`,
+      "MemTotal: 1000000 kB\nMemAvailable: 500000 kB\n",
+    );
+    await Deno.writeTextFile(`${dirProc}/loadavg`, "0.15 0.10 0.05 1/90 123\n");
+
+    // 1. Falha no coletor Docker (erro de rede/DNS no proxy)
+    const erroDocker = await assertRejects(
+      () =>
+        coletarMetricasHostVm(cfgBase, {
+          executarDf: dfOk,
+          fetchDockerApi: () =>
+            Promise.reject(new TypeError("dns error: Temporary failure in name resolution")),
+          fetchPipeline: pipelineOk,
+        }),
+      ErroColetaMetricasVm,
+      "Temporary failure in name resolution",
+    );
+    assertEquals(erroDocker.origem, "docker");
+
+    // 2. Falha no coletor de disco (incluindo rejeição não-Error)
+    const erroDisco = await assertRejects(
+      () =>
+        coletarMetricasHostVm(cfgBase, {
+          executarDf: () => Promise.reject("df indisponivel"),
+          fetchDockerApi: dockerOk,
+          fetchPipeline: pipelineOk,
+        }),
+      ErroColetaMetricasVm,
+      "df indisponivel",
+    );
+    assertEquals(erroDisco.origem, "disco");
+
+    // 3. Falha no coletor de carga (/proc/loadavg corrompido)
+    await Deno.writeTextFile(`${dirProc}/loadavg`, "corrompido\n");
+    const erroCarga = await assertRejects(
+      () =>
+        coletarMetricasHostVm(cfgBase, {
+          executarDf: dfOk,
+          fetchDockerApi: dockerOk,
+          fetchPipeline: pipelineOk,
+        }),
+      ErroColetaMetricasVm,
+      "loadavg",
+    );
+    assertEquals(erroCarga.origem, "carga");
+
+    // 4. Falha no coletor de memória (/proc/meminfo corrompido)
+    await Deno.writeTextFile(`${dirProc}/loadavg`, "0.15 0.10 0.05 1/90 123\n");
+    await Deno.writeTextFile(`${dirProc}/meminfo`, "sem_campos\n");
+    const erroMemoria = await assertRejects(
+      () =>
+        coletarMetricasHostVm(cfgBase, {
+          executarDf: dfOk,
+          fetchDockerApi: dockerOk,
+          fetchPipeline: pipelineOk,
+        }),
+      ErroColetaMetricasVm,
+      "MemTotal",
+    );
+    assertEquals(erroMemoria.origem, "memoria");
+  } finally {
+    await Deno.remove(dirProc, { recursive: true });
+  }
 });

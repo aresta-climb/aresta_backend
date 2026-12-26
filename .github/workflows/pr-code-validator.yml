@@ -105,7 +105,7 @@ jobs:
         with:
           deno-version: v2.x
 
-      - name: Testar SPDX, Monitor de Saúde e Docker Compose
+      - name: Testar SPDX, Monitor de Saúde, Docker Compose e Smoke Docker Real
         run: |
           deno test -A --config supabase/functions/deno.json \
             --filter "/escopo gcp|deploy-gcp/" \
@@ -119,6 +119,7 @@ jobs:
             -e OPEN_METEO_PROXY_TOKEN=token-validacao-ci \
             -v "$PWD/gcp/vm-servicos/Caddyfile:/etc/caddy/Caddyfile:ro" \
             caddy:2.11.9-alpine caddy validate --config /etc/caddy/Caddyfile
+          deno test -A --config supabase/functions/deno.json gcp/tests/smoke_vm_servicos_docker_test.ts
 
   smoke-exclusao-conta-docker:
     name: Smoke Test Exclusão de Conta (Supabase Docker)
