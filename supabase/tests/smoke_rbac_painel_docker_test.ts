@@ -54,7 +54,7 @@ async function criarUsuarioAuth(opcoes: {
   assertEquals(
     resCriar.status,
     200,
-    `Falha ao criar usuário de teste (${opcoes.email}): ${await resCriar.text()}`,
+    `Falha ao criar usuário de teste (${opcoes.email}): ${await resCriar.clone().text()}`,
   );
   const criado = (await resCriar.json()) as { id: string; email: string };
 
@@ -74,7 +74,7 @@ async function criarUsuarioAuth(opcoes: {
     assertEquals(
       resLogin.status,
       200,
-      `Falha ao autenticar usuário ${opcoes.email}: ${await resLogin.text()}`,
+      `Falha ao autenticar usuário ${opcoes.email}: ${await resLogin.clone().text()}`,
     );
     const sessao = (await resLogin.json()) as { access_token: string };
     accessToken = sessao.access_token;
