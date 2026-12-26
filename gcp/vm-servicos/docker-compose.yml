@@ -53,6 +53,12 @@ services:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
     expose:
       - "8080"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
 
   cloudflared:
     image: cloudflare/cloudflared:2026.12.2
@@ -72,7 +78,8 @@ services:
     mem_limit: 32m
     read_only: true
     tmpfs:
-      - /run
+      - /run:size=8m,noexec,nosuid
+      - /tmp:size=8m,noexec,nosuid
     environment:
       - CONTAINERS=1
       - POST=0
@@ -91,7 +98,7 @@ services:
       - INFO=0
       - NETWORKS=0
       - NODES=0
-      - PING=0
+      - PING=1
       - PLUGINS=0
       - SECRETS=0
       - SERVICES=0
@@ -104,6 +111,14 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     expose:
       - "2375"
+    networks:
+      - docker-socket-interno
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2375/_ping"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
 
   monitor-saude:
     build:
@@ -127,9 +142,22 @@ services:
     volumes:
       - /proc:/host/proc:ro
       - /:/host/root:ro
+    networks:
+      - default
+      - docker-socket-interno
     depends_on:
-      - ntfy
-      - waha
-      - open-meteo-proxy
-      - cloudflared
-      - docker-socket-proxy
+      ntfy:
+        condition: service_started
+      waha:
+        condition: service_started
+      open-meteo-proxy:
+        condition: service_healthy
+      cloudflared:
+        condition: service_started
+      docker-socket-proxy:
+        condition: service_healthy
+
+networks:
+  default: {}
+  docker-socket-interno:
+    internal: true

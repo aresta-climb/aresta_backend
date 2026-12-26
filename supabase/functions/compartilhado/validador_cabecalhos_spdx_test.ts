@@ -191,19 +191,20 @@ for (const nomeWorker of ["alertas", "app-links", "catalogo", "feedback", "fixal
   });
 }
 
-Deno.test("validador_cabecalhos_spdx: escopo gcp em gcp/vm-servicos possui cabecalho SPDX MPL-2.0", async () => {
+Deno.test("validador_cabecalhos_spdx: escopo gcp em gcp/ possui cabecalho SPDX MPL-2.0", async () => {
   const semSpdx = await validarCabecalhosSpdxRepositorio(
-    `${RAIZ_REPOSITORIO}/gcp/vm-servicos`,
+    `${RAIZ_REPOSITORIO}/gcp`,
   );
   assertEquals(semSpdx, []);
 });
 
-Deno.test("validador_cabecalhos_spdx: workflow deploy-gcp.yml valida testes e docker compose antes de deploy via IAP preservando .env", async () => {
+Deno.test("validador_cabecalhos_spdx: workflow deploy-gcp.yml valida testes, smoke Docker real e saude pos-deploy via IAP preservando .env", async () => {
   const conteudoWorkflow = await Deno.readTextFile(
     `${RAIZ_REPOSITORIO}/.github/workflows/deploy-gcp.yml`,
   );
   assertStringIncludes(conteudoWorkflow, 'gcp/vm-servicos/**');
   assertStringIncludes(conteudoWorkflow, "deno test -A --config supabase/functions/deno.json gcp/vm-servicos/");
+  assertStringIncludes(conteudoWorkflow, "deno test -A --config supabase/functions/deno.json gcp/tests/smoke_vm_servicos_docker_test.ts");
   assertStringIncludes(conteudoWorkflow, "docker compose");
   assertStringIncludes(conteudoWorkflow, "--env-file gcp/vm-servicos/.env.example");
   assert(
@@ -211,7 +212,17 @@ Deno.test("validador_cabecalhos_spdx: workflow deploy-gcp.yml valida testes e do
     "google-github-actions/auth deve estar fixada por SHA de commit completo (40 hex).",
   );
   assertStringIncludes(conteudoWorkflow, "--tunnel-through-iap");
-  assertStringIncludes(conteudoWorkflow, "docker compose up -d --build --remove-orphans");
+  assertStringIncludes(conteudoWorkflow, "docker compose up -d --build --remove-orphans --wait --wait-timeout 90");
+  assertStringIncludes(conteudoWorkflow, "docker-socket-proxy");
+  assertStringIncludes(conteudoWorkflow, "{{.State.Status}}");
+
+  const conteudoPrValidator = await Deno.readTextFile(
+    `${RAIZ_REPOSITORIO}/.github/workflows/pr-code-validator.yml`,
+  );
+  assertStringIncludes(
+    conteudoPrValidator,
+    "deno test -A --config supabase/functions/deno.json gcp/tests/smoke_vm_servicos_docker_test.ts",
+  );
 });
 
 Deno.test("validador_cabecalhos_spdx: todos os arquivos de codigo, migracoes SQL e workflows do repositorio possuem cabecalho SPDX MPL-2.0", async () => {

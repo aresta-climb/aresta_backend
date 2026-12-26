@@ -5,10 +5,11 @@
  * Monitor leve de saúde da VM dedicada de serviços no Google Cloud (`gcp/vm-servicos`).
  *
  * Mede periodicamente RAM (`/host/proc/meminfo`), disco (`df -Pk /host/root`),
- * média de carga (`/host/proc/loadavg`), status dos contêineres Docker via Unix socket
- * e frescor externo do índice dinâmico público (`HEAD dinamico.arestaclimb.com/v1/indice.binarypb`),
- * reportando check-ins periódicos no Sentry Crons (`vm-servicos-saude`) e alertas
- * deduplicados por transição de estado (+ batimento a cada 6 horas) ao Sentry.
+ * média de carga sustentada de 5 min (`/host/proc/loadavg`), status dos contêineres Docker
+ * via `docker-socket-proxy` HTTP somente leitura e frescor externo do índice dinâmico público
+ * (`HEAD dinamico.arestaclimb.com/v1/indice.binarypb`), reportando check-ins periódicos no
+ * Sentry Crons (`vm-servicos-saude`) e alertas deduplicados por transição de estado
+ * (+ batimento a cada 6 horas) ao Sentry.
  */
 
 import {
@@ -22,7 +23,7 @@ import type { NivelAlertaSentryVm } from "./cliente_sentry_vm_fake.ts";
 export const INTERVALO_BATIMENTO_PERSISTENCIA_MS = 6 * 60 * 60 * 1000;
 export const LIMITE_RAM_PADRAO_PCT = 85;
 export const LIMITE_DISCO_PADRAO_PCT = 85;
-export const LIMITE_LOAD_1M_PADRAO = 2.0;
+export const LIMITE_LOAD_5M_PADRAO = 2.0;
 export const CONTAINERS_ESPERADOS_PADRAO = [
   "ntfy",
   "waha",
@@ -101,10 +102,35 @@ export interface MetricasVm {
   pipelineDinamico?: MetricasPipelineDinamico;
 }
 
+export type OrigemColetaMetricasVm =
+  | "memoria"
+  | "carga"
+  | "disco"
+  | "docker"
+  | "desconhecida";
+
+/**
+ * Erro tipado que identifica qual coletor local da VM falhou, permitindo
+ * agrupamento granular (`fingerprint`) no Sentry sem colidir incidentes distintos.
+ */
+export class ErroColetaMetricasVm extends Error {
+  public readonly origem: OrigemColetaMetricasVm;
+
+  constructor(
+    origem: OrigemColetaMetricasVm,
+    mensagem: string,
+    opcoes?: ErrorOptions,
+  ) {
+    super(mensagem, opcoes);
+    this.name = "ErroColetaMetricasVm";
+    this.origem = origem;
+  }
+}
+
 export interface LimitesSaudeVm {
   ramPct: number;
   discoPct: number;
-  load1m: number;
+  load5m: number;
   idadeIndiceDinamicoMin?: number;
 }
 
@@ -480,7 +506,7 @@ export function avaliarSaudeVm(
   limites: LimitesSaudeVm = {
     ramPct: LIMITE_RAM_PADRAO_PCT,
     discoPct: LIMITE_DISCO_PADRAO_PCT,
-    load1m: LIMITE_LOAD_1M_PADRAO,
+    load5m: LIMITE_LOAD_5M_PADRAO,
     idadeIndiceDinamicoMin: LIMITE_IDADE_INDICE_DINAMICO_PADRAO_MIN,
   },
 ): AlertaSaudeVm[] {
@@ -519,18 +545,18 @@ export function avaliarSaudeVm(
     });
   }
 
-  if (metricas.carga.media1m >= limites.load1m) {
+  if (metricas.carga.media5m > limites.load5m) {
     alertas.push({
       chave: "load_alto",
       nivel: "warning",
       mensagem:
-        `Carga de CPU elevada na VM vm-servicos: load 1m=${metricas.carga.media1m} (limite ${limites.load1m})`,
+        `Carga de CPU elevada na VM vm-servicos: load 5m=${metricas.carga.media5m} (limite ${limites.load5m})`,
       tags: { recurso: "cpu_load" },
       extras: {
         media_1m: metricas.carga.media1m,
         media_5m: metricas.carga.media5m,
         media_15m: metricas.carga.media15m,
-        limite_load_1m: limites.load1m,
+        limite_load_5m: limites.load5m,
       },
     });
   }
@@ -709,13 +735,15 @@ export async function executarCicloMonitoramento(
       checkInFinalEnviado,
     };
   } catch (erro) {
+    const origemColeta: OrigemColetaMetricasVm =
+      erro instanceof ErroColetaMetricasVm ? erro.origem : "desconhecida";
     const eventoErroEnviado = await cliente.enviarEvento(erro, {
       dsn: opcoes.dsnSentry,
       servico,
       ambiente,
       nivel: "error",
-      fingerprint: [monitorSlug, "falha-coleta"],
-      tags: { origem: "coleta_metricas_vm" },
+      fingerprint: [monitorSlug, "falha-coleta", origemColeta],
+      tags: { origem: "coleta_metricas_vm", coletor: origemColeta },
     });
     if (!eventoErroEnviado) {
       registrarErro(
@@ -798,9 +826,9 @@ export function carregarConfiguracaoMonitorEnv(
         obterEnv("MONITOR_LIMITE_DISCO_PCT"),
         LIMITE_DISCO_PADRAO_PCT,
       ),
-      load1m: lerNumeroPositivoEnv(
+      load5m: lerNumeroPositivoEnv(
         obterEnv("MONITOR_LIMITE_LOAD"),
-        LIMITE_LOAD_1M_PADRAO,
+        LIMITE_LOAD_5M_PADRAO,
       ),
       idadeIndiceDinamicoMin: lerNumeroPositivoEnv(
         obterEnv("MONITOR_LIMITE_IDADE_INDICE_MIN"),
@@ -821,9 +849,21 @@ export function criarOpcoesComandoDf(caminhoRaiz: string): Deno.CommandOptions {
   };
 }
 
+async function executarColetorComOrigem<T>(
+  origem: Exclude<OrigemColetaMetricasVm, "desconhecida">,
+  tarefa: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await tarefa();
+  } catch (erro) {
+    const mensagem = erro instanceof Error ? erro.message : String(erro);
+    throw new ErroColetaMetricasVm(origem, mensagem, { cause: erro });
+  }
+}
+
 /**
- * Coleta as métricas reais do host Linux (`/proc/meminfo`, `/proc/loadavg`, `df -Pk`, socket Docker)
- * e o frescor externo do índice dinâmico público na CDN.
+ * Coleta as métricas reais do host Linux (`/proc/meminfo`, `/proc/loadavg`, `df -Pk`,
+ * `docker-socket-proxy`) e o frescor externo do índice dinâmico público na CDN.
  */
 export async function coletarMetricasHostVm(
   cfg: Pick<
@@ -864,12 +904,27 @@ export async function coletarMetricasHostVm(
     return abrirConexaoDocker(cfg.socketDocker).then(consultarContainersViaConexao);
   };
 
-  const [meminfoTexto, loadavgTexto, saidaDf, listaContainers, pipelineDinamico] =
+  const [memoria, carga, disco, containers, pipelineDinamico] =
     await Promise.all([
-      Deno.readTextFile(`${cfg.caminhoProc}/meminfo`),
-      Deno.readTextFile(`${cfg.caminhoProc}/loadavg`),
-      lerDf(cfg.caminhoRaizDisco),
-      listarContainers(),
+      executarColetorComOrigem("memoria", async () =>
+        analisarMemoriaProcMeminfo(
+          await Deno.readTextFile(`${cfg.caminhoProc}/meminfo`),
+        )
+      ),
+      executarColetorComOrigem("carga", async () =>
+        analisarLoadAvgProc(
+          await Deno.readTextFile(`${cfg.caminhoProc}/loadavg`),
+        )
+      ),
+      executarColetorComOrigem("disco", async () =>
+        analisarSaidaDf(await lerDf(cfg.caminhoRaizDisco))
+      ),
+      executarColetorComOrigem("docker", async () =>
+        avaliarContainersDocker(
+          await listarContainers(),
+          cfg.containersEsperados,
+        )
+      ),
       coletarSaudePipelineDinamico(cfg.urlIndiceDinamico, {
         fetchFn: adaptadores?.fetchPipeline,
         agoraMs: adaptadores?.agoraMs,
@@ -877,10 +932,10 @@ export async function coletarMetricasHostVm(
     ]);
 
   return {
-    memoria: analisarMemoriaProcMeminfo(meminfoTexto),
-    carga: analisarLoadAvgProc(loadavgTexto),
-    disco: analisarSaidaDf(saidaDf),
-    containers: avaliarContainersDocker(listaContainers, cfg.containersEsperados),
+    memoria,
+    carga,
+    disco,
+    containers,
     pipelineDinamico,
   };
 }
@@ -921,7 +976,7 @@ export async function executarTickSeguro(
       registrarErro: opcoes.registrarErro ?? registrarLog.erro,
     });
     const resumoMetricas =
-      `RAM=${res.metricas.memoria.percentualUso}% Disco=${res.metricas.disco.percentualUso}% Load1m=${res.metricas.carga.media1m} ContainersOK=${res.metricas.containers.saudaveis.length} AlertasAtivos=${res.alertasAtivos.length} Enviados=${res.alertasEnviados}`;
+      `RAM=${res.metricas.memoria.percentualUso}% Disco=${res.metricas.disco.percentualUso}% Load5m=${res.metricas.carga.media5m} ContainersOK=${res.metricas.containers.saudaveis.length} AlertasAtivos=${res.alertasAtivos.length} Enviados=${res.alertasEnviados}`;
     if (!res.checkInFinalEnviado) {
       registrarLog.erro(
         `[monitor-saude] Degradado | CheckInFinal=falha ${resumoMetricas}`,
