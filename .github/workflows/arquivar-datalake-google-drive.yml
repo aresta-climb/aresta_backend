@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
 # SPDX-License-Identifier: MPL-2.0
 
-name: Arquivar Data Lake Climático no Google Drive (D-14)
+name: Arquivar Data Lake Climático no Google Drive (Backup D-2 / Expurgo R2 D-14)
 
 on:
   schedule:
@@ -24,7 +24,7 @@ concurrency:
 
 jobs:
   arquivar-datalake-drive:
-    name: Empacotar D-14 em .tar POSIX ustar e Arquivar no Google Drive
+    name: Backup D-2 em .tar POSIX ustar no Google Drive e Expurgo R2 D-14
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -50,7 +50,7 @@ jobs:
         with:
           deno-version: v2.x
 
-      - name: Executar Arquivamento D-14 para Google Drive
+      - name: Executar Backup D-2 para Google Drive e Expurgo R2 D-14
         run: |
           deno run -A --config supabase/functions/deno.json \
             scripts/datalake/arquivar_datalake_google_drive.ts
