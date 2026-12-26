@@ -6,12 +6,12 @@ Persiste o estado privado do orquestrador (`estado_orquestrador_clima`), o estad
 
 ## Requirements
 
-### Requirement: Tabelas privadas de estado e buffer no Supabase sob RLS estrito
-O sistema SHALL manter nas migrações SQL as tabelas privadas `public.estado_orquestrador_clima`, `public.estado_celulas_clima` (lista de permissão `CHECK` das 7 fontes públicas, backfill atômico a partir de `estado_picos.series_por_fonte`) e `public.pontos_calibracao_privados` sob RLS sem políticas públicas e acesso exclusivo de `service_role`, preservando temporariamente `buffer_historico_clima_diario` sem novas escritas até a limpeza pós-migração.
+### Requirement: Tabelas privadas de estado no Supabase sob RLS estrito sem buffer legado
+O sistema SHALL manter sob RLS exclusivo de `service_role` as tabelas `public.estado_orquestrador_clima`, `public.estado_celulas_clima` (7 fontes públicas, backfill atômico de `estado_picos`) e `public.pontos_calibracao_privados`, removendo fisicamente a tabela legada `public.buffer_historico_clima_diario` e suas RPCs (`acumular_buffer_historico_clima_diario` e `remover_buffer_historico_clima_diario`).
 
-#### Scenario: Isolamento total das tabelas privadas de clima
-- **WHEN** a migração SQL é aplicada ao banco PostgreSQL do Supabase
-- **THEN** `estado_orquestrador_clima`, `estado_celulas_clima`, `pontos_calibracao_privados` e suas RPCs transacionais (`upsert_estado_celulas_clima` e `limpar_celulas_orfas_clima`, rejeitando lista vazia) SHALL ser acessíveis exclusivamente por `service_role`, impedindo leitura ou escrita por `anon` e `authenticated`
+#### Scenario: Isolamento total das tabelas privadas de clima e ausência do legado v1
+- **WHEN** todas as migrações SQL são aplicadas ao banco PostgreSQL do Supabase
+- **THEN** `estado_orquestrador_clima`, `estado_celulas_clima`, `pontos_calibracao_privados` e suas RPCs transacionais (`upsert_estado_celulas_clima` e `limpar_celulas_orfas_clima`, rejeitando lista vazia) SHALL ser acessíveis exclusivamente por `service_role`, impedindo leitura ou escrita por `anon` e `authenticated`, e `buffer_historico_clima_diario` bem como as RPCs `acumular_buffer_historico_clima_diario` e `remover_buffer_historico_clima_diario` SHALL não existir mais no schema `public`
 
 #### Scenario: Backfill atômico na migration preserva 100% dos 7 modelos públicos sem downtime
 - **WHEN** a migração SQL executa sobre um banco já operacional contendo `estado_orquestrador_clima.estado_picos[*].series_por_fonte` e `buffer_historico_clima_diario.picos_coordenadas`
