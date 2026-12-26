@@ -66,7 +66,7 @@ export const FONTES_CLIMA_PAINEL: ReadonlyArray<{
   { fonte_id: "nasa_firms_inpe", nome_exibicao: "NASA FIRMS / INPE Queimadas" },
   { fonte_id: "pardig", nome_exibicao: "Google DeepMind PARDIG-NRT" },
   { fonte_id: "inmet_avisos", nome_exibicao: "INMET Avisos Meteorológicos" },
-  { fonte_id: "open_meteo_ecmwf_ifs", nome_exibicao: "ECMWF IFS 0.25°" },
+  { fonte_id: "open_meteo_ecmwf_ifs", nome_exibicao: "ECMWF IFS 9 km" },
   { fonte_id: "open_meteo_ecmwf_aifs", nome_exibicao: "ECMWF AIFS 0.25°" },
   { fonte_id: "open_meteo_gfs", nome_exibicao: "NOAA GFS Seamless" },
   { fonte_id: "open_meteo_icon", nome_exibicao: "DWD ICON Global" },
@@ -159,13 +159,16 @@ export async function obterSaudeClimaPainel(entrada: {
     : null;
 
   const ultimoLog = logs.length > 0 ? logs[logs.length - 1] : null;
+  const ultimoLogColetaCemaden = [...logs]
+    .reverse()
+    .find((l) => l.fontes["cemaden"]?.coletou === true) ?? ultimoLog;
   const statusCemadenAtual = estadoOrq?.saude_fontes["cemaden"]?.status ??
     ultimoLog?.fontes["cemaden"]?.status ??
     "indisponivel";
   const ufsFalhasCemaden = statusCemadenAtual === "ok"
     ? []
-    : Array.isArray(ultimoLog?.ufs_falhas_cemaden)
-    ? [...ultimoLog.ufs_falhas_cemaden]
+    : Array.isArray(ultimoLogColetaCemaden?.ufs_falhas_cemaden)
+    ? [...ultimoLogColetaCemaden.ufs_falhas_cemaden]
     : [];
 
   const fontes: ResumoSaudeFonteClima[] = FONTES_CLIMA_PAINEL.map((def) => {
@@ -190,7 +193,11 @@ export async function obterSaudeClimaPainel(entrada: {
     }
 
     const saudeOrq = estadoOrq?.saude_fontes[def.fonte_id];
-    const ultimaOrq = estadoOrq?.ultima_atualizacao_por_fonte[def.fonte_id] ?? null;
+    const ultimaOrq = def.fonte_id === "weathernext_3"
+      ? (estadoOrq?.cache_estado_tempo_real.ultimo_init_weathernext_utc ?? null)
+      : def.fonte_id === "pardig"
+      ? (estadoOrq?.ultimo_quadro_pardig_utc ?? null)
+      : (estadoOrq?.ultima_atualizacao_por_fonte[def.fonte_id] ?? null);
     const statusAtual = saudeOrq?.status ?? ultimoStatusLog ?? "indisponivel";
     const detalheAtual = limparMarcadoresSentryDetalhe(
       saudeOrq?.detalhe ?? ultimoDetalheLog,

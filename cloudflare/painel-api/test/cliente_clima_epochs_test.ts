@@ -12,6 +12,7 @@ import {
   codificarPrevisaoPicoDetalhada,
 } from "../../../aresta_api/proto/generated/ts/dinamico.ts";
 import { codificarIndice } from "../../../aresta_api/proto/generated/ts/indice.ts";
+import { empacotarTarUstar } from "../../../scripts/datalake/empacotador_tar_ustar.ts";
 import { FONTES_CLIMA_REGISTRADAS } from "../../../supabase/functions/atualizar-dados-dinamicos/registro_fontes_clima.ts";
 import { RelatorSentryFake } from "../../../supabase/functions/compartilhado/relator_sentry_fake.ts";
 import {
@@ -49,6 +50,10 @@ Deno.test("cliente_clima_epochs: paridade 1:1 das 13 fontes com FONTES_CLIMA_REG
   const idsPainel = FONTES_CLIMA_PAINEL.map((f) => f.fonte_id).sort();
   assertEquals(idsPainel.length, 13);
   assertEquals(idsPainel, idsRegistrados);
+  assertEquals(
+    FONTES_CLIMA_PAINEL.find((f) => f.fonte_id === "open_meteo_ecmwf_ifs")?.nome_exibicao,
+    "ECMWF IFS 9 km",
+  );
 
   assertEquals(
     limparMarcadoresSentryDetalhe(
@@ -69,25 +74,33 @@ Deno.test("cliente_clima_epochs: obterSaudeClimaPainel agrega logs_saude_clima +
   supabase.estadoOrquestradorClima = {
     ultima_atualizacao_por_fonte: {
       cemaden: "2026-12-26T01:00:00Z",
-      weathernext_3: "2026-12-26T00:00:00Z",
+      pardig: "2026-12-26T01:23:00Z",
+      weathernext_3: "2026-12-26T01:23:00Z",
     },
+    ultimo_quadro_pardig_utc: "2026-12-26T00:45:00Z",
     saude_fontes: {
       cemaden: {
         status: "parcial",
         verificado_em: "2026-12-26T01:00:00Z",
         detalhe: "UF MG timeout [falhas_consecutivas=2]",
       },
+      pardig: {
+        status: "ok",
+        verificado_em: "2026-12-26T01:23:00Z",
+        detalhe: "nenhum quadro novo",
+      },
       weathernext_3: {
         status: "ok",
-        verificado_em: "2026-12-26T00:00:00Z",
+        verificado_em: "2026-12-26T01:23:00Z",
         detalhe: "",
       },
     },
     cache_estado_tempo_real: {
       mes_cota_bigquery_utc: "2026-12",
       bytes_cobrados_bigquery_mes: 123_456_789,
+      ultimo_init_weathernext_utc: "2026-12-26T00:00:00Z",
     },
-    atualizado_em: "2026-12-26T01:03:00Z",
+    atualizado_em: "2026-12-26T01:23:00Z",
   };
 
   await anexarLinhaNdjsonR2(r2, "saude_clima", {
@@ -114,6 +127,21 @@ Deno.test("cliente_clima_epochs: obterSaudeClimaPainel agrega logs_saude_clima +
     },
     ufs_falhas_cemaden: ["MG"],
   });
+  // Tick subsequente propagado (coletou: false, ufs_falhas_cemaden: []) não pode apagar ["MG"] enquanto cemaden continua parcial
+  await anexarLinhaNdjsonR2(r2, "saude_clima", {
+    ts: "2026-12-26T01:13:00Z",
+    duracao_ms: 1500,
+    cpu_ms: 120,
+    fontes: {
+      cemaden: {
+        status: "parcial",
+        coletou: false,
+        rodada_utc: "2026-12-26T01:00:00Z",
+        detalhe: "UF MG timeout",
+      },
+    },
+    ufs_falhas_cemaden: [],
+  });
 
   const res = await obterSaudeClimaPainel({
     bucketHistorico: r2,
@@ -121,21 +149,25 @@ Deno.test("cliente_clima_epochs: obterSaudeClimaPainel agrega logs_saude_clima +
     inicio: "2026-12-26",
     fim: "2026-12-26",
     datasUtc: ["2026-12-26"],
-    agora: new Date("2026-12-26T01:05:00Z"),
+    agora: new Date("2026-12-26T01:25:00Z"),
   });
 
   assertEquals(res.fontes.length, 13);
   assertEquals(res.cota_mensal_bigquery_bytes, 123_456_789);
   assertEquals(res.limite_mensal_bigquery_bytes, 1_099_511_627_776);
   assertEquals(res.ufs_falhas_cemaden, ["MG"]);
-  assertEquals(res.ultima_execucao_orquestrador, "2026-12-26T01:03:00Z");
+  assertEquals(res.ultima_execucao_orquestrador, "2026-12-26T01:23:00Z");
 
   const cemaden = res.fontes.find((f) => f.fonte_id === "cemaden")!;
   assertEquals(cemaden.status_atual, "parcial");
-  assertEquals(cemaden.uptime_pct, 50);
-  assertEquals(cemaden.total_ticks, 2);
+  assertEquals(cemaden.uptime_pct, 33.33);
+  assertEquals(cemaden.total_ticks, 3);
   assertEquals(cemaden.ticks_coleta, 2);
   assertEquals(cemaden.detalhe_atual, "UF MG timeout");
+  const wn = res.fontes.find((f) => f.fonte_id === "weathernext_3")!;
+  assertEquals(wn.ultima_rodada_utc, "2026-12-26T00:00:00Z");
+  const pardig = res.fontes.find((f) => f.fonte_id === "pardig")!;
+  assertEquals(pardig.ultima_rodada_utc, "2026-12-26T00:45:00Z");
 
   // Status ok do CEMADEN limpa ufs_falhas_cemaden obsoletas de ticks antigos
   supabase.estadoOrquestradorClima.saude_fontes.cemaden.status = "ok";
@@ -876,4 +908,134 @@ Deno.test("cliente_clima_epochs: obterConteudoEpochClima decodifica camada=atual
   });
   assertEquals(saudeNulo.cota_mensal_bigquery_bytes, null);
   assertEquals(saudeNulo.ultima_execucao_orquestrador, null);
+});
+
+Deno.test("cliente_clima_epochs: camada cold lê TAR POSIX ustar real da PEA-0040 com caminhos Hive v2/... e grade 0.09°", async () => {
+  const r2 = new BucketR2PainelFake();
+  const drive = new ClienteGoogleDriveFake();
+
+  const chavePub =
+    "v2/previsoes/ano=2026/mes=12/dia=01/open_meteo_ecmwf_ifs_20261201T000000Z.json.gz";
+  const chaveCal =
+    "v2/calibracao/previsoes/ano=2026/mes=12/dia=01/open_meteo_ecmwf_ifs_20261201T000000Z.json.gz";
+
+  const microPub: MicroArquivoPrevisaoR2 = {
+    versao_schema: 2,
+    data_utc: "2026-12-01",
+    coletado_em: "2026-12-01T00:00:00Z",
+    fonte_id: "open_meteo_ecmwf_ifs",
+    grade_graus: 0.09,
+    escopo: "publico",
+    previsoes_por_celula: {
+      "g0.09:-19.350,-43.560": {
+        fonte_id: "open_meteo_ecmwf_ifs",
+        nome_fonte: "ECMWF IFS 9 km",
+        coletado_em: "2026-12-01T00:00:00Z",
+        rodada_modelo_utc: "2026-12-01T00:00:00Z",
+        inicio_utc: "2026-12-01T00:00:00Z",
+        passo_horas: 3,
+        horizonte_horas: 24,
+        resolucao_nativa_horas: 3,
+        latitude_celula: -19.35,
+        longitude_celula: -43.56,
+        altitude_modelo_m: 1100,
+      },
+    },
+  };
+  const microCal: MicroArquivoPrevisaoR2 = {
+    ...microPub,
+    escopo: "calibracao",
+    previsoes_por_celula: {
+      "g0.09:-3.060,-60.030": {
+        ...microPub.previsoes_por_celula["g0.09:-19.350,-43.560"],
+        latitude_celula: -3.06,
+        longitude_celula: -60.03,
+      },
+    },
+  };
+
+  const tarPub = await empacotarTarUstar(
+    [{ caminho: chavePub, conteudo: await comprimirJsonGzip(microPub) }],
+    { mtimeSegundos: 1_764_547_200 },
+  );
+  const tarCal = await empacotarTarUstar(
+    [{ caminho: chaveCal, conteudo: await comprimirJsonGzip(microCal) }],
+    { mtimeSegundos: 1_764_547_200 },
+  );
+
+  drive.registrarArquivo("drv-ustar-pub", tarPub.bytesTar);
+  drive.registrarArquivo("drv-ustar-cal", tarCal.bytesTar);
+
+  const indiceReal: IndiceTarArquivoFrio = {
+    versao_schema: 2,
+    data_utc: "2026-12-01",
+    gerado_em: "2026-12-16T03:00:00Z",
+    pacotes: {
+      previsoes: {
+        drive_file_id: "drv-ustar-pub",
+        nome_arquivo: "previsoes_2026-12-01.tar",
+        tamanho_bytes: tarPub.tamanhoBytes,
+        sha256: tarPub.sha256,
+        entradas: tarPub.entradas,
+      },
+      calibracao: {
+        drive_file_id: "drv-ustar-cal",
+        nome_arquivo: "calibracao_2026-12-01.tar",
+        tamanho_bytes: tarCal.tamanhoBytes,
+        sha256: tarCal.sha256,
+        entradas: tarCal.entradas,
+      },
+    },
+  };
+  await r2.put(
+    "v2/meta/indices_frio/ano=2026/mes=12/indice_2026-12-01.json",
+    JSON.stringify(indiceReal),
+  );
+
+  const listagem = await listarEpochsClima({
+    bucketHistorico: r2,
+    datasUtc: ["2026-12-01"],
+    agora: new Date("2026-12-26T00:00:00Z"),
+  });
+  const diaCold = listagem.dias.find((d) =>
+    d.camada === "cold" && d.data_utc === "2026-12-01"
+  )!;
+  assertEquals(diaCold.arquivos.length, 2);
+  assertEquals(
+    diaCold.arquivos.some((a) =>
+      a.chave_ou_caminho === chavePub &&
+      a.pacote_cold === "previsoes" &&
+      a.fonte_id === "open_meteo_ecmwf_ifs" &&
+      a.coletado_em === "2026-12-01T00:00:00Z"
+    ),
+    true,
+  );
+  assertEquals(
+    diaCold.arquivos.some((a) =>
+      a.chave_ou_caminho === chaveCal &&
+      a.pacote_cold === "calibracao" &&
+      a.fonte_id === "open_meteo_ecmwf_ifs"
+    ),
+    true,
+  );
+
+  // Leitura Range direta com chave Hive completa e fallback calibracao -> previsoes na célula 0.09° compartilhada
+  const respFallback = await obterConteudoEpochClima({
+    params: {
+      camada: "cold",
+      data: "2026-12-01",
+      pacote: "calibracao",
+      arquivo: chaveCal,
+      celula_id: "g0.09:-19.350,-43.560",
+    },
+    bucketHistorico: r2,
+    clienteGoogleDrive: drive,
+  });
+  assertEquals(respFallback.status, 200);
+  const dec = await descomprimirJsonGzip<MicroArquivoPrevisaoR2>(
+    await respFallback.arrayBuffer(),
+  );
+  assertEquals(dec.escopo, "publico");
+  assertEquals(dec.grade_graus, 0.09);
+  assertEquals("g0.09:-19.350,-43.560" in dec.previsoes_por_celula, true);
 });

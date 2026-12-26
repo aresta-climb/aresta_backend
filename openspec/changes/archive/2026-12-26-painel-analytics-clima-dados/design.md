@@ -12,7 +12,7 @@ Ver `proposal.md` para motivação e escopo. Esta Fatia 2 empilha sobre a Fatia 
 - Garantir zero falsos alertas `502` no Sentry para erros de entrada `4xx` (`ErroDominioPainel` em todas as 9 rotas).
 
 **Non-Goals:**
-- Alterar a Edge Function `atualizar-dados-dinamicos` para remover `.yaml` (Fase 4b diferida pós-validação em produção) ou acoplar chamadas ao Data Lake `v2` antes do merge da PEA-0040.
+- Alterar a Edge Function `atualizar-dados-dinamicos` para remover `.yaml` (Fase 4b diferida pós-validação em produção de `painel.arestaclimb.com`). O emissor não-bloqueante `emissor_saude_clima_painel.ts` (`POST /api/v1/painel/ingestao/saude-clima`) foi acoplado ao orquestrador após o merge da PEA-0040 na `main`.
 - Construir interface web (entregue no repositório `aresta-climb/aresta_painel`).
 
 ## Decisions

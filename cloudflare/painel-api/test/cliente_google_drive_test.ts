@@ -5,8 +5,9 @@ import { assertEquals, assertRejects } from "@std/assert";
 import { ProvedorTokenGoogle } from "../src/autenticacao_google.ts";
 import { ClienteGoogleDriveHttp } from "../src/cliente_google_drive.ts";
 
-Deno.test("cliente_google_drive: envia GET Range e devolve bytes exatos em HTTP 206", async () => {
+Deno.test("cliente_google_drive: envia GET Range com Accept-Encoding identity e devolve bytes exatos em HTTP 206", async () => {
   let rangeEnviado = "";
+  let acceptEncodingEnviado = "";
   let urlChamada = "";
 
   const fetchMock: typeof fetch = (input, init) => {
@@ -19,7 +20,9 @@ Deno.test("cliente_google_drive: envia GET Range e devolve bytes exatos em HTTP 
       );
     }
     urlChamada = url;
-    rangeEnviado = new Headers(init?.headers).get("Range") ?? "";
+    const headers = new Headers(init?.headers);
+    rangeEnviado = headers.get("Range") ?? "";
+    acceptEncodingEnviado = headers.get("Accept-Encoding") ?? "";
     return Promise.resolve(new Response(new Uint8Array([7, 8, 9, 10]), { status: 206 }));
   };
 
@@ -35,6 +38,7 @@ Deno.test("cliente_google_drive: envia GET Range e devolve bytes exatos em HTTP 
     "https://www.googleapis.com/drive/v3/files/file-abc?alt=media",
   );
   assertEquals(rangeEnviado, "bytes=512-515");
+  assertEquals(acceptEncodingEnviado, "identity");
   assertEquals(bytes, new Uint8Array([7, 8, 9, 10]));
 });
 
