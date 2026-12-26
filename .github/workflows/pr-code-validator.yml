@@ -157,6 +157,27 @@ jobs:
         if: always()
         run: supabase stop --no-backup || true
 
+  testar-datalake-arquivo-frio:
+    name: Testar Camada Fria do Data Lake (scripts/datalake)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+
+      - name: Setup Deno
+        uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        with:
+          deno-version: v2.x
+
+      - name: Testar SPDX, Workflows de Camada Fria e Suíte scripts/datalake
+        run: |
+          deno test -A --config supabase/functions/deno.json \
+            --filter "/escopo scripts\/datalake|workflows camada fria/" \
+            supabase/functions/compartilhado/validador_cabecalhos_spdx_test.ts
+          deno test -A --config supabase/functions/deno.json scripts/datalake/
+
   validacao-geral:
     name: Validação Geral do Backend (PR)
     runs-on: ubuntu-latest
@@ -166,6 +187,7 @@ jobs:
       - testar-supabase-functions
       - testar-cloudflare-workers
       - testar-gcp-infra
+      - testar-datalake-arquivo-frio
       - smoke-exclusao-conta-docker
     if: always()
     steps:
@@ -175,10 +197,11 @@ jobs:
           RES_FN: ${{ needs.testar-supabase-functions.result }}
           RES_WK: ${{ needs.testar-cloudflare-workers.result }}
           RES_GCP: ${{ needs.testar-gcp-infra.result }}
+          RES_DATALAKE: ${{ needs.testar-datalake-arquivo-frio.result }}
           RES_SMOKE: ${{ needs.smoke-exclusao-conta-docker.result }}
         run: |
-          echo "governanca=$RES_GOV | supabase-functions=$RES_FN | cloudflare-workers=$RES_WK | gcp-infra=$RES_GCP | smoke-exclusao=$RES_SMOKE"
-          if [ "$RES_GOV" != "success" ] || [ "$RES_FN" != "success" ] || [ "$RES_WK" != "success" ] || [ "$RES_GCP" != "success" ] || [ "$RES_SMOKE" != "success" ]; then
+          echo "governanca=$RES_GOV | supabase-functions=$RES_FN | cloudflare-workers=$RES_WK | gcp-infra=$RES_GCP | datalake=$RES_DATALAKE | smoke-exclusao=$RES_SMOKE"
+          if [ "$RES_GOV" != "success" ] || [ "$RES_FN" != "success" ] || [ "$RES_WK" != "success" ] || [ "$RES_GCP" != "success" ] || [ "$RES_DATALAKE" != "success" ] || [ "$RES_SMOKE" != "success" ]; then
             echo "::error::Uma ou mais checagens obrigatórias do backend falharam."
             exit 1
           fi

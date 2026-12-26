@@ -1,0 +1,56 @@
+# SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
+# SPDX-License-Identifier: MPL-2.0
+
+name: Arquivar Data Lake Climático no Google Drive (D-14)
+
+on:
+  schedule:
+    # Diariamente às 06:00 UTC (1 hora antes da sincronização do INMET)
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Simular sem enviar ao Drive nem remover objetos no R2"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: datalake-arquivo-frio-meta
+  cancel-in-progress: false
+
+jobs:
+  arquivar-datalake-drive:
+    name: Empacotar D-14 em .tar POSIX ustar e Arquivar no Google Drive
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      R2_DINAMICO_ACCOUNT_ID: ${{ secrets.R2_DINAMICO_ACCOUNT_ID }}
+      R2_DINAMICO_ACCESS_KEY_ID: ${{ secrets.R2_DINAMICO_ACCESS_KEY_ID }}
+      R2_DINAMICO_SECRET_ACCESS_KEY: ${{ secrets.R2_DINAMICO_SECRET_ACCESS_KEY }}
+      R2_BUCKET_HISTORICO: ${{ secrets.R2_BUCKET_HISTORICO }}
+      GOOGLE_DRIVE_CLIENT_ID: ${{ secrets.GOOGLE_DRIVE_CLIENT_ID }}
+      GOOGLE_DRIVE_CLIENT_SECRET: ${{ secrets.GOOGLE_DRIVE_CLIENT_SECRET }}
+      GOOGLE_DRIVE_REFRESH_TOKEN: ${{ secrets.GOOGLE_DRIVE_REFRESH_TOKEN }}
+      GOOGLE_DRIVE_PASTA_RAIZ_ID: ${{ secrets.GOOGLE_DRIVE_PASTA_RAIZ_ID }}
+      SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
+      SENTRY_ENVIRONMENT: producao
+      DRY_RUN: ${{ inputs.dry_run || 'false' }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+
+      - name: Setup Deno
+        uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        with:
+          deno-version: v2.x
+
+      - name: Executar Arquivamento D-14 para Google Drive
+        run: |
+          deno run -A --config supabase/functions/deno.json \
+            scripts/datalake/arquivar_datalake_google_drive.ts
