@@ -66,6 +66,7 @@ jobs:
           - alertas
           - app-links
           - catalogo
+          - cemaden-proxy
           - feedback
           - fixalog
           - previa

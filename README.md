@@ -15,6 +15,7 @@ Este repositório contém a infraestrutura de backend e as Edge Functions do **A
    - Esquemas PostgreSQL/RLS e PowerSync (`supabase/migrations/` e `supabase/powersync_sync_rules.yaml`): tabelas `perfis` (com `exclusao_agendada_em` e `idioma_preferido`), `cadenas`, `interacoes_comunidade` (com `pico_id` obrigatório e RLS restrita ao titular + *"Meus Alertas"*, sem leitura `anon`), `picos_comunidade_pendentes` (fila privada `service_role` alimentada por triggers), helpers privados em `interno.*` e RPCs `agendar_exclusao_minha_conta`, `cancelar_exclusao_minha_conta` e `purgar_conta_agendada` (contratos em `aresta_api/openapi/{perfil,perfil_admin,caderneta,interacoes_comunidade}.yaml`).
 4. **Cloudflare Workers em Borda (`cloudflare/`)**:
    - `catalogo` (`catalogo.arestaclimb.com`): Sincronização incremental (Delta Squash) do catálogo SQLite (`catalogo.db`) via Cloudflare D1.
+   - `cemaden-proxy` (`cemaden-proxy.arestaclimb.com`): Proxy autenticado com batching em 3 lotes de 9 UFs (sem `JSON.parse` na borda) e streaming de `311_24.json` para coleta nacional do CEMADEN via DNS resiliente da Cloudflare (`1.1.1.1`).
    - `feedback` (`feedback.arestaclimb.com`): Proxy com cache imutável para anexos de feedback e redirecionamento para diagnóstico no Supabase.
    - `app-links` (`aresta.cc`, `arestaclimb.com/croquis*` e `serving.arestaclimb.com/api/v1/perfil/midia*`): Verificação de Android App Links / iOS Universal Links (`.well-known`), redirecionamento `301` de links curtos preservando CGI args/UTMs, vitrine web SSR indexável e API de mídia de perfil autenticada do titular no R2 (bloqueio `403 CONTA_EXCLUSAO_AGENDADA` em carência; zero rotas `/admin` públicas).
    - `previa` (`previa.arestaclimb.com`): Proxy de artefatos de prévia de Pull Requests e túnel WebSocket do Editor Desktop.
@@ -30,6 +31,7 @@ cloudflare/
 ├── alertas/              # Worker roteador de alertas em 3 canais: ntfy + Discord + WAHA + fallback Resend (alertas.arestaclimb.com)
 ├── app-links/            # Worker de App Links, OpenGraph SSR e Umami (aresta.cc)
 ├── catalogo/             # Worker de Delta Sync do catálogo SQLite (catalogo.arestaclimb.com)
+├── cemaden-proxy/        # Worker proxy autenticado com batching do CEMADEN via DNS 1.1.1.1 (cemaden-proxy.arestaclimb.com)
 ├── feedback/             # Worker de proxy de anexos de feedback (feedback.arestaclimb.com)
 └── previa/               # Worker de prévia de Pull Requests (previa.arestaclimb.com)
 gcp/
@@ -89,6 +91,7 @@ As Edge Functions utilizam as seguintes variáveis de ambiente:
 * `GITHUB_BOT_TOKEN`: **(Obrigatório em `git-proxy`/`create-pr`)** Token de acesso pessoal ou de GitHub App com permissão de escrita (`Contents: Read & Write`, `Pull Requests: Read & Write`) no repositório `aresta-climb/aresta_db`.
 * `SENTRY_DSN`: **(Obrigatório em produção)** DSN de ingestão HTTP Envelope do Sentry usado por todas as Supabase Edge Functions e Cloudflare Workers (`relator_sentry.ts`) para reporte imediato de falhas críticas e alertas deduplicados de contingência.
 * `NASA_FIRMS_MAP_KEY`: **(Produção — `atualizar-dados-dinamicos`)** Chave da API NASA FIRMS para consulta direta aos 3 satélites polares `VIIRS 375m` (`SNPP`, `NOAA-20` e `NOAA-21`), com contingência monitorada para o catálogo diário `INPE BDQueimadas`.
+* `CEMADEN_PROXY_URL` / `CEMADEN_PROXY_TOKEN`: **(Opcionais — `atualizar-dados-dinamicos` e Worker `aresta-cemaden-proxy`)** URL base (`https://cemaden-proxy.arestaclimb.com`) e segredo Bearer compartilhado do proxy em borda do CEMADEN (3 lotes de 9 UFs + streaming de `311_24.json`, com fallback direto explícito reportado ao Sentry caso o proxy falhe).
 * `R2_SERVING_ACCOUNT_ID` / `R2_SERVING_ACCESS_KEY_ID` / `R2_SERVING_SECRET_ACCESS_KEY`: **(Obrigatórios — `processar-exclusoes-agendadas`)** Credenciais S3 (AWS SigV4) do token R2 dedicado para remoção privada de mídias em `perfil/{autor_id_publico}/` no bucket `aresta-serving` (`R2_BUCKET_SERVING`, opcional).
 * `R2_SERVING_ENDPOINT_URL` / `RESEND_API_URL`: **(Opcionais — somente testes/smoke locais)** Sobrescrevem o endpoint S3 do R2 e da API Resend na Edge Function `processar-exclusoes-agendadas`.
 * `RESEND_API_KEY`: **(Obrigatório — `processar-exclusoes-agendadas`)** Chave dedicada do Resend (*Sending access* em `arestaclimb.com`) para envio dos e-mails transacionais de confirmação de exclusão de conta (`conta@arestaclimb.com`).
@@ -102,7 +105,7 @@ As Edge Functions utilizam as seguintes variáveis de ambiente:
 Conforme estabelecido em nossos [Princípios de Engenharia](AGENTS.md), seguimos TDD com testes orientados a comportamento e 100% de cobertura. Para rodar todos os testes unitários, de integração e de conformidade SPDX (incluindo Supabase Edge Functions e Cloudflare Workers):
 
 ```bash
-deno test -A --config supabase/functions/deno.json supabase/functions/ scripts/datalake/ gcp/vm-servicos/ cloudflare/alertas/test/ cloudflare/app-links/test/ cloudflare/catalogo/test/ cloudflare/feedback/test/ cloudflare/fixalog/test/ cloudflare/previa/test/
+deno test -A --config supabase/functions/deno.json supabase/functions/ scripts/datalake/ gcp/vm-servicos/ cloudflare/alertas/test/ cloudflare/app-links/test/ cloudflare/catalogo/test/ cloudflare/cemaden-proxy/test/ cloudflare/feedback/test/ cloudflare/fixalog/test/ cloudflare/previa/test/
 ```
 
 ---

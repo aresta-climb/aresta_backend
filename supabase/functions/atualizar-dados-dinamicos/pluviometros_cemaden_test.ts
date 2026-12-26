@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import test from "node:test";
 import { RelatorSentryFake } from "../compartilhado/relator_sentry_fake.ts";
+import { processarRequisicao as processarRequisicaoProxyCemaden } from "../../../cloudflare/cemaden-proxy/src/index.ts";
 import { pontoEmPoligono } from "./geometria_contornos.ts";
 import {
   calcularHashPicosCemaden,
@@ -1376,6 +1377,388 @@ test(
       for (const t of timersAtivos) clearTimeout(t);
       servidor.closeAllConnections?.();
       servidor.close();
+    }
+  },
+);
+
+test(
+  "Pluviômetros CEMADEN (Proxy Cloudflare ponta a ponta): coleta cadastro e 27 UFs em 3 lotes de 9 via Worker real sem chamar upstream direto",
+  async () => {
+    const chamadasDiretas: string[] = [];
+    const chamadasProxy: string[] = [];
+
+    // 1. Micro-servidor simulando o upstream oficial do CEMADEN (chamado apenas pelo Worker)
+    const servidorUpstream = Deno.serve(
+      { port: 0, hostname: "127.0.0.1", onListen: () => {} },
+      (req) => {
+        const u = new URL(req.url);
+        if (u.pathname === "/dados/311_24.json") {
+          return new Response(
+            "estacoes(" +
+              JSON.stringify([
+                {
+                  estacao: [
+                    {
+                      idestacao: 9410,
+                      uf: "MG",
+                      cidade: "SANTA LUZIA",
+                      nomeestacao: "Carreira Comprida",
+                      latitude: -19.77,
+                      longitude: -43.85,
+                      status: 0,
+                    },
+                    {
+                      idestacao: 13822,
+                      uf: "RJ",
+                      cidade: "TERESOPOLIS",
+                      nomeestacao: "PARNASO",
+                      latitude: -22.45,
+                      longitude: -42.98,
+                      status: 0,
+                    },
+                  ],
+                },
+              ]) +
+              ");",
+            { status: 200, headers: { "Content-Type": "application/javascript" } },
+          );
+        }
+        if (u.pathname === "/graficos/interativo/getJson2.php") {
+          const uf = u.searchParams.get("uf");
+          if (uf === "MG") {
+            return new Response(
+              JSON.stringify([
+                {
+                  idestacao: 9410,
+                  uf: "MG",
+                  cidade: "SANTA LUZIA",
+                  nomeestacao: "Carreira Comprida",
+                  ultimovalor: 0.6,
+                  acc1hr: 1.2,
+                  acc3hr: 2.0,
+                  acc24hr: 8.5,
+                  acc96hr: 15.0,
+                  datahoraUltimovalor: "26/12/26 11:55",
+                },
+              ]),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            );
+          }
+          if (uf === "RJ") {
+            return new Response(
+              JSON.stringify([
+                {
+                  idestacao: 13822,
+                  uf: "RJ",
+                  cidade: "TERESOPOLIS",
+                  nomeestacao: "PARNASO",
+                  ultimovalor: 0.0,
+                  acc1hr: 0.0,
+                  acc24hr: 0.0,
+                  datahoraUltimovalor: "26/12/26 11:55",
+                },
+              ]),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            );
+          }
+          return new Response("[]", {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response("not found", { status: 404 });
+      },
+    );
+
+    const baseUpstream = `http://127.0.0.1:${servidorUpstream.addr.port}`;
+
+    // 2. Micro-servidor rodando o handler REAL do Cloudflare Worker aresta-cemaden-proxy
+    const servidorProxy = Deno.serve(
+      { port: 0, hostname: "127.0.0.1", onListen: () => {} },
+      (req) => {
+        const u = new URL(req.url);
+        chamadasProxy.push(`${u.pathname}${u.search}`);
+        return processarRequisicaoProxyCemaden(req, {
+          CEMADEN_PROXY_TOKEN: "token-secreto-cemaden",
+          CEMADEN_URL_LEITURAS_UF_BASE:
+            `${baseUpstream}/graficos/interativo/getJson2.php`,
+          CEMADEN_URL_CADASTRO_JSONP: `${baseUpstream}/dados/311_24.json`,
+          CEMADEN_ATRASO_RETENTATIVA_MS: "0",
+        });
+      },
+    );
+
+    // 3. Servidor direto dummy que não deve ser chamado quando o proxy está saudável
+    const servidorDiretoSentinela = Deno.serve(
+      { port: 0, hostname: "127.0.0.1", onListen: () => {} },
+      (req) => {
+        chamadasDiretas.push(req.url);
+        return new Response("nao-deveria-chamar", { status: 500 });
+      },
+    );
+
+    try {
+      const baseProxy = `http://127.0.0.1:${servidorProxy.addr.port}`;
+      const baseSentinela = `http://127.0.0.1:${servidorDiretoSentinela.addr.port}`;
+      const saude = new RegistroSaudeFontes();
+      const relator = new RelatorSentryFake();
+
+      const coleta = await coletarPluviometrosCemadenAoVivo(
+        [{ id: "santa_luzia", latitude: -19.77, longitude: -43.85 }],
+        {
+          urlCadastroJsonp: `${baseSentinela}/dados/311_24.json`,
+          urlLeiturasUfBase: `${baseSentinela}/graficos/interativo/getJson2.php`,
+          urlProxyBase: baseProxy,
+          tokenProxy: "token-secreto-cemaden",
+          agoraUtc: new Date("2026-12-26T12:00:00Z"),
+          saude,
+          relatorSentry: relator,
+          dsnSentry: "https://fake@sentry.io/1",
+          atrasoRetentativaMs: 0,
+        },
+      );
+
+      assert.equal(chamadasDiretas.length, 0);
+      assert.equal(chamadasProxy.length, 4); // 1 cadastro + 3 lotes de 9 UFs
+      assert.equal(chamadasProxy[0], "/v1/cemaden/cadastro");
+      assert.equal(
+        chamadasProxy.slice(1).every((c) => c.startsWith("/v1/cemaden/lote?ufs=")),
+        true,
+      );
+      assert.equal(coleta.validas.length, 2);
+      assert.deepEqual(coleta.ufsFalhas, []);
+      assert.equal(coleta.cadastroCompletoNacional?.length, 2);
+      assert.equal(saude.paraJson()["cemaden"].status, "ok");
+      assert.equal(relator.eventos.length, 0);
+    } finally {
+      await servidorProxy.shutdown();
+      await servidorUpstream.shutdown();
+      await servidorDiretoSentinela.shutdown();
+    }
+  },
+);
+
+test(
+  "Pluviômetros CEMADEN (Proxy Cloudflare): preserva falha parcial por UF no lote e aciona circuit-breaker em HTTP 502 total sem fallback direto indevido",
+  async () => {
+    let modo: "parcial" | "total_502" = "parcial";
+    let lotesChamados = 0;
+    let chamadasDiretas = 0;
+
+    const servidorProxy = Deno.serve(
+      { port: 0, hostname: "127.0.0.1", onListen: () => {} },
+      (req) => {
+        const u = new URL(req.url);
+        if (u.pathname === "/v1/cemaden/lote") {
+          lotesChamados++;
+          const ufs = (u.searchParams.get("ufs") ?? "").split(",").filter(Boolean);
+          if (modo === "total_502") {
+            const erros: Record<string, string> = {};
+            for (const uf of ufs) erros[uf] = "Signal timed out.";
+            return new Response(JSON.stringify({ ok: {}, erros }), {
+              status: 502,
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+          const ok: Record<string, unknown[]> = {};
+          const erros: Record<string, string> = {};
+          for (const uf of ufs) {
+            if (uf === "AM") {
+              erros[uf] = "HTTP 503";
+            } else if (uf === "MG") {
+              ok[uf] = [
+                {
+                  idestacao: 9410,
+                  uf: "MG",
+                  cidade: "SANTA LUZIA",
+                  nomeestacao: "Carreira",
+                  ultimovalor: 0.4,
+                  acc1hr: 0.8,
+                  acc24hr: 4.0,
+                  datahoraUltimovalor: "26/12/26 11:55",
+                },
+              ];
+            } else {
+              ok[uf] = [];
+            }
+          }
+          return new Response(JSON.stringify({ ok, erros }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response("not found", { status: 404 });
+      },
+    );
+
+    const servidorDireto = Deno.serve(
+      { port: 0, hostname: "127.0.0.1", onListen: () => {} },
+      () => {
+        chamadasDiretas++;
+        return new Response("[]", { status: 200 });
+      },
+    );
+
+    try {
+      const picos: PicoCoordenada[] = [
+        { id: "santa_luzia", latitude: -19.77, longitude: -43.85 },
+      ];
+      const cacheFresco = {
+        atualizado_em: "2026-12-26T10:00:00Z",
+        hash_picos: calcularHashPicosCemaden(picos),
+        ufs_alvo: [...UFS_BRASIL_27],
+        estacoes: [[9410, -19.77, -43.85, "MG", "Carreira"]] as Array<
+          [number, number, number, string, string]
+        >,
+      };
+
+      const saudeParcial = new RegistroSaudeFontes();
+      const resParcial = await coletarPluviometrosCemadenAoVivo(picos, {
+        urlCadastroJsonp: `http://127.0.0.1:${servidorDireto.addr.port}/311_24.json`,
+        urlLeiturasUfBase: `http://127.0.0.1:${servidorDireto.addr.port}/getJson2.php`,
+        urlProxyBase: `http://127.0.0.1:${servidorProxy.addr.port}`,
+        tokenProxy: "tok",
+        agoraUtc: new Date("2026-12-26T12:00:00Z"),
+        saude: saudeParcial,
+        cacheCadastroAnterior: cacheFresco,
+        atrasoRetentativaMs: 0,
+      });
+      assert.equal(lotesChamados, 3);
+      assert.equal(chamadasDiretas, 0);
+      assert.equal(resParcial.validas.length, 1);
+      assert.deepEqual(resParcial.ufsFalhas, ["AM"]);
+      assert.equal(saudeParcial.paraJson()["cemaden"].status, "parcial");
+
+      // Agora simula queda total do CEMADEN upstream (HTTP 502 com {ok:{}, erros:{...}}):
+      // circuit-breaker aborta lotes 2 e 3 sem acionar fallback direto indevido
+      modo = "total_502";
+      lotesChamados = 0;
+      const saude502 = new RegistroSaudeFontes();
+      const res502 = await coletarPluviometrosCemadenAoVivo(picos, {
+        urlCadastroJsonp: `http://127.0.0.1:${servidorDireto.addr.port}/311_24.json`,
+        urlLeiturasUfBase: `http://127.0.0.1:${servidorDireto.addr.port}/getJson2.php`,
+        urlProxyBase: `http://127.0.0.1:${servidorProxy.addr.port}`,
+        tokenProxy: "tok",
+        agoraUtc: new Date("2026-12-26T12:00:00Z"),
+        saude: saude502,
+        cacheCadastroAnterior: cacheFresco,
+        atrasoRetentativaMs: 0,
+      });
+      assert.equal(lotesChamados, 1); // Lotes 2 e 3 abortados pelo circuit-breaker
+      assert.equal(chamadasDiretas, 0);
+      assert.deepEqual(res502, {
+        validas: [],
+        cadastradas: null,
+        ufsFalhas: [...UFS_BRASIL_27],
+      });
+      assert.equal(saude502.possuiFalha("cemaden"), true);
+      assert.match(
+        saude502.paraJson()["cemaden"].detalhe ?? "",
+        /circuit-breaker acionado; 18 abortadas/,
+      );
+    } finally {
+      await servidorProxy.shutdown();
+      await servidorDireto.shutdown();
+    }
+  },
+);
+
+test(
+  "Pluviômetros CEMADEN (Proxy Cloudflare): reporta ao Sentry e aciona contingência direta quando o próprio proxy falha (HTTP 500/401)",
+  async () => {
+    const servidorProxyQuebrado = Deno.serve(
+      { port: 0, hostname: "127.0.0.1", onListen: () => {} },
+      () => new Response(JSON.stringify({ erro: "Token inválido" }), { status: 401 }),
+    );
+
+    let diretosCadastro = 0;
+    let diretosUfs = 0;
+    const servidorDireto = Deno.serve(
+      { port: 0, hostname: "127.0.0.1", onListen: () => {} },
+      (req) => {
+        const u = new URL(req.url);
+        if (u.pathname === "/dados/311_24.json") {
+          diretosCadastro++;
+          return new Response(
+            "estacoes(" +
+              JSON.stringify([
+                {
+                  estacao: [
+                    {
+                      idestacao: 9410,
+                      uf: "MG",
+                      cidade: "SANTA LUZIA",
+                      nomeestacao: "Carreira",
+                      latitude: -19.77,
+                      longitude: -43.85,
+                      status: 0,
+                    },
+                  ],
+                },
+              ]) +
+              ");",
+            { status: 200 },
+          );
+        }
+        if (u.pathname === "/graficos/interativo/getJson2.php") {
+          diretosUfs++;
+          if (u.searchParams.get("uf") === "MG") {
+            return new Response(
+              JSON.stringify([
+                {
+                  idestacao: 9410,
+                  uf: "MG",
+                  cidade: "SANTA LUZIA",
+                  nomeestacao: "Carreira",
+                  ultimovalor: 0.4,
+                  acc1hr: 0.8,
+                  acc24hr: 4.0,
+                  datahoraUltimovalor: "26/12/26 11:55",
+                },
+              ]),
+              { status: 200 },
+            );
+          }
+          return new Response("[]", { status: 200 });
+        }
+        return new Response("not found", { status: 404 });
+      },
+    );
+
+    try {
+      const saude = new RegistroSaudeFontes();
+      const relator = new RelatorSentryFake();
+
+      const coleta = await coletarPluviometrosCemadenAoVivo(
+        [{ id: "santa_luzia", latitude: -19.77, longitude: -43.85 }],
+        {
+          urlCadastroJsonp:
+            `http://127.0.0.1:${servidorDireto.addr.port}/dados/311_24.json`,
+          urlLeiturasUfBase:
+            `http://127.0.0.1:${servidorDireto.addr.port}/graficos/interativo/getJson2.php`,
+          urlProxyBase: `http://127.0.0.1:${servidorProxyQuebrado.addr.port}`,
+          tokenProxy: "token-errado",
+          ufsAlvoOverride: ["MG", "RJ"],
+          agoraUtc: new Date("2026-12-26T12:00:00Z"),
+          saude,
+          relatorSentry: relator,
+          dsnSentry: "https://fake@sentry.io/1",
+          atrasoRetentativaMs: 0,
+        },
+      );
+
+      assert.equal(diretosCadastro, 1);
+      assert.equal(diretosUfs, 2);
+      assert.equal(coleta.validas.length, 1);
+      assert.deepEqual(coleta.ufsFalhas, []);
+      assert.equal(saude.paraJson()["cemaden"].status, "ok");
+      // Reportado ao Sentry uma única vez (deduplicado por tick) informando fallback direto
+      assert.equal(relator.eventos.length, 1);
+      assert.equal(relator.eventos[0].tags?.origem_falha, "proxy_cloudflare");
+      assert.match(relator.eventos[0].mensagem, /HTTP 401/);
+    } finally {
+      await servidorProxyQuebrado.shutdown();
+      await servidorDireto.shutdown();
     }
   },
 );
