@@ -1238,22 +1238,39 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
       );
     }
 
-    // 7b. anon bloqueado nas RPCs upsert_estado_celulas_clima e limpar_celulas_orfas_clima
-    for (
-      const rpcPrivada of [
-        ROTA_RPC_UPSERT_ESTADO_CELULAS,
-        ROTA_RPC_LIMPAR_CELULAS_ORFAS,
-      ]
-    ) {
-      const resRpcAnon = await fetch(`${supabaseUrl}${rpcPrivada}`, {
+    // 7b. anon e authenticated bloqueados nas RPCs upsert_estado_celulas_clima e limpar_celulas_orfas_clima
+    // (PostgREST 12+ retorna 401/403 ou 404 PGRST202 quando o role não possui EXECUTE na função)
+    const rpcsPrivadas: ReadonlyArray<{ rota: string; corpo: unknown }> = [
+      { rota: ROTA_RPC_UPSERT_ESTADO_CELULAS, corpo: { p_linhas: [] } },
+      {
+        rota: ROTA_RPC_LIMPAR_CELULAS_ORFAS,
+        corpo: { p_fonte_id: "open_meteo_gfs", p_celulas_validas: ["g0.125:0.000,0.000"] },
+      },
+    ];
+    for (const { rota, corpo } of rpcsPrivadas) {
+      const resRpcAnon = await fetch(`${supabaseUrl}${rota}`, {
         method: "POST",
         headers: { apikey: chavePublicavel, "Content-Type": "application/json" },
-        body: "{}",
+        body: JSON.stringify(corpo),
       });
       await resRpcAnon.body?.cancel();
       assert(
-        resRpcAnon.status === 401 || resRpcAnon.status === 403,
-        `Esperava 401/403 para anon em ${rpcPrivada}, recebeu ${resRpcAnon.status}`,
+        resRpcAnon.status === 401 || resRpcAnon.status === 403 || resRpcAnon.status === 404,
+        `Esperava 401/403/404 para anon em ${rota}, recebeu ${resRpcAnon.status}`,
+      );
+
+      const resRpcAuth = await fetch(`${supabaseUrl}${rota}`, {
+        method: "POST",
+        headers: {
+          ...headersUsuario(usuarioA.accessToken),
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(corpo),
+      });
+      await resRpcAuth.body?.cancel();
+      assert(
+        resRpcAuth.status === 401 || resRpcAuth.status === 403 || resRpcAuth.status === 404,
+        `Esperava 401/403/404 para authenticated em ${rota}, recebeu ${resRpcAuth.status}`,
       );
     }
 
