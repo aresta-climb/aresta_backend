@@ -43,6 +43,19 @@ export class ErroDominioPainel extends Error {
   }
 }
 
+export interface EstadoOrquestradorClimaPainel {
+  ultima_atualizacao_por_fonte: Record<string, string>;
+  saude_fontes: Record<
+    string,
+    { status: "ok" | "parcial" | "falha"; verificado_em: string; detalhe?: string }
+  >;
+  cache_estado_tempo_real: {
+    mes_cota_bigquery_utc?: string;
+    bytes_cobrados_bigquery_mes?: number;
+  };
+  atualizado_em: string | null;
+}
+
 export interface InterfaceClienteSupabasePainel {
   validarJwtUsuario(tokenBearer: string): Promise<UsuarioAutenticadoSupabase | null>;
   resolverSessaoPainel(entrada: {
@@ -60,6 +73,7 @@ export interface InterfaceClienteSupabasePainel {
     contaId: string,
   ): Promise<RespostaRevogarContaPainel>;
   obterSnapshotSaudeBanco(): Promise<EstadoBancoSupabase>;
+  obterEstadoOrquestradorClima(): Promise<EstadoOrquestradorClimaPainel | null>;
 }
 
 interface RegistroContaInterno extends ContaPainel {
@@ -86,6 +100,13 @@ export class ClienteSupabasePainelFake implements InterfaceClienteSupabasePainel
   };
   public erroForcadoSnapshot: string | null = null;
   public erroForcadoAuth: string | null = null;
+  public erroForcadoEstadoClima: string | null = null;
+  public estadoOrquestradorClima: EstadoOrquestradorClimaPainel | null = {
+    ultima_atualizacao_por_fonte: {},
+    saude_fontes: {},
+    cache_estado_tempo_real: {},
+    atualizado_em: "2026-12-26T00:00:00Z",
+  };
 
   public registrarUsuarioAuth(tokenJwt: string, usuario: UsuarioAutenticadoSupabase): void {
     this.usuariosPorJwt.set(tokenJwt, usuario);
@@ -369,6 +390,17 @@ export class ClienteSupabasePainelFake implements InterfaceClienteSupabasePainel
       return Promise.reject(new Error(this.erroForcadoSnapshot));
     }
     return Promise.resolve(structuredClone(this.snapshotBanco));
+  }
+
+  public obterEstadoOrquestradorClima(): Promise<EstadoOrquestradorClimaPainel | null> {
+    if (this.erroForcadoEstadoClima) {
+      return Promise.reject(new Error(this.erroForcadoEstadoClima));
+    }
+    return Promise.resolve(
+      this.estadoOrquestradorClima
+        ? structuredClone(this.estadoOrquestradorClima)
+        : null,
+    );
   }
 
   private registrarAuditoria(

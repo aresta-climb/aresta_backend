@@ -7,27 +7,39 @@
  * Camada fina responsável por:
  * - Cabeçalhos anti-indexação e privacidade (`no-store`) em 100% das respostas;
  * - Autenticação JWT Supabase + RBAC (`admin`, `dev`, `autor_croqui`) em modo fail-closed;
- * - Despacho para os módulos de domínio (Supabase RBAC, Logs R2, Sondas Uptime e Sentry API);
+ * - Despacho para os módulos de domínio (Supabase RBAC, Logs R2, Sondas Uptime, Sentry API,
+ *   Analytics GA4/Umami, Feedbacks GitHub, Clima 3-Camadas e Explorador de Dados Abertos);
  * - Observabilidade obrigatória no Sentry (`relator_sentry.ts`) e Sentry Crons (`sentry_crons.ts`).
  */
 
 import {
   type ContainerDegradadoPainel,
   type EstadoBancoSupabase,
+  type EstadoFonteClimaLog,
+  type LinhaLogSaudeClima,
   type LinhaLogUptimeBackends,
   type LinhaLogVmGcp,
   type ParametrosConsultaErrosSentry,
-  type RequisicaoIngestaoVmGcp,
+  type ParametrosConteudoEpochClima,
   type RequisicaoSalvarContaPainel,
   type RespostaHealthPainelApi,
   type RespostaIngestaoOperacional,
   type RespostaSaudeBackends,
   type RespostaSessaoPainel,
   ROTA_INGERIR_METRICAS_VM_GCP,
+  ROTA_INGERIR_SAUDE_CLIMA,
   ROTA_LISTAR_CONTAS_PAINEL,
+  ROTA_LISTAR_DADOS_ABERTOS,
+  ROTA_LISTAR_EPOCHS_CLIMA,
+  ROTA_LISTAR_FEEDBACKS_CROQUI,
+  ROTA_OBTER_ANALYTICS_CROQUI,
+  ROTA_OBTER_ANALYTICS_PANORAMA,
+  ROTA_OBTER_CONTEUDO_EPOCH_CLIMA,
   ROTA_OBTER_ERROS_SENTRY,
+  ROTA_OBTER_OBJETO_DADOS_ABERTOS,
   ROTA_OBTER_ROBOTS_TXT_PAINEL,
   ROTA_OBTER_SAUDE_BACKENDS,
+  ROTA_OBTER_SAUDE_CLIMA_PAINEL,
   ROTA_OBTER_SAUDE_PAINEL_API,
   ROTA_OBTER_SESSAO_PAINEL,
   ROTA_REVOGAR_CONTA_PAINEL,
@@ -43,6 +55,19 @@ import {
   gerarIdCheckInSentry,
   type InterfaceRelatorSentryCrons,
 } from "../../../supabase/functions/compartilhado/sentry_crons.ts";
+import type { CredencialOAuthGoogle } from "./autenticacao_google.ts";
+import {
+  carregarMapaNomesServing,
+  listarEpochsClima,
+  obterConteudoEpochClima,
+  obterSaudeClimaPainel,
+} from "./cliente_clima_epochs.ts";
+import { ClienteGa4UmamiHttp } from "./cliente_ga4_umami.ts";
+import type { InterfaceClienteAnalyticsPainel } from "./cliente_ga4_umami_fake.ts";
+import { ClienteGithubFeedbacksHttp } from "./cliente_github_feedbacks.ts";
+import type { InterfaceClienteGithubFeedbacks } from "./cliente_github_feedbacks_fake.ts";
+import { ClienteGoogleDriveHttp } from "./cliente_google_drive.ts";
+import type { InterfaceClienteGoogleDrive } from "./cliente_google_drive_fake.ts";
 import { ClienteSentryApiHttp } from "./cliente_sentry_api.ts";
 import type {
   CacheVolatilPainel,
@@ -55,6 +80,12 @@ import {
   type ResultadoResolverSessaoDb,
   type UsuarioAutenticadoSupabase,
 } from "./cliente_supabase_painel_fake.ts";
+import {
+  listarObjetosDadosAbertos,
+  type NomeBucketDadosAbertos,
+  obterObjetoDadosAbertos,
+  validarBucketDadosAbertos,
+} from "./explorador_dados_abertos.ts";
 import {
   agregarDisponibilidadeAlvos,
   anexarLinhaNdjsonR2,
@@ -78,11 +109,29 @@ export const TAG_SERVICO_SENTRY_PAINEL = "painel-api";
 export const MONITOR_SLUG_UPTIME_PAINEL = "aresta-painel-uptime-cron";
 const CONTEUDO_ROBOTS_TXT_BLOQUEADO = "User-agent: *\nDisallow: /\n";
 const PREFIXO_REVOGAR_CONTA = ROTA_REVOGAR_CONTA_PAINEL.replace("{conta_id}", "");
+const PREFIXO_ANALYTICS_CROQUI = ROTA_OBTER_ANALYTICS_CROQUI.replace(
+  "{croqui_id}",
+  "",
+);
+const [PREFIXO_FEEDBACKS_CROQUI, SUFIXO_FEEDBACKS_CROQUI] =
+  ROTA_LISTAR_FEEDBACKS_CROQUI.split("{croqui_id}");
 const PAPEIS_VALIDOS = new Set(["admin", "dev", "autor_croqui"]);
 const AMBIENTES_SENTRY_VALIDOS = new Set(["producao", "teste", "dev"]);
+const STATUS_FONTE_CLIMA_VALIDOS = new Set(["ok", "parcial", "falha", "indisponivel"]);
+const CAMADAS_EPOCH_VALIDAS = new Set(["atual", "hot", "cold"]);
+const PACOTES_COLD_VALIDOS = new Set(["previsoes", "observacoes", "calibracao"]);
+const ESCOPOS_EPOCH_VALIDOS = new Set(["publico", "calibracao"]);
 const REGEX_UUID_VALIDO =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const REGEX_SERVICO_SENTRY_VALIDO = /^[A-Za-z0-9._-]{1,64}$/;
+const REGEX_CROQUI_ID_VALIDO = /^[A-Za-z0-9_-]{1,128}$/;
+const REGEX_TS_ISO_ESTRITO =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
+const DIAS_PADRAO_ANALYTICS = 28;
+const LIMITE_DIAS_ANALYTICS = 730;
+const DIAS_PADRAO_EPOCHS = 30;
+const LIMITE_DIAS_EPOCHS = 365;
+const PROPERTY_ID_GA4_PADRAO = "540204745";
 
 export interface AmbientePainelApi {
   SUPABASE_URL?: string;
@@ -93,17 +142,36 @@ export interface AmbientePainelApi {
   SENTRY_API_TOKEN?: string;
   SENTRY_ENVIRONMENT?: string;
   PAINEL_INGESTAO_VM_TOKEN?: string;
+  PAINEL_INGESTAO_CLIMA_TOKEN?: string;
+  GA4_PROPERTY_ID?: string;
+  GA4_SERVICE_ACCOUNT_JSON?: string;
+  GA4_OAUTH_CLIENT_ID?: string;
+  GA4_OAUTH_CLIENT_SECRET?: string;
+  GA4_OAUTH_REFRESH_TOKEN?: string;
+  UMAMI_BASE_URL?: string;
+  UMAMI_WEBSITE_ID?: string;
+  UMAMI_API_TOKEN?: string;
+  GITHUB_READ_TOKEN?: string;
+  GOOGLE_DRIVE_CLIENT_ID?: string;
+  GOOGLE_DRIVE_CLIENT_SECRET?: string;
+  GOOGLE_DRIVE_REFRESH_TOKEN?: string;
   CLIMA_HISTORICO_BUCKET?: BucketR2Compativel;
   SERVING_BUCKET?: BucketR2Compativel;
   DINAMICO_BUCKET?: BucketR2Compativel;
-  // Injeções determinísticas para testes (sem mocks de código interno)
+  // Injeções determinísticas exclusivamente nas fronteiras externas (Princípio V)
   clienteSupabase?: InterfaceClienteSupabasePainel;
   clienteSentryApi?: InterfaceClienteSentryApi;
+  clienteAnalytics?: InterfaceClienteAnalyticsPainel;
+  clienteGithubFeedbacks?: InterfaceClienteGithubFeedbacks;
+  clienteGoogleDrive?: InterfaceClienteGoogleDrive;
   cacheVolatil?: CacheVolatilPainel;
   relatorSentry?: InterfaceRelatorSentry;
   relatorSentryCrons?: InterfaceRelatorSentryCrons;
   fetchSondas?: typeof fetch;
   fetchSentry?: typeof fetch;
+  fetchAnalytics?: typeof fetch;
+  fetchGithub?: typeof fetch;
+  fetchGoogleDrive?: typeof fetch;
   agora?: () => Date;
 }
 
@@ -114,6 +182,11 @@ interface SessaoAutenticadaContexto {
 
 function obterAgora(env: AmbientePainelApi): Date {
   return env.agora ? env.agora() : new Date();
+}
+
+function obterCacheVolatil(env: AmbientePainelApi): CacheVolatilPainel | undefined {
+  return env.cacheVolatil ??
+    (globalThis as { caches?: { default?: CacheVolatilPainel } }).caches?.default;
 }
 
 function resolverClienteSupabase(
@@ -147,13 +220,78 @@ function resolverClienteSentryApi(
   if (!token) {
     throw new Error("Segredo SENTRY_API_TOKEN ausente no Worker painel-api.");
   }
-  const cachePadrao = env.cacheVolatil ??
-    (globalThis as { caches?: { default?: CacheVolatilPainel } }).caches?.default;
   return new ClienteSentryApiHttp({
     organizacao: org,
     tokenApi: token,
-    cache: cachePadrao,
+    cache: obterCacheVolatil(env),
     fetchFn: env.fetchSentry,
+  });
+}
+
+function resolverClienteAnalytics(
+  env: AmbientePainelApi,
+): InterfaceClienteAnalyticsPainel {
+  if (env.clienteAnalytics) {
+    return env.clienteAnalytics;
+  }
+  const oauthFallback: CredencialOAuthGoogle | undefined =
+    env.GA4_OAUTH_CLIENT_ID?.trim() &&
+      env.GA4_OAUTH_CLIENT_SECRET?.trim() &&
+      env.GA4_OAUTH_REFRESH_TOKEN?.trim()
+      ? {
+        clientId: env.GA4_OAUTH_CLIENT_ID.trim(),
+        clientSecret: env.GA4_OAUTH_CLIENT_SECRET.trim(),
+        refreshToken: env.GA4_OAUTH_REFRESH_TOKEN.trim(),
+      }
+      : undefined;
+
+  return new ClienteGa4UmamiHttp({
+    propertyIdGa4: env.GA4_PROPERTY_ID?.trim() || PROPERTY_ID_GA4_PADRAO,
+    serviceAccountJson: env.GA4_SERVICE_ACCOUNT_JSON,
+    oauthFallback,
+    umamiBaseUrl: env.UMAMI_BASE_URL,
+    umamiWebsiteId: env.UMAMI_WEBSITE_ID,
+    umamiApiToken: env.UMAMI_API_TOKEN,
+    obterMapaNomesCroquis: () => carregarMapaNomesServing(env.SERVING_BUCKET),
+    cache: obterCacheVolatil(env),
+    relatorSentry: env.relatorSentry,
+    sentryDsn: env.SENTRY_DSN,
+    sentryAmbiente: env.SENTRY_ENVIRONMENT,
+    fetchFn: env.fetchAnalytics,
+  });
+}
+
+function resolverClienteGithubFeedbacks(
+  env: AmbientePainelApi,
+): InterfaceClienteGithubFeedbacks {
+  if (env.clienteGithubFeedbacks) {
+    return env.clienteGithubFeedbacks;
+  }
+  return new ClienteGithubFeedbacksHttp({
+    tokenGithub: env.GITHUB_READ_TOKEN ?? "",
+    cache: obterCacheVolatil(env),
+    fetchFn: env.fetchGithub,
+    agora: () => obterAgora(env),
+  });
+}
+
+function resolverClienteGoogleDrive(
+  env: AmbientePainelApi,
+): InterfaceClienteGoogleDrive {
+  if (env.clienteGoogleDrive) {
+    return env.clienteGoogleDrive;
+  }
+  const clientId = env.GOOGLE_DRIVE_CLIENT_ID?.trim() ?? "";
+  const clientSecret = env.GOOGLE_DRIVE_CLIENT_SECRET?.trim() ?? "";
+  const refreshToken = env.GOOGLE_DRIVE_REFRESH_TOKEN?.trim() ?? "";
+  if (!clientId || !clientSecret || !refreshToken) {
+    throw new Error(
+      "Credenciais OAuth do Google Drive (GOOGLE_DRIVE_CLIENT_ID/SECRET/REFRESH_TOKEN) ausentes no Worker painel-api.",
+    );
+  }
+  return new ClienteGoogleDriveHttp({
+    oauthCredencial: { clientId, clientSecret, refreshToken },
+    fetchFn: env.fetchGoogleDrive,
   });
 }
 
@@ -162,6 +300,19 @@ function exigirBucketHistorico(env: AmbientePainelApi): BucketR2Compativel {
     throw new Error("Binding R2 CLIMA_HISTORICO_BUCKET não configurado.");
   }
   return env.CLIMA_HISTORICO_BUCKET;
+}
+
+function exigirBucketDadosAbertos(
+  env: AmbientePainelApi,
+  nomeBucket: NomeBucketDadosAbertos,
+): BucketR2Compativel {
+  const bucket = nomeBucket === "serving" ? env.SERVING_BUCKET : env.DINAMICO_BUCKET;
+  if (!bucket) {
+    throw new Error(
+      `Binding R2 para bucket '${nomeBucket}' não configurado no Worker painel-api.`,
+    );
+  }
+  return bucket;
 }
 
 async function autenticarSessao(
@@ -220,6 +371,92 @@ async function exigirSessaoComPapeis(
   const negado = verificarPapeisPermitidos(auth, papeisPermitidos);
   if (negado) return negado;
   return auth;
+}
+
+function extrairEValidarCroquiId(trechoBruto: string): string {
+  let decodificado = "";
+  try {
+    decodificado = decodeURIComponent(trechoBruto).trim();
+  } catch {
+    throw new ErroDominioPainel(
+      "CROQUI_ID_INVALIDO",
+      400,
+      "Identificador de croqui malformado na URL.",
+    );
+  }
+  if (!REGEX_CROQUI_ID_VALIDO.test(decodificado)) {
+    throw new ErroDominioPainel(
+      "CROQUI_ID_INVALIDO",
+      400,
+      "Identificador de croqui deve corresponder a ^[A-Za-z0-9_-]{1,128}$.",
+    );
+  }
+  return decodificado;
+}
+
+function verificarAutorizacaoCroqui(
+  contexto: SessaoAutenticadaContexto,
+  croquiId: string,
+): void {
+  if (
+    contexto.sessaoDb.papel === "autor_croqui" &&
+    !contexto.sessaoDb.croquis_permitidos.includes(croquiId)
+  ) {
+    throw new ErroDominioPainel(
+      "CROQUI_NAO_AUTORIZADO",
+      403,
+      "Sua conta de autor não possui permissão para consultar este croqui.",
+    );
+  }
+}
+
+function parsearNormalizarHistorico(valorBruto: string | null): boolean {
+  if (valorBruto === null || valorBruto.trim() === "" || valorBruto === "true") {
+    return true;
+  }
+  if (valorBruto === "false") {
+    return false;
+  }
+  throw new ErroDominioPainel(
+    "NORMALIZAR_HISTORICO_INVALIDO",
+    400,
+    "Parâmetro normalizar_historico deve ser 'true' ou 'false'.",
+  );
+}
+
+function resolverIntervaloOuErro400(
+  url: URL,
+  agora: Date,
+  diasPadrao?: number,
+  limiteDias?: number,
+): { inicio: string; fim: string; datasUtc: string[] } {
+  try {
+    return resolverIntervaloDatasUtc(
+      url.searchParams.get("inicio"),
+      url.searchParams.get("fim"),
+      agora,
+      diasPadrao,
+      limiteDias,
+    );
+  } catch (erroPeriodo) {
+    throw new ErroDominioPainel(
+      "INTERVALO_INVALIDO",
+      400,
+      erroPeriodo instanceof Error ? erroPeriodo.message : String(erroPeriodo),
+    );
+  }
+}
+
+function parsearTsOpcionalIso(valor: unknown, padraoIso: string): string | null {
+  if (valor === undefined) return padraoIso;
+  if (
+    typeof valor !== "string" ||
+    !REGEX_TS_ISO_ESTRITO.test(valor) ||
+    Number.isNaN(Date.parse(valor))
+  ) {
+    return null;
+  }
+  return valor;
 }
 
 function validarRequisicaoSalvarConta(
@@ -282,17 +519,8 @@ function validarRequisicaoIngestaoVm(
     });
   }
 
-  let ts = agoraIso;
-  if (obj.ts !== undefined) {
-    if (
-      typeof obj.ts !== "string" ||
-      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/.test(obj.ts) ||
-      Number.isNaN(Date.parse(obj.ts))
-    ) {
-      return null;
-    }
-    ts = obj.ts;
-  }
+  const ts = parsearTsOpcionalIso(obj.ts, agoraIso);
+  if (!ts) return null;
 
   return {
     ts,
@@ -303,6 +531,111 @@ function validarRequisicaoIngestaoVm(
     load_15m: obj.load_15m as number,
     containers_saudaveis: Math.round(obj.containers_saudaveis as number),
     containers_degradados: degradados,
+  };
+}
+
+function ehStringOuNuloOpcional(valor: unknown): boolean {
+  return valor === undefined || valor === null || typeof valor === "string";
+}
+
+function ehNumeroNaoNegativoOpcional(valor: unknown): boolean {
+  return valor === undefined ||
+    valor === null ||
+    (typeof valor === "number" && Number.isFinite(valor) && valor >= 0);
+}
+
+function validarRequisicaoIngestaoSaudeClima(
+  bruto: unknown,
+  agoraIso: string,
+): LinhaLogSaudeClima | null {
+  if (!bruto || typeof bruto !== "object" || Array.isArray(bruto)) return null;
+  const obj = bruto as Record<string, unknown>;
+  const ts = parsearTsOpcionalIso(obj.ts, agoraIso);
+  if (
+    typeof obj.duracao_ms !== "number" ||
+    !Number.isFinite(obj.duracao_ms) ||
+    obj.duracao_ms < 0 ||
+    !ehNumeroNaoNegativoOpcional(obj.cpu_ms) ||
+    !ts ||
+    !obj.fontes ||
+    typeof obj.fontes !== "object" ||
+    Array.isArray(obj.fontes) ||
+    (obj.ufs_falhas_cemaden !== undefined &&
+      (!Array.isArray(obj.ufs_falhas_cemaden) ||
+        !obj.ufs_falhas_cemaden.every((u) => typeof u === "string")))
+  ) {
+    return null;
+  }
+
+  const fontesValidas: Record<string, EstadoFonteClimaLog> = {};
+  for (const [fonteId, valor] of Object.entries(obj.fontes as Record<string, unknown>)) {
+    if (!valor || typeof valor !== "object" || Array.isArray(valor)) return null;
+    const f = valor as Record<string, unknown>;
+    if (
+      typeof f.status !== "string" ||
+      !STATUS_FONTE_CLIMA_VALIDOS.has(f.status) ||
+      typeof f.coletou !== "boolean" ||
+      !ehStringOuNuloOpcional(f.rodada_utc) ||
+      !ehStringOuNuloOpcional(f.detalhe) ||
+      !ehNumeroNaoNegativoOpcional(f.bytes_mes)
+    ) {
+      return null;
+    }
+    fontesValidas[fonteId] = {
+      status: f.status as EstadoFonteClimaLog["status"],
+      coletou: f.coletou,
+      ...(f.rodada_utc !== undefined ? { rodada_utc: f.rodada_utc as string | null } : {}),
+      ...(f.detalhe !== undefined ? { detalhe: f.detalhe as string | null } : {}),
+      ...(f.bytes_mes !== undefined ? { bytes_mes: f.bytes_mes as number | null } : {}),
+    };
+  }
+
+  return {
+    ts,
+    duracao_ms: Math.round(obj.duracao_ms),
+    ...(obj.cpu_ms !== undefined ? { cpu_ms: obj.cpu_ms as number | null } : {}),
+    fontes: fontesValidas,
+    ...(obj.ufs_falhas_cemaden !== undefined
+      ? { ufs_falhas_cemaden: obj.ufs_falhas_cemaden as string[] }
+      : {}),
+  };
+}
+
+function parsearParametrosConteudoEpoch(url: URL): ParametrosConteudoEpochClima {
+  const camada = url.searchParams.get("camada")?.trim() ?? "";
+  if (!CAMADAS_EPOCH_VALIDAS.has(camada)) {
+    throw new ErroDominioPainel(
+      "CAMADA_EPOCH_INVALIDA",
+      400,
+      "Parâmetro camada obrigatório deve ser 'atual', 'hot' ou 'cold'.",
+    );
+  }
+  const pacoteBruto = url.searchParams.get("pacote")?.trim() || null;
+  if (pacoteBruto !== null && !PACOTES_COLD_VALIDOS.has(pacoteBruto)) {
+    throw new ErroDominioPainel(
+      "PACOTE_COLD_INVALIDO",
+      400,
+      "Parâmetro pacote deve ser 'previsoes', 'observacoes' ou 'calibracao'.",
+    );
+  }
+  const escopoBruto = url.searchParams.get("escopo_primario")?.trim() || null;
+  if (escopoBruto !== null && !ESCOPOS_EPOCH_VALIDOS.has(escopoBruto)) {
+    throw new ErroDominioPainel(
+      "ESCOPO_EPOCH_INVALIDO",
+      400,
+      "Parâmetro escopo_primario deve ser 'publico' ou 'calibracao'.",
+    );
+  }
+  return {
+    camada: camada as "atual" | "hot" | "cold",
+    chave: url.searchParams.get("chave")?.trim() || undefined,
+    data: url.searchParams.get("data")?.trim() || undefined,
+    pacote: pacoteBruto as "previsoes" | "observacoes" | "calibracao" | null,
+    arquivo: url.searchParams.get("arquivo")?.trim() || undefined,
+    ponto_id: url.searchParams.get("ponto_id")?.trim() || undefined,
+    fonte_id: url.searchParams.get("fonte_id")?.trim() || undefined,
+    celula_id: url.searchParams.get("celula_id")?.trim() || undefined,
+    escopo_primario: escopoBruto as "publico" | "calibracao" | null,
   };
 }
 
@@ -346,7 +679,7 @@ export async function processarRequisicaoPainel(
   }
 
   try {
-    // Rota máquina-a-máquina: POST /api/v1/painel/ingestao/vm-gcp
+    // Rotas máquina-a-máquina: POST /ingestao/vm-gcp e POST /ingestao/saude-clima
     if (caminho === ROTA_INGERIR_METRICAS_VM_GCP) {
       if (req.method !== "POST") {
         return responderErroPainel("METODO_NAO_PERMITIDO", "Use POST nesta rota.", 405);
@@ -379,7 +712,39 @@ export async function processarRequisicaoPainel(
       return responderJsonPainel(resposta, 202);
     }
 
-    // Demais rotas sob /api/v1/painel/* exigem sessão Supabase autenticada
+    if (caminho === ROTA_INGERIR_SAUDE_CLIMA) {
+      if (req.method !== "POST") {
+        return responderErroPainel("METODO_NAO_PERMITIDO", "Use POST nesta rota.", 405);
+      }
+      const tokenEsperado = env.PAINEL_INGESTAO_CLIMA_TOKEN?.trim() ?? "";
+      const tokenRecebido = extrairBearerToken(req) ?? "";
+      if (!compararSegredoTempoConstante(tokenRecebido, tokenEsperado)) {
+        return responderErroPainel(
+          "TOKEN_INGESTAO_INVALIDO",
+          "Token máquina-a-máquina ausente ou inválido.",
+          401,
+        );
+      }
+      const corpo = await lerCorpoJsonSeguro(req);
+      const linha = validarRequisicaoIngestaoSaudeClima(corpo, agora.toISOString());
+      if (!linha) {
+        return responderErroPainel(
+          "PAYLOAD_INVALIDO",
+          "Payload de saúde climática inválido.",
+          400,
+        );
+      }
+      const bucket = exigirBucketHistorico(env);
+      const chaveR2 = await anexarLinhaNdjsonR2(bucket, "saude_clima", linha);
+      const resposta: RespostaIngestaoOperacional = {
+        aceito: true,
+        chave_r2: chaveR2,
+        registrado_em: agora.toISOString(),
+      };
+      return responderJsonPainel(resposta, 202);
+    }
+
+    // Sessão autenticada
     if (caminho === ROTA_OBTER_SESSAO_PAINEL) {
       if (req.method !== "GET") {
         return responderErroPainel("METODO_NAO_PERMITIDO", "Use GET nesta rota.", 405);
@@ -396,6 +761,7 @@ export async function processarRequisicaoPainel(
       return responderJsonPainel(resposta, 200);
     }
 
+    // Gestão de contas RBAC (admin)
     if (caminho === ROTA_LISTAR_CONTAS_PAINEL || caminho === ROTA_SALVAR_CONTA_PAINEL) {
       if (req.method !== "GET" && req.method !== "PUT") {
         return responderErroPainel("METODO_NAO_PERMITIDO", "Use GET ou PUT nesta rota.", 405);
@@ -450,6 +816,7 @@ export async function processarRequisicaoPainel(
       return responderJsonPainel(resposta, 200);
     }
 
+    // Saúde Backends + VM GCP
     if (caminho === ROTA_OBTER_SAUDE_BACKENDS) {
       if (req.method !== "GET") {
         return responderErroPainel("METODO_NAO_PERMITIDO", "Use GET nesta rota.", 405);
@@ -457,21 +824,7 @@ export async function processarRequisicaoPainel(
       const auth = await exigirSessaoComPapeis(req, env, ["admin", "dev"]);
       if (auth instanceof Response) return auth;
 
-      let intervalo: { inicio: string; fim: string; datasUtc: string[] };
-      try {
-        intervalo = resolverIntervaloDatasUtc(
-          url.searchParams.get("inicio"),
-          url.searchParams.get("fim"),
-          agora,
-        );
-      } catch (erroPeriodo) {
-        return responderErroPainel(
-          "INTERVALO_INVALIDO",
-          erroPeriodo instanceof Error ? erroPeriodo.message : String(erroPeriodo),
-          400,
-        );
-      }
-
+      const intervalo = resolverIntervaloOuErro400(url, agora);
       const bucket = exigirBucketHistorico(env);
       const clienteSupabase = resolverClienteSupabase(env);
       const [logsUptime, logsVmGcp, snapshotBanco] = await Promise.all([
@@ -509,6 +862,7 @@ export async function processarRequisicaoPainel(
       return responderJsonPainel(resposta, 200);
     }
 
+    // Erros Sentry
     if (caminho === ROTA_OBTER_ERROS_SENTRY) {
       if (req.method !== "GET") {
         return responderErroPainel("METODO_NAO_PERMITIDO", "Use GET nesta rota.", 405);
@@ -544,6 +898,194 @@ export async function processarRequisicaoPainel(
       const clienteSentry = resolverClienteSentryApi(env);
       const resposta = await clienteSentry.consultarErros(paramsSentry);
       return responderJsonPainel(resposta, 200);
+    }
+
+    // Analytics Panorama (admin, dev)
+    if (caminho === ROTA_OBTER_ANALYTICS_PANORAMA) {
+      if (req.method !== "GET") {
+        return responderErroPainel("METODO_NAO_PERMITIDO", "Use GET nesta rota.", 405);
+      }
+      const auth = await exigirSessaoComPapeis(req, env, ["admin", "dev"]);
+      if (auth instanceof Response) return auth;
+
+      const intervalo = resolverIntervaloOuErro400(
+        url,
+        agora,
+        DIAS_PADRAO_ANALYTICS,
+        LIMITE_DIAS_ANALYTICS,
+      );
+      const normalizarHistorico = parsearNormalizarHistorico(
+        url.searchParams.get("normalizar_historico"),
+      );
+      const clienteAnalytics = resolverClienteAnalytics(env);
+      const resposta = await clienteAnalytics.consultarPanorama({
+        inicio: intervalo.inicio,
+        fim: intervalo.fim,
+        normalizarHistorico,
+        papel: auth.sessaoDb.papel!,
+      });
+      return responderJsonPainel(resposta, 200);
+    }
+
+    // Analytics por Croqui (admin, dev, autor_croqui escopado)
+    if (caminho.startsWith(PREFIXO_ANALYTICS_CROQUI)) {
+      if (req.method !== "GET") {
+        return responderErroPainel("METODO_NAO_PERMITIDO", "Use GET nesta rota.", 405);
+      }
+      const auth = await exigirSessaoComPapeis(req, env, [
+        "admin",
+        "dev",
+        "autor_croqui",
+      ]);
+      if (auth instanceof Response) return auth;
+
+      const croquiId = extrairEValidarCroquiId(
+        caminho.slice(PREFIXO_ANALYTICS_CROQUI.length),
+      );
+      verificarAutorizacaoCroqui(auth, croquiId);
+
+      const intervalo = resolverIntervaloOuErro400(
+        url,
+        agora,
+        DIAS_PADRAO_ANALYTICS,
+        LIMITE_DIAS_ANALYTICS,
+      );
+      const normalizarHistorico = parsearNormalizarHistorico(
+        url.searchParams.get("normalizar_historico"),
+      );
+      const clienteAnalytics = resolverClienteAnalytics(env);
+      const resposta = await clienteAnalytics.consultarCroqui(croquiId, {
+        inicio: intervalo.inicio,
+        fim: intervalo.fim,
+        normalizarHistorico,
+        papel: auth.sessaoDb.papel!,
+      });
+      return responderJsonPainel(resposta, 200);
+    }
+
+    // Feedbacks abertos do Croqui no GitHub (admin, dev, autor_croqui escopado)
+    if (
+      caminho.startsWith(PREFIXO_FEEDBACKS_CROQUI) &&
+      caminho.endsWith(SUFIXO_FEEDBACKS_CROQUI)
+    ) {
+      if (req.method !== "GET") {
+        return responderErroPainel("METODO_NAO_PERMITIDO", "Use GET nesta rota.", 405);
+      }
+      const auth = await exigirSessaoComPapeis(req, env, [
+        "admin",
+        "dev",
+        "autor_croqui",
+      ]);
+      if (auth instanceof Response) return auth;
+
+      const croquiId = extrairEValidarCroquiId(
+        caminho.slice(
+          PREFIXO_FEEDBACKS_CROQUI.length,
+          caminho.length - SUFIXO_FEEDBACKS_CROQUI.length,
+        ),
+      );
+      verificarAutorizacaoCroqui(auth, croquiId);
+
+      const clienteGithub = resolverClienteGithubFeedbacks(env);
+      const resposta = await clienteGithub.listarFeedbacksAbertosCroqui(croquiId);
+      return responderJsonPainel(resposta, 200);
+    }
+
+    // Saúde das 13 Fontes Climáticas (admin, dev)
+    if (caminho === ROTA_OBTER_SAUDE_CLIMA_PAINEL) {
+      if (req.method !== "GET") {
+        return responderErroPainel("METODO_NAO_PERMITIDO", "Use GET nesta rota.", 405);
+      }
+      const auth = await exigirSessaoComPapeis(req, env, ["admin", "dev"]);
+      if (auth instanceof Response) return auth;
+
+      const intervalo = resolverIntervaloOuErro400(url, agora);
+      const resposta = await obterSaudeClimaPainel({
+        bucketHistorico: exigirBucketHistorico(env),
+        clienteSupabase: resolverClienteSupabase(env),
+        inicio: intervalo.inicio,
+        fim: intervalo.fim,
+        datasUtc: intervalo.datasUtc,
+        agora,
+      });
+      return responderJsonPainel(resposta, 200);
+    }
+
+    // Listagem de Epochs Climáticos 3 Camadas (admin, dev)
+    if (caminho === ROTA_LISTAR_EPOCHS_CLIMA) {
+      if (req.method !== "GET") {
+        return responderErroPainel("METODO_NAO_PERMITIDO", "Use GET nesta rota.", 405);
+      }
+      const auth = await exigirSessaoComPapeis(req, env, ["admin", "dev"]);
+      if (auth instanceof Response) return auth;
+
+      const intervalo = resolverIntervaloOuErro400(
+        url,
+        agora,
+        DIAS_PADRAO_EPOCHS,
+        LIMITE_DIAS_EPOCHS,
+      );
+      const resposta = await listarEpochsClima({
+        bucketHistorico: exigirBucketHistorico(env),
+        bucketServing: env.SERVING_BUCKET,
+        datasUtc: intervalo.datasUtc,
+        agora,
+      });
+      return responderJsonPainel(resposta, 200);
+    }
+
+    // Conteúdo de Epoch Climático (atual / hot / cold) (admin, dev)
+    if (caminho === ROTA_OBTER_CONTEUDO_EPOCH_CLIMA) {
+      if (req.method !== "GET") {
+        return responderErroPainel("METODO_NAO_PERMITIDO", "Use GET nesta rota.", 405);
+      }
+      const auth = await exigirSessaoComPapeis(req, env, ["admin", "dev"]);
+      if (auth instanceof Response) return auth;
+
+      const paramsEpoch = parsearParametrosConteudoEpoch(url);
+      return await obterConteudoEpochClima({
+        params: paramsEpoch,
+        bucketHistorico: exigirBucketHistorico(env),
+        bucketDinamico: env.DINAMICO_BUCKET,
+        clienteGoogleDrive: paramsEpoch.camada === "cold"
+          ? resolverClienteGoogleDrive(env)
+          : undefined,
+        relatorSentry: env.relatorSentry,
+        sentryDsn: env.SENTRY_DSN,
+        sentryAmbiente: env.SENTRY_ENVIRONMENT,
+        agora,
+      });
+    }
+
+    // Explorador de Dados Abertos R2 (admin, dev)
+    if (caminho === ROTA_LISTAR_DADOS_ABERTOS) {
+      if (req.method !== "GET") {
+        return responderErroPainel("METODO_NAO_PERMITIDO", "Use GET nesta rota.", 405);
+      }
+      const auth = await exigirSessaoComPapeis(req, env, ["admin", "dev"]);
+      if (auth instanceof Response) return auth;
+
+      const nomeBucket = validarBucketDadosAbertos(url.searchParams.get("bucket"));
+      const bucket = exigirBucketDadosAbertos(env, nomeBucket);
+      const resposta = await listarObjetosDadosAbertos(
+        bucket,
+        nomeBucket,
+        url.searchParams.get("prefixo"),
+        url.searchParams.get("cursor"),
+      );
+      return responderJsonPainel(resposta, 200);
+    }
+
+    if (caminho === ROTA_OBTER_OBJETO_DADOS_ABERTOS) {
+      if (req.method !== "GET") {
+        return responderErroPainel("METODO_NAO_PERMITIDO", "Use GET nesta rota.", 405);
+      }
+      const auth = await exigirSessaoComPapeis(req, env, ["admin", "dev"]);
+      if (auth instanceof Response) return auth;
+
+      const nomeBucket = validarBucketDadosAbertos(url.searchParams.get("bucket"));
+      const bucket = exigirBucketDadosAbertos(env, nomeBucket);
+      return await obterObjetoDadosAbertos(bucket, url.searchParams.get("chave"));
     }
 
     return responderErroPainel("NAO_ENCONTRADO", "Rota não encontrada.", 404);

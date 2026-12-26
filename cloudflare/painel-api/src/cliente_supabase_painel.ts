@@ -19,6 +19,7 @@ import {
 } from "../../../aresta_api/openapi/generated/ts/perfil.ts";
 import {
   ErroDominioPainel,
+  type EstadoOrquestradorClimaPainel,
   type InterfaceClienteSupabasePainel,
   type ResultadoResolverSessaoDb,
   type UsuarioAutenticadoSupabase,
@@ -219,6 +220,15 @@ export class ClienteSupabasePainelHttp implements InterfaceClienteSupabasePainel
       "obter_snapshot_saude_banco_painel",
       {},
     );
+  }
+
+  public async obterEstadoOrquestradorClima(): Promise<
+    EstadoOrquestradorClimaPainel | null
+  > {
+    const linhas = await this.consultarTabela<EstadoOrquestradorClimaPainel[]>(
+      "estado_orquestrador_clima?chave=eq.principal&select=ultima_atualizacao_por_fonte,saude_fontes,cache_estado_tempo_real,atualizado_em&limit=1",
+    );
+    return linhas[0] ?? null;
   }
 
   private async executarRpc<T>(

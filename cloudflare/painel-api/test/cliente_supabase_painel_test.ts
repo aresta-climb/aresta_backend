@@ -330,4 +330,39 @@ Deno.test("cliente_supabase_painel: RPCs RBAC, traducao de erros 409/404/400, li
   });
   const listaSemVinculo = await clienteSemVinculo.listarContasEAuditoria();
   assertEquals(listaSemVinculo.contas[0].croquis_permitidos, []);
+
+  // obterEstadoOrquestradorClima projeta apenas colunas enxutas (jamais SELECT *)
+  let urlEstadoClima = "";
+  const clienteEstadoClima = new ClienteSupabasePainelHttp({
+    urlSupabase: "https://yzkhiaoqtxvvcyyuwmqg.supabase.co",
+    chavePublicavel: "sb_publishable_teste",
+    chaveSecreta: "sb_secret_teste",
+    fetchFn: (entrada) => {
+      urlEstadoClima = String(entrada);
+      return Promise.resolve(
+        new Response(
+          JSON.stringify([
+            {
+              ultima_atualizacao_por_fonte: { cemaden: "2026-12-26T00:00:00Z" },
+              saude_fontes: {},
+              cache_estado_tempo_real: {
+                mes_cota_bigquery_utc: "2026-12",
+                bytes_cobrados_bigquery_mes: 1024,
+              },
+              atualizado_em: "2026-12-26T00:03:00Z",
+            },
+          ]),
+          { status: 200 },
+        ),
+      );
+    },
+  });
+  const estadoClima = await clienteEstadoClima.obterEstadoOrquestradorClima();
+  assertEquals(
+    urlEstadoClima.endsWith(
+      "/rest/v1/estado_orquestrador_clima?chave=eq.principal&select=ultima_atualizacao_por_fonte,saude_fontes,cache_estado_tempo_real,atualizado_em&limit=1",
+    ),
+    true,
+  );
+  assertEquals(estadoClima?.atualizado_em, "2026-12-26T00:03:00Z");
 });

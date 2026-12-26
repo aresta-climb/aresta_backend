@@ -4,16 +4,26 @@
 import { assertEquals, assertRejects } from "@std/assert";
 import {
   ROTA_INGERIR_METRICAS_VM_GCP,
+  ROTA_INGERIR_SAUDE_CLIMA,
   ROTA_LISTAR_CONTAS_PAINEL,
+  ROTA_LISTAR_DADOS_ABERTOS,
+  ROTA_LISTAR_EPOCHS_CLIMA,
+  ROTA_OBTER_ANALYTICS_PANORAMA,
+  ROTA_OBTER_CONTEUDO_EPOCH_CLIMA,
   ROTA_OBTER_ERROS_SENTRY,
+  ROTA_OBTER_OBJETO_DADOS_ABERTOS,
   ROTA_OBTER_ROBOTS_TXT_PAINEL,
   ROTA_OBTER_SAUDE_BACKENDS,
+  ROTA_OBTER_SAUDE_CLIMA_PAINEL,
   ROTA_OBTER_SAUDE_PAINEL_API,
   ROTA_OBTER_SESSAO_PAINEL,
   ROTA_SALVAR_CONTA_PAINEL,
 } from "../../../aresta_api/openapi/generated/ts/painel.ts";
 import { RelatorSentryFake } from "../../../supabase/functions/compartilhado/relator_sentry_fake.ts";
 import { RelatorSentryCronsFake } from "../../../supabase/functions/compartilhado/sentry_crons_fake.ts";
+import { ClienteAnalyticsPainelFake } from "../src/cliente_ga4_umami_fake.ts";
+import { ClienteGithubFeedbacksFake } from "../src/cliente_github_feedbacks_fake.ts";
+import { ClienteGoogleDriveFake } from "../src/cliente_google_drive_fake.ts";
 import { ClienteSentryApiFake } from "../src/cliente_sentry_api_fake.ts";
 import { ClienteSupabasePainelFake } from "../src/cliente_supabase_painel_fake.ts";
 import { BucketR2PainelFake } from "../src/repositorio_logs_r2_fake.ts";
@@ -483,4 +493,401 @@ Deno.test("roteador_painel: valida erros de configuracao, metodos 405, payloads 
     },
   );
   assertEquals(rSentryHttp.status, 200);
+});
+
+Deno.test("roteador_painel: 9 rotas da Fatia 2 (Analytics, Feedbacks, Clima, Dados Abertos e Ingestao Saude Clima) com RBAC e validacoes 400", async () => {
+  const { env, supabase, relatorSentry } = criarAmbienteTeste();
+  const serving = new BucketR2PainelFake();
+  const dinamico = new BucketR2PainelFake();
+  const analytics = new ClienteAnalyticsPainelFake();
+  const github = new ClienteGithubFeedbacksFake();
+  const drive = new ClienteGoogleDriveFake();
+
+  const envF2: AmbientePainelApi = {
+    ...env,
+    PAINEL_INGESTAO_CLIMA_TOKEN: "token-clima-secreto",
+    SERVING_BUCKET: serving,
+    DINAMICO_BUCKET: dinamico,
+    clienteAnalytics: analytics,
+    clienteGithubFeedbacks: github,
+    clienteGoogleDrive: drive,
+  };
+
+  supabase.registrarUsuarioAuth("jwt-admin", {
+    userId: "u-admin",
+    email: "admin@arestaclimb.com",
+    emailConfirmado: true,
+  });
+  supabase.registrarUsuarioAuth("jwt-autor", {
+    userId: "u-autor",
+    email: "autor@arestaclimb.com",
+    emailConfirmado: true,
+  });
+  await supabase.salvarContaPainel("u-boot", {
+    email: "admin@arestaclimb.com",
+    papel: "admin",
+    croquis_permitidos: [],
+  });
+  await supabase.salvarContaPainel("u-boot", {
+    email: "autor@arestaclimb.com",
+    papel: "autor_croqui",
+    croquis_permitidos: ["br_mg_cipo"],
+  });
+
+  // 1) POST /ingestao/saude-clima: 405, 401, 400 (schema inválido), 202 (válido)
+  assertEquals(
+    (await processarRequisicaoPainel(
+      new Request(`https://painel.arestaclimb.com${ROTA_INGERIR_SAUDE_CLIMA}`, { method: "GET" }),
+      envF2,
+    )).status,
+    405,
+  );
+  assertEquals(
+    (await processarRequisicaoPainel(
+      new Request(`https://painel.arestaclimb.com${ROTA_INGERIR_SAUDE_CLIMA}`, {
+        method: "POST",
+        headers: { Authorization: "Bearer errado" },
+        body: "{}",
+      }),
+      envF2,
+    )).status,
+    401,
+  );
+  assertEquals(
+    (await processarRequisicaoPainel(
+      new Request(`https://painel.arestaclimb.com${ROTA_INGERIR_SAUDE_CLIMA}`, {
+        method: "POST",
+        headers: { Authorization: "Bearer token-clima-secreto" },
+        body: JSON.stringify({ duracao_ms: -5, fontes: {} }),
+      }),
+      envF2,
+    )).status,
+    400,
+  );
+  const resIngest = await processarRequisicaoPainel(
+    new Request(`https://painel.arestaclimb.com${ROTA_INGERIR_SAUDE_CLIMA}`, {
+      method: "POST",
+      headers: { Authorization: "Bearer token-clima-secreto" },
+      body: JSON.stringify({
+        ts: "2026-12-26T00:03:00Z",
+        duracao_ms: 1200,
+        cpu_ms: 250,
+        fontes: {
+          cemaden: { status: "ok", coletou: true, rodada_utc: "2026-12-26T00:00:00Z" },
+        },
+        ufs_falhas_cemaden: [],
+      }),
+    }),
+    envF2,
+  );
+  assertEquals(resIngest.status, 202);
+
+  // 2) GET /analytics/panorama: autor -> 403, normalizar_historico inválido -> 400, admin -> 200
+  assertEquals(
+    (await processarRequisicaoPainel(
+      new Request(`https://painel.arestaclimb.com${ROTA_OBTER_ANALYTICS_PANORAMA}`, {
+        headers: { Authorization: "Bearer jwt-autor" },
+      }),
+      envF2,
+    )).status,
+    403,
+  );
+  assertEquals(
+    (await processarRequisicaoPainel(
+      new Request(
+        `https://painel.arestaclimb.com${ROTA_OBTER_ANALYTICS_PANORAMA}?normalizar_historico=talvez`,
+        { headers: { Authorization: "Bearer jwt-admin" } },
+      ),
+      envF2,
+    )).status,
+    400,
+  );
+  const resPano = await processarRequisicaoPainel(
+    new Request(
+      `https://painel.arestaclimb.com${ROTA_OBTER_ANALYTICS_PANORAMA}?inicio=2026-01-01&fim=2026-12-26&normalizar_historico=false`,
+      { headers: { Authorization: "Bearer jwt-admin" } },
+    ),
+    envF2,
+  );
+  assertEquals(resPano.status, 200);
+  assertEquals((await resPano.json()).historico_normalizado, false);
+
+  // 3) GET /analytics/croquis/{id} e /croquis/{id}/feedbacks: %ZZ -> 400, autor outro croqui -> 403 antes de chamar cliente, croqui permitido -> 200
+  assertEquals(
+    (await processarRequisicaoPainel(
+      new Request("https://painel.arestaclimb.com/api/v1/painel/analytics/croquis/%ZZ", {
+        headers: { Authorization: "Bearer jwt-admin" },
+      }),
+      envF2,
+    )).status,
+    400,
+  );
+  assertEquals(
+    (await processarRequisicaoPainel(
+      new Request("https://painel.arestaclimb.com/api/v1/painel/analytics/croquis/br_rj_urca", {
+        headers: { Authorization: "Bearer jwt-autor" },
+      }),
+      envF2,
+    )).status,
+    403,
+  );
+  assertEquals(analytics.chamadasCroqui.length, 0);
+  assertEquals(
+    (await processarRequisicaoPainel(
+      new Request("https://painel.arestaclimb.com/api/v1/painel/analytics/croquis/br_mg_cipo", {
+        headers: { Authorization: "Bearer jwt-autor" },
+      }),
+      envF2,
+    )).status,
+    200,
+  );
+  assertEquals(
+    (await processarRequisicaoPainel(
+      new Request("https://painel.arestaclimb.com/api/v1/painel/croquis/br_rj_urca/feedbacks", {
+        headers: { Authorization: "Bearer jwt-autor" },
+      }),
+      envF2,
+    )).status,
+    403,
+  );
+  assertEquals(github.chamadas.length, 0);
+  assertEquals(
+    (await processarRequisicaoPainel(
+      new Request("https://painel.arestaclimb.com/api/v1/painel/croquis/br_mg_cipo/feedbacks", {
+        headers: { Authorization: "Bearer jwt-autor" },
+      }),
+      envF2,
+    )).status,
+    200,
+  );
+
+  // 4) GET /clima/saude, /clima/epochs, /clima/epochs/conteudo
+  const resClimaSaude = await processarRequisicaoPainel(
+    new Request(`https://painel.arestaclimb.com${ROTA_OBTER_SAUDE_CLIMA_PAINEL}`, {
+      headers: { Authorization: "Bearer jwt-admin" },
+    }),
+    envF2,
+  );
+  assertEquals(resClimaSaude.status, 200);
+  assertEquals((await resClimaSaude.json()).logs_saude_clima.length, 1);
+
+  const resEpochs = await processarRequisicaoPainel(
+    new Request(`https://painel.arestaclimb.com${ROTA_LISTAR_EPOCHS_CLIMA}`, {
+      headers: { Authorization: "Bearer jwt-admin" },
+    }),
+    envF2,
+  );
+  assertEquals(resEpochs.status, 200);
+
+  // camada inválida -> 400 sem gerar alerta 502 no Sentry
+  assertEquals(
+    (await processarRequisicaoPainel(
+      new Request(
+        `https://painel.arestaclimb.com${ROTA_OBTER_CONTEUDO_EPOCH_CLIMA}?camada=invalida`,
+        { headers: { Authorization: "Bearer jwt-admin" } },
+      ),
+      envF2,
+    )).status,
+    400,
+  );
+  assertEquals(relatorSentry.eventos.length, 0);
+
+  // 5) GET /dados-abertos/listar e /dados-abertos/objeto
+  await serving.put("v4/indice.binarypb", new Uint8Array([1, 2, 3]));
+  assertEquals(
+    (await processarRequisicaoPainel(
+      new Request(
+        `https://painel.arestaclimb.com${ROTA_LISTAR_DADOS_ABERTOS}?bucket=serving`,
+        { headers: { Authorization: "Bearer jwt-admin" } },
+      ),
+      envF2,
+    )).status,
+    200,
+  );
+  const resObj = await processarRequisicaoPainel(
+    new Request(
+      `https://painel.arestaclimb.com${ROTA_OBTER_OBJETO_DADOS_ABERTOS}?bucket=serving&chave=v4/indice.binarypb`,
+      { headers: { Authorization: "Bearer jwt-admin" } },
+    ),
+    envF2,
+  );
+  assertEquals(resObj.status, 200);
+  assertEquals(new Uint8Array(await resObj.arrayBuffer()), new Uint8Array([1, 2, 3]));
+  assertEquals(
+    (await processarRequisicaoPainel(
+      new Request(
+        `https://painel.arestaclimb.com${ROTA_OBTER_OBJETO_DADOS_ABERTOS}?bucket=serving&chave=v4/`,
+        { headers: { Authorization: "Bearer jwt-admin" } },
+      ),
+      envF2,
+    )).status,
+    400,
+  );
+  assertEquals(relatorSentry.eventos.length, 0);
+
+  // Validações adicionais de 405, 401, 400 e fábricas HTTP reais da Fatia 2
+  for (const rotaGet of [
+    ROTA_OBTER_ANALYTICS_PANORAMA,
+    "/api/v1/painel/analytics/croquis/br_mg_cipo",
+    "/api/v1/painel/croquis/br_mg_cipo/feedbacks",
+    ROTA_OBTER_SAUDE_CLIMA_PAINEL,
+    ROTA_LISTAR_EPOCHS_CLIMA,
+    `${ROTA_OBTER_CONTEUDO_EPOCH_CLIMA}?camada=atual`,
+    `${ROTA_LISTAR_DADOS_ABERTOS}?bucket=serving`,
+    `${ROTA_OBTER_OBJETO_DADOS_ABERTOS}?bucket=serving&chave=v4/indice.binarypb`,
+  ]) {
+    assertEquals(
+      (await processarRequisicaoPainel(
+        new Request(`https://painel.arestaclimb.com${rotaGet}`, { method: "POST" }),
+        envF2,
+      )).status,
+      405,
+    );
+    assertEquals(
+      (await processarRequisicaoPainel(
+        new Request(`https://painel.arestaclimb.com${rotaGet}`),
+        envF2,
+      )).status,
+      401,
+    );
+  }
+
+  // croqui_id fora da regex, pacote/escopo_primario inválidos e payloads inválidos em saude-clima -> 400
+  assertEquals(
+    (await processarRequisicaoPainel(
+      new Request("https://painel.arestaclimb.com/api/v1/painel/analytics/croquis/invalido!slug", {
+        headers: { Authorization: "Bearer jwt-admin" },
+      }),
+      envF2,
+    )).status,
+    400,
+  );
+  assertEquals(
+    (await processarRequisicaoPainel(
+      new Request(
+        `https://painel.arestaclimb.com${ROTA_OBTER_CONTEUDO_EPOCH_CLIMA}?camada=cold&pacote=errado`,
+        { headers: { Authorization: "Bearer jwt-admin" } },
+      ),
+      envF2,
+    )).status,
+    400,
+  );
+  assertEquals(
+    (await processarRequisicaoPainel(
+      new Request(
+        `https://painel.arestaclimb.com${ROTA_OBTER_CONTEUDO_EPOCH_CLIMA}?camada=hot&escopo_primario=errado`,
+        { headers: { Authorization: "Bearer jwt-admin" } },
+      ),
+      envF2,
+    )).status,
+    400,
+  );
+  for (const corpoInvalido of [
+    "[]",
+    JSON.stringify({ duracao_ms: 100, fontes: { cemaden: "invalido" } }),
+    JSON.stringify({ duracao_ms: 100, fontes: { cemaden: { status: "errado", coletou: true } } }),
+  ]) {
+    assertEquals(
+      (await processarRequisicaoPainel(
+        new Request(`https://painel.arestaclimb.com${ROTA_INGERIR_SAUDE_CLIMA}`, {
+          method: "POST",
+          headers: { Authorization: "Bearer token-clima-secreto" },
+          body: corpoInvalido,
+        }),
+        envF2,
+      )).status,
+      400,
+    );
+  }
+  // Payload válido mínimo sem cpu_ms e sem ufs_falhas_cemaden
+  assertEquals(
+    (await processarRequisicaoPainel(
+      new Request(`https://painel.arestaclimb.com${ROTA_INGERIR_SAUDE_CLIMA}`, {
+        method: "POST",
+        headers: { Authorization: "Bearer token-clima-secreto" },
+        body: JSON.stringify({
+          duracao_ms: 500,
+          fontes: { cemaden: { status: "ok", coletou: false } },
+        }),
+      }),
+      envF2,
+    )).status,
+    202,
+  );
+
+  // Falta de bindings R2 públicos e credenciais Drive -> 502 Fail-Fast
+  assertEquals(
+    (await processarRequisicaoPainel(
+      new Request(
+        `https://painel.arestaclimb.com${ROTA_LISTAR_DADOS_ABERTOS}?bucket=dinamico`,
+        { headers: { Authorization: "Bearer jwt-admin" } },
+      ),
+      { ...envF2, DINAMICO_BUCKET: undefined },
+    )).status,
+    502,
+  );
+  assertEquals(
+    (await processarRequisicaoPainel(
+      new Request(
+        `https://painel.arestaclimb.com${ROTA_OBTER_CONTEUDO_EPOCH_CLIMA}?camada=cold&data=2026-12-01&pacote=previsoes&arquivo=previsoes/a.json.gz`,
+        { headers: { Authorization: "Bearer jwt-admin" } },
+      ),
+      { ...envF2, clienteGoogleDrive: undefined },
+    )).status,
+    502,
+  );
+
+  // Fábricas HTTP reais de Analytics (OAuth), GitHub e Google Drive
+  const resPanoHttp = await processarRequisicaoPainel(
+    new Request(`https://painel.arestaclimb.com${ROTA_OBTER_ANALYTICS_PANORAMA}`, {
+      headers: { Authorization: "Bearer jwt-admin" },
+    }),
+    {
+      ...envF2,
+      clienteAnalytics: undefined,
+      GA4_OAUTH_CLIENT_ID: "cid",
+      GA4_OAUTH_CLIENT_SECRET: "sec",
+      GA4_OAUTH_REFRESH_TOKEN: "rtok",
+      fetchAnalytics: (entrada) => {
+        const u = String(entrada);
+        if (u === "https://oauth2.googleapis.com/token") {
+          return Promise.resolve(
+            new Response(JSON.stringify({ access_token: "tok", expires_in: 3600 }), { status: 200 }),
+          );
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify({ reports: [{}, {}, {}, {}, {}] }), { status: 200 }),
+        );
+      },
+    },
+  );
+  assertEquals(resPanoHttp.status, 200);
+
+  const resGithubHttp = await processarRequisicaoPainel(
+    new Request("https://painel.arestaclimb.com/api/v1/painel/croquis/br_mg_cipo/feedbacks", {
+      headers: { Authorization: "Bearer jwt-admin" },
+    }),
+    {
+      ...envF2,
+      clienteGithubFeedbacks: undefined,
+      GITHUB_READ_TOKEN: "ghp_teste",
+      fetchGithub: () => Promise.resolve(new Response("[]", { status: 200 })),
+    },
+  );
+  assertEquals(resGithubHttp.status, 200);
+
+  const resDriveHttp = await processarRequisicaoPainel(
+    new Request(
+      `https://painel.arestaclimb.com${ROTA_OBTER_CONTEUDO_EPOCH_CLIMA}?camada=cold&data=2026-11-11&pacote=previsoes&arquivo=previsoes/a.json.gz`,
+      { headers: { Authorization: "Bearer jwt-admin" } },
+    ),
+    {
+      ...envF2,
+      clienteGoogleDrive: undefined,
+      GOOGLE_DRIVE_CLIENT_ID: "cid",
+      GOOGLE_DRIVE_CLIENT_SECRET: "sec",
+      GOOGLE_DRIVE_REFRESH_TOKEN: "rtok",
+    },
+  );
+  assertEquals(resDriveHttp.status, 404);
 });

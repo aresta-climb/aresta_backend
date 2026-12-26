@@ -94,7 +94,8 @@ export function formatarDataUtc(data: Date): string {
   return `${ano}-${mes}-${dia}`;
 }
 
-function parsearDataUtcEstrita(texto: string): Date {
+/** Valida e converte uma data estrita no formato `AAAA-MM-DD` no calendário UTC real. */
+export function parsearDataUtcEstrita(texto: string): Date {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(texto.trim());
   if (!match) {
     throw new Error(
