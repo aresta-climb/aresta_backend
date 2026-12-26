@@ -212,16 +212,18 @@ Deno.test("montador_dinamico_protobuf: monta IndiceDinamico com consenso D+0..D+
         checksum_sha256_previsao_publicado: "a".repeat(64),
         atualizado_em: "2026-12-19T15:03:00.000Z",
         alertas_atualizados_em: "",
-        series_por_fonte: {
-          open_meteo_ecmwf_ifs: serie1,
-          open_meteo_gfs: serie2,
-          open_meteo_icon: {
-            ...serie2,
-            fonte_id: "open_meteo_icon",
-            inicio_utc: "data-invalida",
-          },
-        },
         alertas_inmet: [],
+      },
+    },
+    seriesPorPico: {
+      br_mg_cipo: {
+        open_meteo_ecmwf_ifs: serie1,
+        open_meteo_gfs: serie2,
+        open_meteo_icon: {
+          ...serie2,
+          fonte_id: "open_meteo_icon",
+          inicio_utc: "data-invalida",
+        },
       },
     },
   });
@@ -440,7 +442,6 @@ Deno.test("montador_dinamico_protobuf: anuncia TipoArtefatoDinamico.COMUNIDADE e
         checksum_sha256_comunidade_publicado: "b".repeat(64),
         atualizado_em: "2026-12-24T12:00:00.000Z",
         alertas_atualizados_em: "",
-        series_por_fonte: {},
         alertas_inmet: [],
       },
       br_rj_urca: {
@@ -448,10 +449,10 @@ Deno.test("montador_dinamico_protobuf: anuncia TipoArtefatoDinamico.COMUNIDADE e
         checksum_sha256_comunidade_publicado: "c".repeat(64),
         atualizado_em: "",
         alertas_atualizados_em: "",
-        series_por_fonte: {},
         alertas_inmet: [],
       },
     },
+    seriesPorPico: {},
   });
 
   const dec = decodificarIndiceDinamico(bytes);
@@ -541,9 +542,11 @@ Deno.test("montador_dinamico_protobuf: sanitiza ruído negativo (-0.02×6 do AIF
         checksum_sha256_previsao_publicado: prev.checksumSha256,
         atualizado_em: prev.mensagem.gerado_em,
         alertas_atualizados_em: "",
-        series_por_fonte: { open_meteo_ecmwf_aifs: serieAifs },
         alertas_inmet: [],
       },
+    },
+    seriesPorPico: {
+      br_mg_araxa_bocaina_boulders: { open_meteo_ecmwf_aifs: serieAifs },
     },
     acumuladorAnomalias: acumuladorMontagem,
   });
@@ -581,10 +584,10 @@ Deno.test("montador_dinamico_protobuf: guarda pré-publicação bloqueia IndiceD
           checksum_sha256_previsao_publicado: "sha-invalido",
           atualizado_em: "2026-12-25T14:00:00Z",
           alertas_atualizados_em: "",
-          series_por_fonte: {},
           alertas_inmet: [],
         },
       },
+      seriesPorPico: {},
     })
   );
 
@@ -597,4 +600,103 @@ Deno.test("montador_dinamico_protobuf: guarda pré-publicação bloqueia IndiceD
       alertasAtualizadosEm: "",
     })
   );
+});
+
+Deno.test("montador_dinamico_protobuf: aplica ajuste SRTM individual por pico sem mutar série bruta e preserva sem ajuste quando altitude ausente", async () => {
+  const agora = new Date("2026-12-26T15:03:00.000Z");
+  const serieCelula = {
+    fonte_id: "open_meteo_gfs" as const,
+    nome_fonte: "NOAA GFS Seamless",
+    coletado_em: "2026-12-26T15:00:00.000Z",
+    rodada_modelo_utc: "",
+    inicio_utc: "2026-12-26T15:00:00Z",
+    passo_horas: 1,
+    horizonte_horas: 2,
+    resolucao_nativa_horas: 1,
+    altitude_modelo_m: 1000,
+    temp_c: [20.0, 22.0],
+    ponto_orvalho_c: [20.5, 18.0],
+    chuva_mm: [0.0, 0.0],
+  };
+
+  // Dois picos na mesma célula com altitudes distintas: cume (1400 m -> -2.6 °C) e vale (600 m -> +2.6 °C)
+  const prevCume = await montarPrevisaoPicoDetalhadaBinario({
+    picoId: "br_mg_cume",
+    altitudePicoM: 1400,
+    seriesPorFonte: { open_meteo_gfs: serieCelula },
+    alertasInmet: [],
+    alertasAtualizadosEm: "",
+  });
+  const prevVale = await montarPrevisaoPicoDetalhadaBinario({
+    picoId: "br_mg_vale",
+    altitudePicoM: 600,
+    seriesPorFonte: { open_meteo_gfs: serieCelula },
+    alertasInmet: [],
+    alertasAtualizadosEm: "",
+  });
+  const prevSemAltitude = await montarPrevisaoPicoDetalhadaBinario({
+    picoId: "br_mg_sem_srtm",
+    altitudePicoM: null,
+    seriesPorFonte: { open_meteo_gfs: serieCelula },
+    alertasInmet: [],
+    alertasAtualizadosEm: "",
+  });
+
+  // Série original da célula permanece imutável
+  assertEquals(serieCelula.temp_c, [20.0, 22.0]);
+  assertEquals(serieCelula.ponto_orvalho_c, [20.5, 18.0]);
+
+  const decCume = decodificarPrevisaoPicoDetalhada(prevCume.bytes);
+  const decVale = decodificarPrevisaoPicoDetalhada(prevVale.bytes);
+  const decSem = decodificarPrevisaoPicoDetalhada(prevSemAltitude.bytes);
+  assertEquals(prevCume.mensagem.series[0].temp_c, [17.4, 19.4]);
+  // Ponto de orvalho deslocado por -2.6 °C e limitado a temp_c (20.5-2.6=17.9 -> clamp 17.4; 18.0-2.6=15.4)
+  assertEquals(prevCume.mensagem.series[0].ponto_orvalho_c, [17.4, 15.4]);
+  assertEquals(prevVale.mensagem.series[0].temp_c, [22.6, 24.6]);
+  assertEquals(prevVale.mensagem.series[0].ponto_orvalho_c, [22.6, 20.6]);
+  assertEquals(prevSemAltitude.mensagem.series[0].temp_c, [20.0, 22.0]);
+  assertEquals(decCume.series[0].temp_c, [Math.fround(17.4), Math.fround(19.4)]);
+  assertEquals(decCume.series[0].ponto_orvalho_c, [Math.fround(17.4), Math.fround(15.4)]);
+  assertEquals(decVale.series[0].temp_c, [Math.fround(22.6), Math.fround(24.6)]);
+  assertEquals(decSem.series[0].temp_c, [Math.fround(20.0), Math.fround(22.0)]);
+
+  // IndiceDinamico aplica ajuste SRTM individual no resumo D+0 de cada pico
+  const indice = montarIndiceDinamicoCompleto({
+    geradoEm: agora.toISOString(),
+    agora,
+    picos: [
+      { id: "br_mg_cume", latitude: -19.34, longitude: -43.62 },
+      { id: "br_mg_vale", latitude: -19.35, longitude: -43.61 },
+      { id: "br_mg_sem_srtm", latitude: -19.36, longitude: -43.60 },
+    ],
+    bolhasChuva: [],
+    bolhasIncendio: [],
+    chuva24hPorPico: {},
+    picosSobRadar: [],
+    saudeFontes: {},
+    ultimaAtualizacaoPorFonte: {},
+    estadoPicos: {},
+    seriesPorPico: {
+      br_mg_cume: { open_meteo_gfs: serieCelula },
+      br_mg_vale: { open_meteo_gfs: serieCelula },
+      br_mg_sem_srtm: {
+        open_meteo_gfs: { ...serieCelula, altitude_modelo_m: null },
+      },
+    },
+    altitudesPorPico: {
+      br_mg_cume: 1400,
+      br_mg_vale: 600,
+      br_mg_sem_srtm: 1400,
+    },
+  });
+  const decIdx = decodificarIndiceDinamico(indice.bytes);
+  const rCume = decIdx.resumos_picos.find((r) => r.pico_id === "br_mg_cume")!;
+  const rVale = decIdx.resumos_picos.find((r) => r.pico_id === "br_mg_vale")!;
+  const rSem = decIdx.resumos_picos.find((r) => r.pico_id === "br_mg_sem_srtm")!;
+  assertEquals(rCume.dias_previsao[0].temp_min_c, Math.fround(17.4));
+  assertEquals(rCume.dias_previsao[0].temp_max_c, Math.fround(19.4));
+  assertEquals(rVale.dias_previsao[0].temp_min_c, Math.fround(22.6));
+  assertEquals(rVale.dias_previsao[0].temp_max_c, Math.fround(24.6));
+  assertEquals(rSem.dias_previsao[0].temp_min_c, Math.fround(20.0));
+  assertEquals(rSem.dias_previsao[0].temp_max_c, Math.fround(22.0));
 });

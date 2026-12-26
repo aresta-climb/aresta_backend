@@ -2,515 +2,564 @@
 // SPDX-License-Identifier: MPL-2.0
 
 /**
- * Arquivador diário do Data Lake histórico privado em Cloudflare R2 (`aresta-clima-historico`),
- * operando um dia por vez com pré-checagem leve pelos ponteiros (evitando recargas repetidas
- * entre `08:00` e `11:59 UTC`), compressão gzip em streaming chunk-a-chunk (controlando pico de
- * RAM dentro dos `256 MB`), janela combinada PARDIG + WeatherNext 3 (`08:00`–`12:00 UTC`),
- * imutabilidade via `ultima_data_arquivada_utc` e proteção de retenção de 7 dias.
+ * Gravador direto de micro-arquivos `v2/` (`.json.gz`) no Data Lake histórico privado
+ * em Cloudflare R2 (`aresta-clima-historico`, PEA-0040).
+ *
+ * Regras estruturais:
+ * - Zero buffering em PostgreSQL: cada rodada, tick de 10 min, quadro PARDIG, alteração de
+ *   avisos INMET, snapshot diário do cadastro CEMADEN e catálogo diário de pontos é comprimido
+ *   em gzip e gravado diretamente sob `v2/...`.
+ * - Derivação sem colisão de chaves:
+ *   - `weathernext_3`: `data_utc` e `{AAAAMMDDTHHMMSSZ}` derivam de `rodada_modelo_utc`.
+ *   - `open_meteo_*` / `met_norway`: `{AAAAMMDDTHHMMSSZ}` deriva de `coletado_em` e
+ *     `data_utc` deriva de `rodada_modelo_utc` quando presente, senão `coletado_em`.
+ *   - `pardig`: `data_utc` e `{AAAAMMDDTHHMMZ}` (sem segundos) derivam de `quadro_utc`.
+ * - Hashes canônicos de deduplicação excluem timestamps voláteis (`coletado_em`, `gerado_em`, `data_utc`).
  */
 
 import type {
-  ArquivoDiarioObservacoesR2,
-  ArquivoDiarioPrevisoesR2,
+  AlertaInmetHistoricoR2,
+  CatalogoPontosDiaR2,
+  EstacaoCadastroCemadenR2,
+  MicroArquivoAvisosInmetR2,
+  MicroArquivoPardigR2,
+  MicroArquivoPrevisaoR2,
+  MicroArquivoRadarCalibracaoR2,
+  MicroArquivoTempoRealR2,
+  ObservacaoRadarPicoR2,
+  PontoCatalogoDiaR2,
+  ResumoBolhasIncendioR2,
+  SerieCelulaPrevisaoR2,
+  SnapshotCadastroCemadenR2,
+  SnapshotCemadenNacionalR2,
 } from "../../../aresta_api/openapi/generated/ts/clima_dinamico.ts";
 import {
   type InterfaceRelatorSentry,
   relatarErroSentry,
 } from "../compartilhado/relator_sentry.ts";
-import type { LinhaBufferHistoricoDiario } from "./cliente_estado_orquestrador.ts";
-import { deslocarDataIso } from "./historico_chuva_cemaden.ts";
+import type { EstacaoPluviometricaCemaden } from "./pluviometros_cemaden.ts";
 import type { InterfacePublicadorR2 } from "./publicador_r2_fake.ts";
-import type { GuardaOrcamentoExecucao } from "./registro_fontes_clima.ts";
-import type { RegistroSaudeFontes } from "./saude_fontes.ts";
+import { calcularSha256Hex } from "./publicador_r2_sigv4.ts";
 
-export const VERSAO_SCHEMA_DATALAKE_R2 = 1;
-export const MAX_DIAS_PENDENTES_BUFFER_R2 = 7;
-export const RODADAS_DIARIAS_WEATHERNEXT_COMPLETAS = 24;
-export const QUADROS_DIARIOS_PARDIG_ESPERADOS = 96;
+export const VERSAO_SCHEMA_DATALAKE_R2 = 2;
 const ENCODER_UTF8 = new TextEncoder();
+const NOME_SERVICO_SENTRY = "supabase-atualizar-dados-dinamicos";
 
-export interface OpcoesArquivarDataLakeR2 {
-  agora: Date;
+export type FontePrevisaoDataLakeV2 = MicroArquivoPrevisaoR2["fonte_id"];
+export type EscopoDataLakeV2 = "publico" | "calibracao";
+
+/** Formata a partição Hive `ano=AAAA/mes=MM/dia=DD` a partir de `YYYY-MM-DD`. */
+export function particaoDataUtc(dataUtc: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dataUtc.trim());
+  if (!m) {
+    throw new Error(`Data UTC inválida para partição Data Lake v2: '${dataUtc}'.`);
+  }
+  return `ano=${m[1]}/mes=${m[2]}/dia=${m[3]}`;
+}
+
+/** Formata um instante ISO-8601 UTC como `AAAAMMDDTHHMMSSZ` (16 caracteres). */
+export function formatarCarimboIsoCompacto(isoUtc: string): string {
+  const ms = Date.parse(isoUtc);
+  if (!Number.isFinite(ms)) {
+    throw new Error(`Timestamp ISO UTC inválido para Data Lake v2: '${isoUtc}'.`);
+  }
+  const iso = new Date(ms).toISOString();
+  return `${iso.slice(0, 4)}${iso.slice(5, 7)}${iso.slice(8, 10)}T${
+    iso.slice(11, 13)
+  }${iso.slice(14, 16)}${iso.slice(17, 19)}Z`;
+}
+
+/** Formata um instante ISO-8601 UTC como `AAAAMMDDTHHMMZ` (sem segundos, padrão PARDIG v2). */
+export function formatarCarimboIsoSemSegundos(isoUtc: string): string {
+  const compacto = formatarCarimboIsoCompacto(isoUtc);
+  return `${compacto.slice(0, 13)}Z`;
+}
+
+/**
+ * Gera `{ dataUtc, chave }` para um micro-arquivo de previsão `v2/` (público ou calibração).
+ * Em `weathernext_3`, `data_utc` e carimbo derivam de `rodadaModeloUtc` (evita colisão entre
+ * 2 rodadas coletadas no mesmo tick); nos modelos abertos, o carimbo deriva de `coletadoEm`.
+ */
+export function chaveMicroArquivoPrevisaoV2(entrada: {
+  escopo: EscopoDataLakeV2;
+  fonteId: FontePrevisaoDataLakeV2;
+  rodadaModeloUtc: string;
+  coletadoEm: string;
+}): { dataUtc: string; chave: string } {
+  const prefixo = entrada.escopo === "publico"
+    ? "v2/previsoes"
+    : "v2/calibracao/previsoes";
+  const rodadaValida = Number.isFinite(Date.parse(entrada.rodadaModeloUtc));
+  if (entrada.fonteId === "weathernext_3") {
+    if (!rodadaValida) {
+      throw new Error(
+        "weathernext_3 exige rodadaModeloUtc ISO-8601 válida para gerar chave R2 v2.",
+      );
+    }
+    const isoRodada = new Date(Date.parse(entrada.rodadaModeloUtc))
+      .toISOString();
+    const dataUtc = isoRodada.slice(0, 10);
+    const carimbo = formatarCarimboIsoCompacto(isoRodada);
+    return {
+      dataUtc,
+      chave: `${prefixo}/${particaoDataUtc(dataUtc)}/${entrada.fonteId}_${carimbo}.json.gz`,
+    };
+  }
+
+  const carimbo = formatarCarimboIsoCompacto(entrada.coletadoEm);
+  const dataUtc = rodadaValida
+    ? new Date(Date.parse(entrada.rodadaModeloUtc)).toISOString().slice(0, 10)
+    : new Date(Date.parse(entrada.coletadoEm)).toISOString().slice(0, 10);
+  return {
+    dataUtc,
+    chave: `${prefixo}/${particaoDataUtc(dataUtc)}/${entrada.fonteId}_${carimbo}.json.gz`,
+  };
+}
+
+/** Gera `{ dataUtc, chave }` para `v2/observacoes/tempo_real/.../tempo_real_{AAAAMMDDTHHMMSSZ}.json.gz`. */
+export function chaveMicroArquivoTempoRealV2(
+  coletadoEm: string,
+): { dataUtc: string; chave: string } {
+  const carimbo = formatarCarimboIsoCompacto(coletadoEm);
+  const dataUtc = new Date(Date.parse(coletadoEm)).toISOString().slice(0, 10);
+  return {
+    dataUtc,
+    chave: `v2/observacoes/tempo_real/${particaoDataUtc(dataUtc)}/tempo_real_${carimbo}.json.gz`,
+  };
+}
+
+/** Gera `{ dataUtc, chave }` para `v2/calibracao/observacoes/tempo_real/.../radar_{AAAAMMDDTHHMMSSZ}.json.gz`. */
+export function chaveMicroArquivoRadarCalibracaoV2(
+  coletadoEm: string,
+): { dataUtc: string; chave: string } {
+  const carimbo = formatarCarimboIsoCompacto(coletadoEm);
+  const dataUtc = new Date(Date.parse(coletadoEm)).toISOString().slice(0, 10);
+  return {
+    dataUtc,
+    chave: `v2/calibracao/observacoes/tempo_real/${particaoDataUtc(dataUtc)}/radar_${carimbo}.json.gz`,
+  };
+}
+
+/** Gera `{ dataUtc, chave }` para PARDIG `v2/` (público ou calibração) usando `quadroUtc` sem segundos. */
+export function chaveMicroArquivoPardigV2(entrada: {
+  escopo: EscopoDataLakeV2;
+  quadroUtc: string;
+}): { dataUtc: string; chave: string } {
+  const carimbo = formatarCarimboIsoSemSegundos(entrada.quadroUtc);
+  const dataUtc = new Date(Date.parse(entrada.quadroUtc)).toISOString().slice(0, 10);
+  const prefixo = entrada.escopo === "publico"
+    ? "v2/observacoes/pardig"
+    : "v2/calibracao/observacoes/pardig";
+  return {
+    dataUtc,
+    chave: `${prefixo}/${particaoDataUtc(dataUtc)}/pardig_${carimbo}.json.gz`,
+  };
+}
+
+/** Gera `{ dataUtc, chave }` para `v2/observacoes/inmet_avisos/.../avisos_{AAAAMMDDTHHMMSSZ}.json.gz`. */
+export function chaveMicroArquivoAvisosInmetV2(
+  coletadoEm: string,
+): { dataUtc: string; chave: string } {
+  const carimbo = formatarCarimboIsoCompacto(coletadoEm);
+  const dataUtc = new Date(Date.parse(coletadoEm)).toISOString().slice(0, 10);
+  return {
+    dataUtc,
+    chave: `v2/observacoes/inmet_avisos/${particaoDataUtc(dataUtc)}/avisos_${carimbo}.json.gz`,
+  };
+}
+
+/** Gera a chave diária do snapshot completo do cadastro CEMADEN (`v2/observacoes/cemaden_cadastro/.../cadastro_AAAA-MM-DD.json.gz`). */
+export function chaveSnapshotCadastroCemadenV2(dataUtc: string): string {
+  return `v2/observacoes/cemaden_cadastro/${particaoDataUtc(dataUtc)}/cadastro_${dataUtc}.json.gz`;
+}
+
+/** Gera a chave diária do catálogo de pontos (`v2/catalogo/` ou `v2/calibracao/catalogo/`). */
+export function chaveCatalogoPontosV2(entrada: {
+  escopo: EscopoDataLakeV2;
+  dataUtc: string;
+}): string {
+  if (entrada.escopo === "publico") {
+    return `v2/catalogo/${particaoDataUtc(entrada.dataUtc)}/catalogo_picos_${entrada.dataUtc}.json.gz`;
+  }
+  return `v2/calibracao/catalogo/${particaoDataUtc(entrada.dataUtc)}/catalogo_calibracao_${entrada.dataUtc}.json.gz`;
+}
+
+/** Comprime qualquer objeto JSON serializável em gzip binário UTF-8. */
+export async function comprimirJsonGzip(objeto: unknown): Promise<Uint8Array> {
+  const bytesUtf8 = ENCODER_UTF8.encode(JSON.stringify(objeto));
+  const comprimido = await new Response(
+    new Blob([bytesUtf8]).stream().pipeThrough(new CompressionStream("gzip")),
+  ).arrayBuffer();
+  return new Uint8Array(comprimido);
+}
+
+/**
+ * Monta o `SnapshotCemadenNacionalR2` colunar determinístico (ordenado por `idestacao`)
+ * preservando `null` estrito em todos os 9 acumulados ausentes e normalizando `ufs_falhas`.
+ */
+export function montarSnapshotCemadenNacionalV2(
+  estacoesValidas: ReadonlyArray<EstacaoPluviometricaCemaden>,
+  ufsFalhas: ReadonlyArray<string>,
+): SnapshotCemadenNacionalR2 {
+  const ordenadas = [...estacoesValidas].sort(
+    (a, b) => a.idEstacao - b.idEstacao,
+  );
+  const idestacao: number[] = [];
+  const mm_10m: (number | null)[] = [];
+  const acc_1h: (number | null)[] = [];
+  const acc_3h: (number | null)[] = [];
+  const acc_6h: (number | null)[] = [];
+  const acc_12h: (number | null)[] = [];
+  const acc_24h: (number | null)[] = [];
+  const acc_48h: (number | null)[] = [];
+  const acc_72h: (number | null)[] = [];
+  const acc_96h: (number | null)[] = [];
+  const idade_min: (number | null)[] = [];
+  const leitura_em: (string | null)[] = [];
+
+  for (const e of ordenadas) {
+    idestacao.push(e.idEstacao);
+    mm_10m.push(typeof e.ultimos10mMm === "number" ? e.ultimos10mMm : null);
+    acc_1h.push(e.acumulado1hBrutoMm ?? null);
+    acc_3h.push(e.acumulado3hMm ?? null);
+    acc_6h.push(e.acumulado6hMm ?? null);
+    acc_12h.push(e.acumulado12hMm ?? null);
+    acc_24h.push(e.acumulado24hMm ?? null);
+    acc_48h.push(e.acumulado48hMm ?? null);
+    acc_72h.push(e.acumulado72hMm ?? null);
+    acc_96h.push(e.acumulado96hMm ?? null);
+    idade_min.push(Number.isFinite(e.idadeMinutos) ? e.idadeMinutos : null);
+    leitura_em.push(e.leituraEm.length > 0 ? e.leituraEm : null);
+  }
+
+  const ufsLimpas = Array.from(
+    new Set(
+      ufsFalhas
+        .map((u) => u.trim().toUpperCase())
+        .filter((u) => /^[A-Z]{2}$/.test(u)),
+    ),
+  ).sort();
+
+  return {
+    idestacao,
+    mm_10m,
+    acc_1h,
+    acc_3h,
+    acc_6h,
+    acc_12h,
+    acc_24h,
+    acc_48h,
+    acc_72h,
+    acc_96h,
+    idade_min,
+    leitura_em,
+    ufs_falhas: ufsLimpas,
+  };
+}
+
+/**
+ * Calcula hash SHA-256 canônico dos avisos INMET **excluindo `coletado_em`** para deduplicar
+ * gravações em `v2/observacoes/inmet_avisos/` somente quando o conteúdo dos avisos mudar.
+ */
+export async function calcularHashAvisosInmetV2(
+  alertas: ReadonlyArray<AlertaInmetHistoricoR2>,
+): Promise<string> {
+  const canonico = [...alertas]
+    .map((a) => ({
+      id_aviso: a.id_aviso,
+      nivel: a.nivel,
+      evento: a.evento,
+      inicio_utc: a.inicio_utc,
+      fim_utc: a.fim_utc,
+      descricao: a.descricao ?? null,
+      riscos: [...(a.riscos ?? [])],
+      picos_afetados: [...a.picos_afetados].sort(),
+    }))
+    .sort((a, b) => a.id_aviso.localeCompare(b.id_aviso));
+  return await calcularSha256Hex(ENCODER_UTF8.encode(JSON.stringify(canonico)));
+}
+
+function ordenarObjetoRecord<T>(
+  rec: Readonly<Record<string, T>> | undefined,
+): Record<string, T> | undefined {
+  if (!rec) return undefined;
+  const out: Record<string, T> = {};
+  for (const k of Object.keys(rec).sort()) {
+    out[k] = rec[k];
+  }
+  return out;
+}
+
+/**
+ * Calcula hash SHA-256 canônico do conjunto de pontos de catálogo (`público` ou `calibração`)
+ * **excluindo `gerado_em` e `data_utc`** para só regravar no mesmo dia se o mapeamento mudar.
+ */
+export async function calcularHashPontosCatalogoV2(
+  pontos: ReadonlyArray<PontoCatalogoDiaR2>,
+): Promise<string> {
+  const canonico = [...pontos]
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map((p) => ({
+      id: p.id,
+      tipo: p.tipo,
+      rotulo: p.rotulo ?? null,
+      uf: p.uf ?? null,
+      latitude: p.latitude,
+      longitude: p.longitude,
+      altitude_m: p.altitude_m,
+      estacao_cemaden_id: p.estacao_cemaden_id ?? null,
+      estacao_inmet_codigo: p.estacao_inmet_codigo ?? null,
+      celulas_por_fonte: ordenarObjetoRecord(p.celulas_por_fonte) ?? {},
+      escopo_por_fonte: ordenarObjetoRecord(p.escopo_por_fonte) ?? null,
+    }));
+  return await calcularSha256Hex(ENCODER_UTF8.encode(JSON.stringify(canonico)));
+}
+
+export interface ContextoPublicacaoDataLakeV2 {
   bucketHistorico: string;
-  ultimaDataArquivadaUtc: string | null;
-  ultimoQuadroPardigUtc: string | null;
-  ultimoInitWeatherNextUtc: string | null;
-  datasIncompletasAteTeto?: ReadonlyArray<string>;
-  listarDatasPendentes: () => Promise<string[]>;
-  carregarDia: (dataUtc: string) => Promise<LinhaBufferHistoricoDiario | null>;
-  removerDatas: (datasUtc: ReadonlyArray<string>) => Promise<void>;
   publicadorR2: InterfacePublicadorR2;
-  guardaOrcamento: GuardaOrcamentoExecucao;
-  saude?: RegistroSaudeFontes;
   relatorSentry?: InterfaceRelatorSentry;
   dsnSentry?: string;
   ambienteSentry?: string;
 }
 
-export interface ResultadoArquivamentoDataLakeR2 {
-  datasArquivadas: string[];
-  datasDescartadasPorTeto7Dias: string[];
-  ultimaDataArquivadaUtc: string | null;
-  ultimoQuadroPardigUtc: string | null;
-  ultimoInitWeatherNextUtc: string | null;
-  datasIncompletasAteTeto: string[];
-  houveFalhaR2: boolean;
-}
-
-/** Gera as chaves particionadas imutáveis `ano=AAAA/mes=MM/dia=DD/*.json.gz` do Data Lake R2. */
-export function chavesArquivosDiariosR2(dataUtc: string): {
-  chavePrevisoes: string;
-  chaveObservacoes: string;
-} {
-  const [ano, mes, dia] = dataUtc.split("-");
-  const particao = `ano=${ano}/mes=${mes}/dia=${dia}`;
-  return {
-    chavePrevisoes: `v1/previsoes/${particao}/previsoes_${dataUtc}.json.gz`,
-    chaveObservacoes: `v1/observacoes/${particao}/observacoes_${dataUtc}.json.gz`,
-  };
-}
-
 /**
- * Serializa `ArquivoDiarioPrevisoesR2` ou `ArquivoDiarioObservacoesR2` incrementalmente
- * (item a item dos arrays pesados) direto em `CompressionStream("gzip")`, evitando alocar
- * uma string JSON monolítica de ~30 MB + cópia UTF-8 simultâneas em RAM.
+ * Comprime e grava um micro-arquivo JSON `.json.gz` no bucket privado R2.
+ * Em falha de upload, reporta imediatamente ao Sentry (Fail-Fast) e relança a exceção.
  */
-export async function comprimirArquivoDiarioGzipStreaming(
-  arquivo: ArquivoDiarioPrevisoesR2 | ArquivoDiarioObservacoesR2,
-): Promise<Uint8Array> {
-  const chaves = Object.keys(arquivo) as Array<keyof typeof arquivo>;
-  let idxChave = 0;
-  let chaveArrayAtiva: string | null = null;
-  let arrayAtivo: ReadonlyArray<unknown> = [];
-  let idxItem = 0;
-  let abriuObjeto = false;
-
-  const fluxo = new ReadableStream<BufferSource>({
-    pull(controller) {
-      if (!abriuObjeto) {
-        abriuObjeto = true;
-        controller.enqueue(ENCODER_UTF8.encode("{"));
-        return;
-      }
-
-      if (chaveArrayAtiva !== null) {
-        if (idxItem < arrayAtivo.length) {
-          const prefixo = idxItem === 0 ? "" : ",";
-          const chunk = `${prefixo}${JSON.stringify(arrayAtivo[idxItem])}`;
-          idxItem++;
-          controller.enqueue(ENCODER_UTF8.encode(chunk));
-          return;
-        }
-        chaveArrayAtiva = null;
-        arrayAtivo = [];
-        controller.enqueue(ENCODER_UTF8.encode("]"));
-        return;
-      }
-
-      while (idxChave < chaves.length) {
-        const chave = chaves[idxChave];
-        const valor = (arquivo as unknown as Record<string, unknown>)[chave];
-        const ehPrimeira = idxChave === 0;
-        idxChave++;
-        if (valor === undefined) continue;
-        const separador = ehPrimeira ? "" : ",";
-        if (Array.isArray(valor)) {
-          chaveArrayAtiva = chave;
-          arrayAtivo = valor;
-          idxItem = 0;
-          controller.enqueue(
-            ENCODER_UTF8.encode(`${separador}${JSON.stringify(chave)}:[`),
-          );
-          return;
-        }
-        controller.enqueue(
-          ENCODER_UTF8.encode(
-            `${separador}${JSON.stringify(chave)}:${JSON.stringify(valor)}`,
-          ),
-        );
-        return;
-      }
-
-      controller.enqueue(ENCODER_UTF8.encode("}"));
-      controller.close();
-    },
-  });
-
-  const comprimido = await new Response(
-    fluxo.pipeThrough(new CompressionStream("gzip")),
-  ).arrayBuffer();
-  return new Uint8Array(comprimido);
-}
-
-function diagnosticarQuadrosPardig(
-  dia: LinhaBufferHistoricoDiario,
-  dataUtc: string,
-): { completo: boolean; presentes: number; ultimoQuadroUtc: string | null } {
-  const alvo = `${dataUtc}T23:45:00`;
-  const quadrosDistintos = new Set<string>();
-  let ultimoQuadroUtc: string | null = null;
-  let completo = false;
-  for (const q of dia.quadros_pardig) {
-    if (q.quadro_utc.startsWith(alvo)) {
-      completo = true;
-    }
-    quadrosDistintos.add(q.quadro_utc);
-    if (!ultimoQuadroUtc || q.quadro_utc > ultimoQuadroUtc) {
-      ultimoQuadroUtc = q.quadro_utc;
-    }
-  }
-  return {
-    completo,
-    presentes: quadrosDistintos.size,
-    ultimoQuadroUtc,
-  };
-}
-
-function formatarFaixasHorasUtc(horasAusentes: ReadonlyArray<number>): string {
-  const faixas: string[] = [];
-  let inicio = horasAusentes[0];
-  let anterior = horasAusentes[0];
-  const rotular = (a: number, b: number): string => {
-    const fmt = (h: number) => `${String(h).padStart(2, "0")}Z`;
-    return a === b ? fmt(a) : `${fmt(a)}-${fmt(b)}`;
-  };
-  for (let i = 1; i < horasAusentes.length; i++) {
-    const atual = horasAusentes[i];
-    if (atual === anterior + 1) {
-      anterior = atual;
-    } else {
-      faixas.push(rotular(inicio, anterior));
-      inicio = atual;
-      anterior = atual;
-    }
-  }
-  faixas.push(rotular(inicio, anterior));
-  return faixas.join(", ");
-}
-
-function diagnosticarRodadasWeatherNext(
-  dia: LinhaBufferHistoricoDiario,
-  dataUtc: string,
-): { presentes: number; ausentes: string[]; resumoAusentes: string } {
-  const prefixoDia = `${dataUtc}T`;
-  const horasDistintas = new Set<number>();
-  for (const rodada of dia.rodadas) {
-    if (rodada.fonte_id !== "weathernext_3") continue;
-    for (const serie of Object.values(rodada.previsoes_por_pico)) {
-      const r = serie?.rodada_modelo_utc ?? "";
-      if (r.startsWith(prefixoDia) && r.length >= 13) {
-        horasDistintas.add(Number(r.slice(11, 13)));
-        break;
-      }
-    }
-  }
-  const horasAusentesNum: number[] = [];
-  for (let h = 0; h < RODADAS_DIARIAS_WEATHERNEXT_COMPLETAS; h++) {
-    if (!horasDistintas.has(h)) horasAusentesNum.push(h);
-  }
-  return {
-    presentes: horasDistintas.size,
-    ausentes: horasAusentesNum.map((h) => `${String(h).padStart(2, "0")}Z`),
-    resumoAusentes: horasAusentesNum.length > 0
-      ? formatarFaixasHorasUtc(horasAusentesNum)
-      : "",
-  };
-}
-
-function ponteiroCobreInstante(
-  ponteiroIso: string | null,
-  alvoIso: string,
-): boolean {
-  if (!ponteiroIso) return false;
-  const pMs = Date.parse(ponteiroIso);
-  const aMs = Date.parse(alvoIso);
-  return Number.isFinite(pMs) && Number.isFinite(aMs) && pMs >= aMs;
-}
-
-/**
- * Executa a rotina diária de fechamento e proteção do `buffer_historico_clima_diario`:
- * 1. Lista apenas as chaves `data_utc` (sem carregar JSONB em memória).
- * 2. Purga imediatamente datas `<= ultimaDataArquivadaUtc` sem sobrescrever o R2.
- * 3. Se houver mais de 7 dias anteriores pendentes, purga exclusivamente os excedentes mais antigos
- *    sem carregar payloads e emite erro crítico ao Sentry.
- * 4. Para cada dia elegível (`>= D+1 08:00 UTC`), pré-checa ponteiros e memoização antes de
- *    chamar `carregarDia`, exige PARDIG `23:45Z` + 24 rodadas WeatherNext 3 (`00Z..23Z`) antes
- *    das `12:00 UTC`, fecha em streaming gzip gravando `weathernext_completo` e `pardig_completo`,
- *    e só purga o dia após `HTTP 200` confirmado nos dois arquivos.
- */
-export async function arquivarDiasPendentesDataLakeR2(
-  opcoes: OpcoesArquivarDataLakeR2,
-): Promise<ResultadoArquivamentoDataLakeR2> {
-  const agoraMs = opcoes.agora.getTime();
-  const dataUtcHoje = opcoes.agora.toISOString().slice(0, 10);
-  let ultimaDataArquivada = opcoes.ultimaDataArquivadaUtc;
-  let ultimoQuadroPardig = opcoes.ultimoQuadroPardigUtc;
-  let ultimoInitWeatherNext = opcoes.ultimoInitWeatherNextUtc;
-  const incompletasSet = new Set<string>(opcoes.datasIncompletasAteTeto ?? []);
-
-  const datasArquivadas: string[] = [];
-  const datasDescartadasPorTeto7Dias: string[] = [];
-  const detalhesIncompletos: string[] = [];
-  let houveFalhaR2 = false;
-
-  const todasDatas = (await opcoes.listarDatasPendentes()).sort();
-  const datasAnteriores = todasDatas.filter((d) => d < dataUtcHoje);
-
-  // Limpa sobras já arquivadas sem reescrever arquivos imutáveis no R2
-  const jaArquivadasNoBuffer = ultimaDataArquivada
-    ? datasAnteriores.filter((d) => d <= ultimaDataArquivada!)
-    : [];
-  if (jaArquivadasNoBuffer.length > 0) {
-    await opcoes.removerDatas(jaArquivadasNoBuffer);
-    for (const d of jaArquivadasNoBuffer) incompletasSet.delete(d);
-  }
-
-  let pendentesAbertas = ultimaDataArquivada
-    ? datasAnteriores.filter((d) => d > ultimaDataArquivada!)
-    : datasAnteriores;
-
-  // Proteção de 7 dias ANTES de carregar payloads em RAM (previne OOM > 256 MB)
-  if (pendentesAbertas.length > MAX_DIAS_PENDENTES_BUFFER_R2) {
-    const excesso = pendentesAbertas.length - MAX_DIAS_PENDENTES_BUFFER_R2;
-    const descartar = pendentesAbertas.slice(0, excesso);
-    await opcoes.removerDatas(descartar);
-    for (const d of descartar) incompletasSet.delete(d);
-    datasDescartadasPorTeto7Dias.push(...descartar);
-    pendentesAbertas = pendentesAbertas.slice(excesso);
-
+export async function publicarMicroArquivoJsonGzipR2(
+  ctx: ContextoPublicacaoDataLakeV2,
+  chave: string,
+  categoria: string,
+  payload: unknown,
+): Promise<number> {
+  try {
+    const corpo = await comprimirJsonGzip(payload);
+    await ctx.publicadorR2.publicarObjeto({
+      bucket: ctx.bucketHistorico,
+      chave,
+      corpo,
+      contentType: "application/gzip",
+      contentEncoding: "gzip",
+    });
+    return corpo.byteLength;
+  } catch (erro) {
     await relatarErroSentry(
-      new Error(
-        `Buffer Data Lake R2 excedeu o limite de 7 dias pendentes; descartadas datas antigas: ${
-          descartar.join(", ")
-        }`,
-      ),
+      erro,
       {
-        dsn: opcoes.dsnSentry,
-        servico: "supabase-atualizar-dados-dinamicos",
-        ambiente: opcoes.ambienteSentry,
+        dsn: ctx.dsnSentry,
+        servico: NOME_SERVICO_SENTRY,
+        ambiente: ctx.ambienteSentry,
         nivel: "error",
-        fingerprint: ["datalake-r2-teto-7-dias"],
-        tags: { fonte: "arquivamento_r2_historico" },
-        extras: { datas_descartadas: descartar },
+        fingerprint: ["datalake-r2-v2-falha-upload", categoria],
+        tags: { fonte: "datalake_r2_v2", categoria },
+        extras: { chave },
       },
-      opcoes.relatorSentry,
+      ctx.relatorSentry,
     );
+    throw erro;
   }
+}
 
-  for (const dataUtc of pendentesAbertas) {
-    if (!opcoes.guardaOrcamento.possuiOrcamento()) break;
-
-    const diaSeguinte = deslocarDataIso(dataUtc, 1);
-    const abertura08UtcMs = Date.parse(`${diaSeguinte}T08:00:00.000Z`);
-    const teto12UtcMs = Date.parse(`${diaSeguinte}T12:00:00.000Z`);
-    if (agoraMs < abertura08UtcMs) continue;
-
-    // Pré-checagem leve (0 bytes lidos do Postgres) antes das 12:00 UTC
-    const antesTeto12 = agoraMs < teto12UtcMs;
-    if (antesTeto12) {
-      if (incompletasSet.has(dataUtc)) continue;
-      const pardigCobre = ponteiroCobreInstante(
-        ultimoQuadroPardig,
-        `${dataUtc}T23:45:00.000Z`,
-      );
-      const wnCobre = ponteiroCobreInstante(
-        ultimoInitWeatherNext,
-        `${dataUtc}T23:00:00Z`,
-      );
-      if (!pardigCobre || !wnCobre) continue;
-    }
-
-    const dia = await opcoes.carregarDia(dataUtc);
-    if (!dia) continue;
-
-    const diagPardig = diagnosticarQuadrosPardig(dia, dataUtc);
-    const diagWn = diagnosticarRodadasWeatherNext(dia, dataUtc);
-    const pardigCompleto = diagPardig.completo;
-    const weathernextCompleto =
-      diagWn.presentes >= RODADAS_DIARIAS_WEATHERNEXT_COMPLETAS;
-
-    if ((!pardigCompleto || !weathernextCompleto) && antesTeto12) {
-      // Ambos os ponteiros já ultrapassaram D, portanto lacuna impede completude -> memoiza até 12:00 UTC
-      incompletasSet.add(dataUtc);
-      continue;
-    }
-
-    const geradoEm = opcoes.agora.toISOString();
-    const arquivoPrevisoes: ArquivoDiarioPrevisoesR2 = {
-      versao_schema: VERSAO_SCHEMA_DATALAKE_R2,
-      data_utc: dataUtc,
-      gerado_em: geradoEm,
-      weathernext_completo: weathernextCompleto,
-      picos_coordenadas: dia.picos_coordenadas,
-      rodadas: dia.rodadas,
-    };
-    const arquivoObservacoes: ArquivoDiarioObservacoesR2 = {
-      versao_schema: VERSAO_SCHEMA_DATALAKE_R2,
-      data_utc: dataUtc,
-      gerado_em: geradoEm,
-      pardig_completo: pardigCompleto,
-      picos_coordenadas: dia.picos_coordenadas,
-      ticks_tempo_real: dia.ticks_tempo_real,
-      quadros_pardig: dia.quadros_pardig,
-      alertas_inmet: dia.alertas_inmet,
-    };
-
-    const { chavePrevisoes, chaveObservacoes } = chavesArquivosDiariosR2(dataUtc);
-
-    try {
-      const gzPrevisoes = await comprimirArquivoDiarioGzipStreaming(
-        arquivoPrevisoes,
-      );
-      await opcoes.publicadorR2.publicarObjeto({
-        bucket: opcoes.bucketHistorico,
-        chave: chavePrevisoes,
-        corpo: gzPrevisoes,
-        contentType: "application/gzip",
-        contentEncoding: "gzip",
-      });
-
-      const gzObservacoes = await comprimirArquivoDiarioGzipStreaming(
-        arquivoObservacoes,
-      );
-      await opcoes.publicadorR2.publicarObjeto({
-        bucket: opcoes.bucketHistorico,
-        chave: chaveObservacoes,
-        corpo: gzObservacoes,
-        contentType: "application/gzip",
-        contentEncoding: "gzip",
-      });
-
-      // Purga SOMENTE após HTTP 200 confirmado nos dois arquivos
-      await opcoes.removerDatas([dataUtc]);
-      incompletasSet.delete(dataUtc);
-      datasArquivadas.push(dataUtc);
-      if (!ultimaDataArquivada || dataUtc > ultimaDataArquivada) {
-        ultimaDataArquivada = dataUtc;
-      }
-
-      if (!pardigCompleto) {
-        const ultimoLabel = diagPardig.ultimoQuadroUtc
-          ? `${diagPardig.ultimoQuadroUtc.slice(11, 16)}Z`
-          : "nenhum";
-        const msgPardig =
-          `Dia ${dataUtc} fechado às 12:00 UTC sem quadro PARDIG 23:45Z (${diagPardig.presentes}/${QUADROS_DIARIOS_PARDIG_ESPERADOS} quadros; último: ${ultimoLabel}; pardig_completo=false)`;
-        detalhesIncompletos.push(msgPardig);
-        await relatarErroSentry(
-          new Error(msgPardig),
-          {
-            dsn: opcoes.dsnSentry,
-            servico: "supabase-atualizar-dados-dinamicos",
-            ambiente: opcoes.ambienteSentry,
-            nivel: "warning",
-            fingerprint: ["datalake-r2-fechamento-incompleto", "pardig"],
-            tags: {
-              fonte: "pardig",
-              origem: "arquivador_datalake_r2",
-              data_utc: dataUtc,
-            },
-            extras: {
-              data_utc: dataUtc,
-              quadros_presentes: diagPardig.presentes,
-              quadros_esperados: QUADROS_DIARIOS_PARDIG_ESPERADOS,
-              ultimo_quadro_dia_utc: diagPardig.ultimoQuadroUtc,
-              ultimo_quadro_pardig_utc: opcoes.ultimoQuadroPardigUtc,
-            },
-          },
-          opcoes.relatorSentry,
-        );
-        const pisoPardig = `${dataUtc}T23:45:00.000Z`;
-        if (
-          !ultimoQuadroPardig ||
-          Date.parse(ultimoQuadroPardig) < Date.parse(pisoPardig)
-        ) {
-          ultimoQuadroPardig = pisoPardig;
-        }
-      }
-
-      if (!weathernextCompleto) {
-        const msgWn =
-          `Dia ${dataUtc} fechado às 12:00 UTC com ${diagWn.presentes}/${RODADAS_DIARIAS_WEATHERNEXT_COMPLETAS} rodadas WeatherNext 3 (ausentes: ${diagWn.resumoAusentes}; weathernext_completo=false)`;
-        detalhesIncompletos.push(msgWn);
-        await relatarErroSentry(
-          new Error(msgWn),
-          {
-            dsn: opcoes.dsnSentry,
-            servico: "supabase-atualizar-dados-dinamicos",
-            ambiente: opcoes.ambienteSentry,
-            nivel: "warning",
-            fingerprint: ["datalake-r2-fechamento-incompleto", "weathernext_3"],
-            tags: {
-              fonte: "weathernext_3",
-              origem: "arquivador_datalake_r2",
-              data_utc: dataUtc,
-            },
-            extras: {
-              data_utc: dataUtc,
-              rodadas_presentes: diagWn.presentes,
-              rodadas_esperadas: RODADAS_DIARIAS_WEATHERNEXT_COMPLETAS,
-              horas_ausentes: diagWn.ausentes,
-              ultimo_init_weathernext_utc: opcoes.ultimoInitWeatherNextUtc,
-            },
-          },
-          opcoes.relatorSentry,
-        );
-        const pisoWn = `${dataUtc}T23:00:00Z`;
-        if (
-          !ultimoInitWeatherNext ||
-          Date.parse(ultimoInitWeatherNext) < Date.parse(pisoWn)
-        ) {
-          ultimoInitWeatherNext = pisoWn;
-        }
-      }
-    } catch (erro) {
-      houveFalhaR2 = true;
-      opcoes.saude?.registrarFalha("arquivamento_r2_historico", erro);
-      await relatarErroSentry(
-        erro,
-        {
-          dsn: opcoes.dsnSentry,
-          servico: "supabase-atualizar-dados-dinamicos",
-          ambiente: opcoes.ambienteSentry,
-          nivel: "error",
-          fingerprint: ["datalake-r2-falha-upload"],
-          tags: { fonte: "arquivamento_r2_historico", data_utc: dataUtc },
-        },
-        opcoes.relatorSentry,
-      );
-      break;
-    }
-  }
-
-  // Garante que nenhuma data já arquivada permaneça na lista memoizada
-  if (ultimaDataArquivada) {
-    for (const d of [...incompletasSet]) {
-      if (d <= ultimaDataArquivada) incompletasSet.delete(d);
-    }
-  }
-
-  if (!houveFalhaR2) {
-    if (detalhesIncompletos.length > 0) {
-      opcoes.saude?.registrarParcial(
-        "arquivamento_r2_historico",
-        detalhesIncompletos.join(" | "),
-      );
-    } else {
-      opcoes.saude?.registrarSucesso(
-        "arquivamento_r2_historico",
-        datasArquivadas.length > 0
-          ? `arquivados: ${datasArquivadas.join(", ")}`
-          : "nenhum dia elegível para fechamento",
-      );
-    }
-  }
-
-  return {
-    datasArquivadas,
-    datasDescartadasPorTeto7Dias,
-    ultimaDataArquivadaUtc: ultimaDataArquivada,
-    ultimoQuadroPardigUtc: ultimoQuadroPardig,
-    ultimoInitWeatherNextUtc: ultimoInitWeatherNext,
-    datasIncompletasAteTeto: [...incompletasSet].sort(),
-    houveFalhaR2,
+/** Grava um `MicroArquivoPrevisaoR2` (`v2/previsoes/` ou `v2/calibracao/previsoes/`). */
+export async function publicarMicroArquivoPrevisaoV2(
+  ctx: ContextoPublicacaoDataLakeV2,
+  entrada: {
+    escopo: EscopoDataLakeV2;
+    fonteId: FontePrevisaoDataLakeV2;
+    gradeGraus: number;
+    coletadoEm: string;
+    rodadaModeloUtc: string;
+    previsoesPorCelula: Record<string, SerieCelulaPrevisaoR2>;
+  },
+): Promise<{ chave: string; bytesGzip: number }> {
+  const { dataUtc, chave } = chaveMicroArquivoPrevisaoV2({
+    escopo: entrada.escopo,
+    fonteId: entrada.fonteId,
+    rodadaModeloUtc: entrada.rodadaModeloUtc,
+    coletadoEm: entrada.coletadoEm,
+  });
+  const payload: MicroArquivoPrevisaoR2 = {
+    versao_schema: VERSAO_SCHEMA_DATALAKE_R2,
+    data_utc: dataUtc,
+    coletado_em: entrada.coletadoEm,
+    fonte_id: entrada.fonteId,
+    grade_graus: entrada.gradeGraus,
+    escopo: entrada.escopo,
+    previsoes_por_celula: entrada.previsoesPorCelula,
   };
+  const bytesGzip = await publicarMicroArquivoJsonGzipR2(
+    ctx,
+    chave,
+    `previsao_${entrada.escopo}`,
+    payload,
+  );
+  return { chave, bytesGzip };
+}
+
+/** Grava um `MicroArquivoTempoRealR2` em `v2/observacoes/tempo_real/`. */
+export async function publicarMicroArquivoTempoRealV2(
+  ctx: ContextoPublicacaoDataLakeV2,
+  entrada: {
+    coletadoEm: string;
+    cemadenNacional: SnapshotCemadenNacionalR2;
+    radarPorPico: Record<string, ObservacaoRadarPicoR2>;
+    bolhasIncendioResumo: ResumoBolhasIncendioR2 | null;
+  },
+): Promise<{ chave: string; bytesGzip: number }> {
+  const { dataUtc, chave } = chaveMicroArquivoTempoRealV2(entrada.coletadoEm);
+  const payload: MicroArquivoTempoRealR2 = {
+    versao_schema: VERSAO_SCHEMA_DATALAKE_R2,
+    data_utc: dataUtc,
+    coletado_em: entrada.coletadoEm,
+    cemaden_nacional: entrada.cemadenNacional,
+    radar_por_pico: entrada.radarPorPico,
+    bolhas_incendio_resumo: entrada.bolhasIncendioResumo,
+  };
+  const bytesGzip = await publicarMicroArquivoJsonGzipR2(
+    ctx,
+    chave,
+    "tempo_real",
+    payload,
+  );
+  return { chave, bytesGzip };
+}
+
+/** Grava um `MicroArquivoRadarCalibracaoR2` em `v2/calibracao/observacoes/tempo_real/`. */
+export async function publicarMicroArquivoRadarCalibracaoV2(
+  ctx: ContextoPublicacaoDataLakeV2,
+  entrada: {
+    coletadoEm: string;
+    radarPorPonto: Record<string, ObservacaoRadarPicoR2>;
+  },
+): Promise<{ chave: string; bytesGzip: number }> {
+  const { dataUtc, chave } = chaveMicroArquivoRadarCalibracaoV2(
+    entrada.coletadoEm,
+  );
+  const payload: MicroArquivoRadarCalibracaoR2 = {
+    versao_schema: VERSAO_SCHEMA_DATALAKE_R2,
+    data_utc: dataUtc,
+    coletado_em: entrada.coletadoEm,
+    radar_por_ponto: entrada.radarPorPonto,
+  };
+  const bytesGzip = await publicarMicroArquivoJsonGzipR2(
+    ctx,
+    chave,
+    "radar_calibracao",
+    payload,
+  );
+  return { chave, bytesGzip };
+}
+
+/** Grava um `MicroArquivoPardigR2` em `v2/observacoes/pardig/` ou `v2/calibracao/observacoes/pardig/`. */
+export async function publicarMicroArquivoPardigV2(
+  ctx: ContextoPublicacaoDataLakeV2,
+  entrada: {
+    escopo: EscopoDataLakeV2;
+    quadroUtc: string;
+    coletadoEm: string;
+    precipitacaoMmPorPonto: Record<string, number | null>;
+  },
+): Promise<{ chave: string; bytesGzip: number }> {
+  const { dataUtc, chave } = chaveMicroArquivoPardigV2({
+    escopo: entrada.escopo,
+    quadroUtc: entrada.quadroUtc,
+  });
+  const payload: MicroArquivoPardigR2 = {
+    versao_schema: VERSAO_SCHEMA_DATALAKE_R2,
+    data_utc: dataUtc,
+    quadro_utc: entrada.quadroUtc,
+    coletado_em: entrada.coletadoEm,
+    escopo: entrada.escopo,
+    precipitacao_mm_por_ponto: entrada.precipitacaoMmPorPonto,
+  };
+  const bytesGzip = await publicarMicroArquivoJsonGzipR2(
+    ctx,
+    chave,
+    `pardig_${entrada.escopo}`,
+    payload,
+  );
+  return { chave, bytesGzip };
+}
+
+/** Grava um `MicroArquivoAvisosInmetR2` em `v2/observacoes/inmet_avisos/`. */
+export async function publicarMicroArquivoAvisosInmetV2(
+  ctx: ContextoPublicacaoDataLakeV2,
+  entrada: {
+    coletadoEm: string;
+    hashAvisos: string;
+    alertas: AlertaInmetHistoricoR2[];
+  },
+): Promise<{ chave: string; bytesGzip: number }> {
+  const { dataUtc, chave } = chaveMicroArquivoAvisosInmetV2(entrada.coletadoEm);
+  const payload: MicroArquivoAvisosInmetR2 = {
+    versao_schema: VERSAO_SCHEMA_DATALAKE_R2,
+    data_utc: dataUtc,
+    coletado_em: entrada.coletadoEm,
+    hash_avisos: entrada.hashAvisos,
+    alertas: entrada.alertas,
+  };
+  const bytesGzip = await publicarMicroArquivoJsonGzipR2(
+    ctx,
+    chave,
+    "inmet_avisos",
+    payload,
+  );
+  return { chave, bytesGzip };
+}
+
+/** Grava o `SnapshotCadastroCemadenR2` diário em `v2/observacoes/cemaden_cadastro/`. */
+export async function publicarSnapshotCadastroCemadenV2(
+  ctx: ContextoPublicacaoDataLakeV2,
+  entrada: {
+    dataUtc: string;
+    coletadoEm: string;
+    estacoes: EstacaoCadastroCemadenR2[];
+  },
+): Promise<{ chave: string; bytesGzip: number }> {
+  const chave = chaveSnapshotCadastroCemadenV2(entrada.dataUtc);
+  const payload: SnapshotCadastroCemadenR2 = {
+    versao_schema: VERSAO_SCHEMA_DATALAKE_R2,
+    data_utc: entrada.dataUtc,
+    coletado_em: entrada.coletadoEm,
+    total_estacoes: entrada.estacoes.length,
+    estacoes: entrada.estacoes,
+  };
+  const bytesGzip = await publicarMicroArquivoJsonGzipR2(
+    ctx,
+    chave,
+    "cemaden_cadastro",
+    payload,
+  );
+  return { chave, bytesGzip };
+}
+
+/** Grava o `CatalogoPontosDiaR2` (`v2/catalogo/` ou `v2/calibracao/catalogo/`). */
+export async function publicarCatalogoPontosV2(
+  ctx: ContextoPublicacaoDataLakeV2,
+  entrada: {
+    escopo: EscopoDataLakeV2;
+    dataUtc: string;
+    geradoEm: string;
+    pontos: PontoCatalogoDiaR2[];
+  },
+): Promise<{ chave: string; bytesGzip: number }> {
+  const chave = chaveCatalogoPontosV2({
+    escopo: entrada.escopo,
+    dataUtc: entrada.dataUtc,
+  });
+  const payload: CatalogoPontosDiaR2 = {
+    versao_schema: VERSAO_SCHEMA_DATALAKE_R2,
+    data_utc: entrada.dataUtc,
+    gerado_em: entrada.geradoEm,
+    escopo: entrada.escopo,
+    pontos: entrada.pontos,
+  };
+  const bytesGzip = await publicarMicroArquivoJsonGzipR2(
+    ctx,
+    chave,
+    `catalogo_${entrada.escopo}`,
+    payload,
+  );
+  return { chave, bytesGzip };
 }

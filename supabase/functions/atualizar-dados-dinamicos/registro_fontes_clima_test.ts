@@ -25,6 +25,16 @@ Deno.test("registro_fontes_clima: declara exatamente as 13 fontes canônicas com
   ]));
   assertEquals(obterDefinicaoFonte("open_meteo_ecmwf_ifs")?.resolucaoNativaHoras, 3);
   assertEquals(obterDefinicaoFonte("open_meteo_ecmwf_ifs")?.horizonteHoras, 360);
+  assertEquals(obterDefinicaoFonte("open_meteo_ecmwf_ifs")?.modeloOpenMeteo, "ecmwf_ifs");
+  assertEquals(obterDefinicaoFonte("open_meteo_ecmwf_ifs")?.nomeFonte, "ECMWF IFS 9 km");
+  assertEquals(obterDefinicaoFonte("open_meteo_ecmwf_ifs")?.gradeDeduplicacaoGraus, 0.09);
+  assertEquals(obterDefinicaoFonte("open_meteo_ukmo")?.gradeDeduplicacaoGraus, 0.09);
+  assertEquals(obterDefinicaoFonte("met_norway")?.gradeDeduplicacaoGraus, 0.09);
+  assertEquals(obterDefinicaoFonte("weathernext_3")?.gradeDeduplicacaoGraus, 0.1);
+  assertEquals(obterDefinicaoFonte("open_meteo_icon")?.gradeDeduplicacaoGraus, 0.125);
+  assertEquals(obterDefinicaoFonte("open_meteo_gfs")?.gradeDeduplicacaoGraus, 0.125);
+  assertEquals(obterDefinicaoFonte("open_meteo_gem")?.gradeDeduplicacaoGraus, 0.15);
+  assertEquals(obterDefinicaoFonte("open_meteo_ecmwf_aifs")?.gradeDeduplicacaoGraus, 0.25);
   assertEquals(obterDefinicaoFonte("open_meteo_ecmwf_aifs")?.resolucaoNativaHoras, 6);
   assertEquals(obterDefinicaoFonte("open_meteo_ecmwf_aifs")?.horizonteHoras, 360);
   assertEquals(obterDefinicaoFonte("open_meteo_gfs")?.resolucaoNativaHoras, 1);

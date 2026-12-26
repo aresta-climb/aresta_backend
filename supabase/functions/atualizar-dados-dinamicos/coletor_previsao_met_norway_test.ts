@@ -4,14 +4,24 @@
 import { assert, assertEquals } from "@std/assert";
 import http from "node:http";
 import { coletarPrevisaoMetNorway } from "./coletor_previsao_met_norway.ts";
+import type { CelulaGradeClima } from "./grade_celulas_clima.ts";
 import { RegistroSaudeFontes } from "./saude_fontes.ts";
-import type { PicoCoordenada } from "./tipos_clima.ts";
 
-const PICOS: PicoCoordenada[] = [
-  { id: "br_mg_cipo", latitude: -19.341234, longitude: -43.629876 },
-];
+const CELULA_PUBLICA: CelulaGradeClima = {
+  celulaId: "g0.09:-19.350,-43.650",
+  gradeGraus: 0.09,
+  latitude: -19.35,
+  longitude: -43.65,
+};
 
-Deno.test("coletor_previsao_met_norway: envia User-Agent, trunca coordenadas, converte vento m/s->km/h, omite 100% nulos e honra Expires/HTTP 304", async () => {
+const CELULA_PRIVADA: CelulaGradeClima = {
+  celulaId: "g0.09:-15.750,-47.880",
+  gradeGraus: 0.09,
+  latitude: -15.75,
+  longitude: -47.88,
+};
+
+Deno.test("coletor_previsao_met_norway: envia User-Agent sem altitude individual, captura geometry.coordinates[2] em altitude_modelo_m e honra Expires/HTTP 304", async () => {
   const requisicoes: Array<{
     url: string;
     userAgent: string;
@@ -42,6 +52,7 @@ Deno.test("coletor_previsao_met_norway: envia User-Agent, trunca coordenadas, co
     });
     res.end(
       JSON.stringify({
+        geometry: { type: "Point", coordinates: [-43.65, -19.35, 1085] },
         properties: {
           meta: { updated_at: "2026-12-19T11:30:00Z" },
           timeseries: [
@@ -90,95 +101,97 @@ Deno.test("coletor_previsao_met_norway: envia User-Agent, trunca coordenadas, co
     const agora1 = new Date("2026-12-19T12:03:00Z");
     const saude1 = new RegistroSaudeFontes(() => agora1);
     const res1 = await coletarPrevisaoMetNorway({
-      picos: PICOS,
-      altitudesPorPico: { br_mg_cipo: 1120.7 },
+      celulas: [CELULA_PUBLICA],
       cacheAnterior: {},
-      seriesAnterioresPorPico: {},
+      seriesAnterioresPorCelula: {},
       agora: agora1,
       urlBase: `${base}/complete`,
       saude: saude1,
     });
     assertEquals(res1.status, "ok");
     assert(requisicoes[0].userAgent.includes("ArestaClimb"));
-    assert(requisicoes[0].url.includes("lat=-19.3412"));
-    assert(requisicoes[0].url.includes("lon=-43.6299"));
-    assert(requisicoes[0].url.includes("altitude=1121"));
+    assert(requisicoes[0].url.includes("lat=-19.3500"));
+    assert(requisicoes[0].url.includes("lon=-43.6500"));
+    assert(!requisicoes[0].url.includes("altitude="));
 
-    const serie = res1.seriesPorPico.br_mg_cipo;
+    const serie = res1.seriesPorCelula[CELULA_PUBLICA.celulaId];
     assertEquals(serie.fonte_id, "met_norway");
+    assertEquals(serie.latitude_celula, -19.35);
+    assertEquals(serie.longitude_celula, -43.65);
+    assertEquals(serie.altitude_modelo_m, 1085);
     assertEquals(serie.rodada_modelo_utc, "2026-12-19T11:30:00Z");
     assertEquals(serie.inicio_utc, "2026-12-19T12:00:00Z");
     assertEquals(serie.horizonte_horas, 3);
     assertEquals(serie.temp_c, [24.5, null, 26.0]);
-    assertEquals(serie.vento_kmh, [18.0, null, 9.0]); // 5.0 * 3.6 e 2.5 * 3.6
+    assertEquals(serie.vento_kmh, [18.0, null, 9.0]);
     assertEquals(serie.chuva_mm, [1.4, null, 3.0]);
     assertEquals(serie.ponto_orvalho_c, [17.2, null, null]);
     assertEquals(serie.indice_uv_ceu_limpo, [8.4, null, null]);
     assertEquals(serie.neblina_pct, [12.5, null, null]);
-    // Variáveis 100% ausentes (como wind_speed_of_gust) são omitidas
     assertEquals(serie.rajada_kmh, undefined);
-    assertEquals(serie.prob_chuva_pct, undefined);
+    assertEquals(
+      res1.cacheAtualizado[CELULA_PUBLICA.celulaId].ultima_rodada_modelo_utc,
+      "2026-12-19T11:30:00Z",
+    );
+    assertEquals(
+      res1.cacheAtualizado[CELULA_PUBLICA.celulaId].ultimo_inicio_utc,
+      "2026-12-19T12:00:00Z",
+    );
 
-    // Dentro da janela Expires (13:00 < 14:00): zero nova chamada HTTP
+    // Dentro da janela Expires: zero nova chamada HTTP
     const agora2 = new Date("2026-12-19T13:00:00Z");
     const res2 = await coletarPrevisaoMetNorway({
-      picos: PICOS,
+      celulas: [CELULA_PUBLICA],
       cacheAnterior: res1.cacheAtualizado,
-      seriesAnterioresPorPico: res1.seriesPorPico,
+      seriesAnterioresPorCelula: res1.seriesPorCelula,
       agora: agora2,
       urlBase: `${base}/complete`,
       saude: new RegistroSaudeFontes(() => agora2),
     });
     assertEquals(requisicoes.length, 1);
-    assertEquals(res2.seriesPorPico.br_mg_cipo.coletado_em, serie.coletado_em);
+    assertEquals(
+      res2.seriesPorCelula[CELULA_PUBLICA.celulaId].coletado_em,
+      serie.coletado_em,
+    );
     assertEquals(res2.atualizadosNaRodada, 0);
 
-    // Após Expires (15:00 > 14:00) com HTTP 304: envia If-Modified-Since e preserva série
+    // Após Expires com HTTP 304: envia If-Modified-Since e preserva série
     modo = "304";
     const agora3 = new Date("2026-12-19T15:00:00Z");
     const res3 = await coletarPrevisaoMetNorway({
-      picos: PICOS,
+      celulas: [CELULA_PUBLICA],
       cacheAnterior: res1.cacheAtualizado,
-      seriesAnterioresPorPico: res1.seriesPorPico,
+      seriesAnterioresPorCelula: res1.seriesPorCelula,
       agora: agora3,
       urlBase: `${base}/complete`,
       saude: new RegistroSaudeFontes(() => agora3),
     });
     assertEquals(requisicoes.length, 2);
     assertEquals(requisicoes[1].ifModifiedSince, "Sat, 19 Dec 2026 11:45:00 GMT");
-    assertEquals(res3.seriesPorPico.br_mg_cipo.coletado_em, serie.coletado_em);
     assertEquals(res3.atualizadosNaRodada, 0);
-    assertEquals(
-      res3.cacheAtualizado.br_mg_cipo.expires_em,
-      "2026-12-19T22:00:00.000Z",
-    );
-    assertEquals(Object.keys(res3.seriesAtualizadasPorPico).length, 0);
+    assertEquals(Object.keys(res3.seriesAtualizadasPorCelula).length, 0);
 
-    // Após Expires (22:30 > 22:00) com HTTP 200 mas mesmo updated_at: preserva série anterior e não re-uploda
+    // Após Expires com HTTP 200 mas mesma rodada: preserva série anterior
     modo = "200";
-    const agoraMesmaRodada = new Date("2026-12-19T22:30:00Z");
-    const resMesmaRodada = await coletarPrevisaoMetNorway({
-      picos: PICOS,
+    const agoraMesma = new Date("2026-12-19T22:30:00Z");
+    const resMesma = await coletarPrevisaoMetNorway({
+      celulas: [CELULA_PUBLICA],
       cacheAnterior: res3.cacheAtualizado,
-      seriesAnterioresPorPico: res3.seriesPorPico,
-      agora: agoraMesmaRodada,
+      seriesAnterioresPorCelula: res3.seriesPorCelula,
+      agora: agoraMesma,
       urlBase: `${base}/complete`,
-      saude: new RegistroSaudeFontes(() => agoraMesmaRodada),
+      saude: new RegistroSaudeFontes(() => agoraMesma),
     });
-    assertEquals(resMesmaRodada.atualizadosNaRodada, 0);
-    assertEquals(Object.keys(resMesmaRodada.seriesAtualizadasPorPico).length, 0);
-    assertEquals(
-      resMesmaRodada.seriesPorPico.br_mg_cipo.coletado_em,
-      serie.coletado_em,
-    );
+    assertEquals(resMesma.atualizadosNaRodada, 0);
+    assertEquals(Object.keys(resMesma.seriesAtualizadasPorCelula).length, 0);
 
     // HTTP 429 aborta com abortadoPorCota = true
     modo = "429";
     const agora4 = new Date("2026-12-19T23:00:00Z");
     const res4 = await coletarPrevisaoMetNorway({
-      picos: PICOS,
+      celulas: [CELULA_PUBLICA],
       cacheAnterior: res3.cacheAtualizado,
-      seriesAnterioresPorPico: res3.seriesPorPico,
+      seriesAnterioresPorCelula: res3.seriesPorCelula,
       agora: agora4,
       urlBase: `${base}/complete`,
       saude: new RegistroSaudeFontes(() => agora4),
@@ -186,15 +199,12 @@ Deno.test("coletor_previsao_met_norway: envia User-Agent, trunca coordenadas, co
     assertEquals(res4.status, "falha");
     assertEquals(res4.abortadoPorCota, true);
 
-    // Falha parcial (1 de 2 picos falha com HTTP 500) + rajada e payloads malformados
+    // Falha parcial + geometry sem altitude (altitude_modelo_m = null) + payloads malformados
     let chamadaParcial = 0;
     const resParcial = await coletarPrevisaoMetNorway({
-      picos: [
-        PICOS[0],
-        { id: "br_rj_falho", latitude: -22.95, longitude: -43.16 },
-      ],
+      celulas: [CELULA_PUBLICA, CELULA_PRIVADA],
       cacheAnterior: {},
-      seriesAnterioresPorPico: {},
+      seriesAnterioresPorCelula: {},
       agora: agora4,
       urlBase: `${base}/complete`,
       saude: new RegistroSaudeFontes(() => agora4),
@@ -219,7 +229,7 @@ Deno.test("coletor_previsao_met_norway: envia User-Agent, trunca coordenadas, co
                       },
                     },
                     { time: "invalido", data: {} },
-                    { time: "2026-12-19T22:00:00Z", data: {} }, // diffHoras < 0 ignorado
+                    { time: "2026-12-19T22:00:00Z", data: {} },
                   ],
                 },
               }),
@@ -231,22 +241,23 @@ Deno.test("coletor_previsao_met_norway: envia User-Agent, trunca coordenadas, co
       },
     });
     assertEquals(resParcial.status, "parcial");
-    assertEquals(resParcial.seriesPorPico.br_mg_cipo.rajada_kmh, [36]);
+    assertEquals(resParcial.seriesPorCelula[CELULA_PUBLICA.celulaId].altitude_modelo_m, null);
+    assertEquals(resParcial.seriesPorCelula[CELULA_PUBLICA.celulaId].rajada_kmh, [36]);
 
-    // Respostas malformadas (sem timeseries ou timestamp inicial inválido)
+    // Respostas malformadas
     const resSemTs = await coletarPrevisaoMetNorway({
-      picos: PICOS,
+      celulas: [CELULA_PUBLICA],
       cacheAnterior: {},
-      seriesAnterioresPorPico: {},
+      seriesAnterioresPorCelula: {},
       agora: agora4,
       fetchFn: () => Promise.resolve(new Response(JSON.stringify({}), { status: 200 })),
     });
     assertEquals(resSemTs.status, "falha");
 
     const resDataInv = await coletarPrevisaoMetNorway({
-      picos: PICOS,
+      celulas: [CELULA_PUBLICA],
       cacheAnterior: {},
-      seriesAnterioresPorPico: {},
+      seriesAnterioresPorCelula: {},
       agora: agora4,
       fetchFn: () =>
         Promise.resolve(
@@ -258,13 +269,17 @@ Deno.test("coletor_previsao_met_norway: envia User-Agent, trunca coordenadas, co
     });
     assertEquals(resDataInv.status, "falha");
   } finally {
+    servidor.closeAllConnections?.();
     servidor.close();
   }
 });
 
-Deno.test("coletor_previsao_met_norway: coleta horizonte completo alem de 120 h com nuvens/pressao e preserva ultimo_horizonte_horas na sequencia 304 -> 200", async () => {
+Deno.test("coletor_previsao_met_norway: aplica Expires, If-Modified-Since -> 304 e mesmaRodada em célula exclusiva de calibração sem serieAnterior em estado_celulas_clima", async () => {
   let modo: "200" | "304" = "200";
-  const payloadCompleto = {
+  let chamadas = 0;
+  let ultimoIfModifiedSince: string | null = null;
+  const payload = {
+    geometry: { type: "Point", coordinates: [-47.88, -15.75, 1020] },
     properties: {
       meta: { updated_at: "2026-12-22T06:00:00Z" },
       timeseries: [
@@ -299,19 +314,20 @@ Deno.test("coletor_previsao_met_norway: coleta horizonte completo alem de 120 h 
     },
   };
 
-  const fetchFake: typeof fetch = () => {
+  const fetchFake: typeof fetch = (_input, init) => {
+    chamadas++;
+    const h = (init?.headers ?? {}) as Record<string, string>;
+    ultimoIfModifiedSince = h["If-Modified-Since"] ?? null;
     if (modo === "304") {
       return Promise.resolve(
         new Response(null, {
           status: 304,
-          headers: {
-            Expires: "Tue, 22 Dec 2026 09:00:00 GMT",
-          },
+          headers: { Expires: "Tue, 22 Dec 2026 09:00:00 GMT" },
         }),
       );
     }
     return Promise.resolve(
-      new Response(JSON.stringify(payloadCompleto), {
+      new Response(JSON.stringify(payload), {
         status: 200,
         headers: {
           "content-type": "application/json",
@@ -322,59 +338,86 @@ Deno.test("coletor_previsao_met_norway: coleta horizonte completo alem de 120 h 
     );
   };
 
-  // 1. Coleta inicial 200 -> horizonte completo 217 h + nuvens/pressão + ultimo_horizonte_horas salvo
-  const saudeCompleta = new RegistroSaudeFontes(() => new Date("2026-12-22T06:10:00Z"));
-  const res1 = await coletarPrevisaoMetNorway({
-    picos: PICOS,
+  // 1. Primeira coleta da célula privada -> HTTP 200, grava horizonte completo (217 h) e metadados no cache
+  const saude1 = new RegistroSaudeFontes(() => new Date("2026-12-22T06:10:00Z"));
+  const r1 = await coletarPrevisaoMetNorway({
+    celulas: [CELULA_PRIVADA],
     cacheAnterior: {},
-    seriesAnterioresPorPico: {},
+    seriesAnterioresPorCelula: {},
     agora: new Date("2026-12-22T06:10:00Z"),
-    saude: saudeCompleta,
+    saude: saude1,
     fetchFn: fetchFake,
   });
-  const serieFull = res1.seriesPorPico.br_mg_cipo;
-  assertEquals(serieFull.horizonte_horas, 217);
-  assert(saudeCompleta.paraJson().met_norway.detalhe?.includes("até 217 h"));
-  assertEquals(serieFull.temp_c?.[0], 21.0);
-  assertEquals(serieFull.temp_c?.[1], null); // null estrutural sem interpolação
-  assertEquals(serieFull.temp_c?.[216], 27.5);
-  assertEquals(serieFull.cobertura_nuvens_pct?.[0], 62.5);
-  assertEquals(serieFull.cobertura_nuvens_pct?.[216], 10.0);
-  assertEquals(serieFull.nuvens_baixas_pct?.[0], 18.0);
-  assertEquals(serieFull.pressao_nivel_mar_hpa?.[0], 1015.4);
-  assertEquals(serieFull.pressao_nivel_mar_hpa?.[216], 1011.2);
-  assertEquals(res1.cacheAtualizado.br_mg_cipo.ultimo_horizonte_horas, 217);
+  assertEquals(r1.status, "ok");
+  assertEquals(r1.atualizadosNaRodada, 1);
+  assertEquals(r1.seriesAtualizadasPorCelula[CELULA_PRIVADA.celulaId].horizonte_horas, 217);
+  assertEquals(r1.seriesAtualizadasPorCelula[CELULA_PRIVADA.celulaId].altitude_modelo_m, 1020);
+  assertEquals(r1.cacheAtualizado[CELULA_PRIVADA.celulaId].ultima_rodada_modelo_utc, "2026-12-22T06:00:00Z");
 
-  // Simula estado_picos recortado em 120 h como ocorre no orquestrador
-  const serieRecortada120 = {
-    ...serieFull,
-    horizonte_horas: 120,
-    temp_c: serieFull.temp_c?.slice(0, 120),
-    chuva_mm: serieFull.chuva_mm?.slice(0, 120),
-  };
+  // 2. Próximo tick dentro do Expires SEM serieAnterior (célula privada não fica em estado_celulas_clima) -> 0 HTTP!
+  const rExpires = await coletarPrevisaoMetNorway({
+    celulas: [CELULA_PRIVADA],
+    cacheAnterior: r1.cacheAtualizado,
+    seriesAnterioresPorCelula: {},
+    agora: new Date("2026-12-22T06:30:00Z"),
+    fetchFn: fetchFake,
+  });
+  assertEquals(rExpires.status, "ok");
+  assertEquals(chamadas, 1);
+  assertEquals(rExpires.atualizadosNaRodada, 0);
+  assertEquals(Object.keys(rExpires.seriesAtualizadasPorCelula).length, 0);
 
-  // 2. HTTP 304 preserva ultimo_horizonte_horas no cache
+  // 3. Após Expires com HTTP 304 SEM serieAnterior -> envia If-Modified-Since, status ok, 0 atualizados
   modo = "304";
-  const res304 = await coletarPrevisaoMetNorway({
-    picos: PICOS,
-    cacheAnterior: res1.cacheAtualizado,
-    seriesAnterioresPorPico: { br_mg_cipo: serieRecortada120 },
+  const r304 = await coletarPrevisaoMetNorway({
+    celulas: [CELULA_PRIVADA],
+    cacheAnterior: r1.cacheAtualizado,
+    seriesAnterioresPorCelula: {},
     agora: new Date("2026-12-22T07:30:00Z"),
     fetchFn: fetchFake,
   });
-  assertEquals(res304.atualizadosNaRodada, 0);
-  assertEquals(res304.cacheAtualizado.br_mg_cipo.ultimo_horizonte_horas, 217);
+  assertEquals(r304.status, "ok");
+  assertEquals(chamadas, 2);
+  assertEquals(ultimoIfModifiedSince, "Tue, 22 Dec 2026 06:05:00 GMT");
+  assertEquals(r304.atualizadosNaRodada, 0);
+  assertEquals(Object.keys(r304.seriesAtualizadasPorCelula).length, 0);
+  assertEquals(r304.cacheAtualizado[CELULA_PRIVADA.celulaId].ultima_rodada_modelo_utc, "2026-12-22T06:00:00Z");
+  assertEquals(r304.cacheAtualizado[CELULA_PRIVADA.celulaId].ultimo_horizonte_horas, 217);
 
-  // 3. HTTP 200 subsequente com a mesma rodada (mesmo updated_at + inicio + 217 h) -> mesmaRodada=true!
+  // 4. Após novo Expires com HTTP 200 mas mesma rodada SEM serieAnterior -> detecta mesmaRodada via cache!
   modo = "200";
-  const res200Repetido = await coletarPrevisaoMetNorway({
-    picos: PICOS,
-    cacheAnterior: res304.cacheAtualizado,
-    seriesAnterioresPorPico: { br_mg_cipo: serieRecortada120 },
+  const r200Repetido = await coletarPrevisaoMetNorway({
+    celulas: [CELULA_PRIVADA],
+    cacheAnterior: r304.cacheAtualizado,
+    seriesAnterioresPorCelula: {},
     agora: new Date("2026-12-22T09:30:00Z"),
     fetchFn: fetchFake,
   });
-  assertEquals(res200Repetido.atualizadosNaRodada, 0);
-  assertEquals(Object.keys(res200Repetido.seriesAtualizadasPorPico).length, 0);
-  assertEquals(res200Repetido.cacheAtualizado.br_mg_cipo.ultimo_horizonte_horas, 217);
+  assertEquals(r200Repetido.status, "ok");
+  assertEquals(chamadas, 3);
+  assertEquals(r200Repetido.atualizadosNaRodada, 0);
+  assertEquals(Object.keys(r200Repetido.seriesAtualizadasPorCelula).length, 0);
+
+  // 5. HTTP 304 com cache legado contendo apenas last_modified herda rodada/inicio de serieAnterior
+  modo = "304";
+  const r304Herdado = await coletarPrevisaoMetNorway({
+    celulas: [CELULA_PRIVADA],
+    cacheAnterior: {
+      [CELULA_PRIVADA.celulaId]: {
+        last_modified: "Tue, 22 Dec 2026 06:05:00 GMT",
+      },
+    },
+    seriesAnterioresPorCelula: r1.seriesPorCelula,
+    agora: new Date("2026-12-22T10:30:00Z"),
+    fetchFn: fetchFake,
+  });
+  assertEquals(r304Herdado.status, "ok");
+  assertEquals(
+    r304Herdado.cacheAtualizado[CELULA_PRIVADA.celulaId].ultima_rodada_modelo_utc,
+    "2026-12-22T06:00:00Z",
+  );
+  assertEquals(
+    r304Herdado.cacheAtualizado[CELULA_PRIVADA.celulaId].ultimo_inicio_utc,
+    "2026-12-22T06:00:00Z",
+  );
 });

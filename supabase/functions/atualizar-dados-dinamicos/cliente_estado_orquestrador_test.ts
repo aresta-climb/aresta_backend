@@ -3,40 +3,59 @@
 
 import { assert, assertEquals, assertRejects } from "@std/assert";
 import http from "node:http";
+import type { SeriePrevisaoHistoricoR2 } from "../../../aresta_api/openapi/generated/ts/clima_dinamico.ts";
 import {
-  acumularBufferHistoricoClimaSupabase,
   auditarSaudeInfraClimaSupabase,
   criarEstadoOrquestradorVazio,
-  lerBufferHistoricoDiaSupabase,
   lerCacheCadastroCemadenSupabase,
+  lerEstadoCelulasClimaSupabase,
   lerEstadoOrquestradorSupabase,
-  listarDatasBufferHistoricoSupabase,
-  removerDatasBufferHistoricoSupabase,
+  lerPontosCalibracaoPrivadosSupabase,
+  limparCelulasOrfasClimaSupabase,
   salvarCacheCadastroCemadenSupabase,
   salvarEstadoOrquestradorSupabase,
-  TIMEOUT_BUFFER_HISTORICO_SUPABASE_MS,
+  TAMANHO_PAGINA_ESTADO_CELULAS,
   TIMEOUT_ORQUESTRADOR_SUPABASE_MS,
+  upsertEstadoCelulasClimaSupabase,
 } from "./cliente_estado_orquestrador.ts";
 
-Deno.test("cliente_estado_orquestrador: lê/salva estado privado, lista datas leves, lê 1 dia por vez e aciona RPCs do buffer", async () => {
+function criarSerieMinima(
+  fonteId: SeriePrevisaoHistoricoR2["fonte_id"],
+): SeriePrevisaoHistoricoR2 {
+  return {
+    fonte_id: fonteId,
+    nome_fonte: "NOAA GFS Seamless",
+    coletado_em: "2026-12-26T12:00:00.000Z",
+    rodada_modelo_utc: "2026-12-26T06:00:00Z",
+    inicio_utc: "2026-12-26T12:00:00Z",
+    passo_horas: 1,
+    horizonte_horas: 2,
+    resolucao_nativa_horas: 1,
+    temp_c: [22.0, 23.0],
+    chuva_mm: [0.0, 0.2],
+  };
+}
+
+Deno.test("cliente_estado_orquestrador: lê/salva estado principal com projeção estrita de estado_picos (descartando series_por_fonte legado) e campos v2", async () => {
   let estadoArmazenado: Record<string, unknown> | null = null;
-  const buffers = new Map<string, Record<string, unknown>>();
-  const caminhos: string[] = [];
   let falharProximo = false;
 
   const servidor = http.createServer(async (req, res) => {
+    res.setHeader("connection", "close");
     const u = new URL(req.url ?? "/", "http://127.0.0.1");
-    caminhos.push(`${req.method} ${u.pathname}${u.search}`);
+    const pedacos: Uint8Array[] = [];
+    for await (const c of req) pedacos.push(c as Uint8Array);
+    const texto = Buffer.concat(pedacos).toString("utf-8");
     if (falharProximo) {
       falharProximo = false;
       res.writeHead(500).end("erro simulado");
       return;
     }
-    const pedacos: Uint8Array[] = [];
-    for await (const c of req) pedacos.push(c as Uint8Array);
-    const texto = Buffer.concat(pedacos).toString("utf-8");
 
-    if (u.pathname === "/rest/v1/estado_orquestrador_clima" && req.method === "GET") {
+    if (
+      u.pathname === "/rest/v1/estado_orquestrador_clima" &&
+      req.method === "GET"
+    ) {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify(estadoArmazenado ? [estadoArmazenado] : []));
       return;
@@ -57,124 +76,423 @@ Deno.test("cliente_estado_orquestrador: lê/salva estado privado, lista datas le
       res.writeHead(204).end();
       return;
     }
-    if (u.pathname === "/rest/v1/rpc/acumular_buffer_historico_clima_diario") {
-      const p = JSON.parse(texto);
-      buffers.set(p.p_data_utc, {
-        data_utc: p.p_data_utc,
-        picos_coordenadas: p.p_picos_coordenadas,
-        rodadas: p.p_rodadas,
-        ticks_tempo_real: p.p_ticks_tempo_real,
-        quadros_pardig: p.p_quadros_pardig,
-        alertas_inmet: p.p_alertas_inmet,
-      });
-      res.writeHead(204).end();
-      return;
-    }
-    if (u.pathname === "/rest/v1/buffer_historico_clima_diario" && req.method === "GET") {
-      const select = u.searchParams.get("select");
-      const filtroData = u.searchParams.get("data_utc");
-      res.writeHead(200, { "content-type": "application/json" });
-      if (select === "data_utc") {
-        const datas = [...buffers.keys()].sort().map((d) => ({ data_utc: d }));
-        res.end(JSON.stringify(datas));
-        return;
-      }
-      if (filtroData?.startsWith("eq.")) {
-        const d = filtroData.slice(3);
-        const item = buffers.get(d);
-        res.end(JSON.stringify(item ? [item] : []));
-        return;
-      }
-    }
-    if (u.pathname === "/rest/v1/rpc/remover_buffer_historico_clima_diario") {
-      const p = JSON.parse(texto);
-      for (const d of p.p_datas_utc as string[]) buffers.delete(d);
-      res.writeHead(204).end();
-      return;
-    }
     res.writeHead(404).end();
   });
   await new Promise<void>((r) => servidor.listen(0, "127.0.0.1", r));
-  const base = `http://127.0.0.1:${(servidor.address() as { port: number }).port}`;
+  const base = `http://127.0.0.1:${
+    (servidor.address() as { port: number }).port
+  }`;
 
   try {
+    assertEquals(TIMEOUT_ORQUESTRADOR_SUPABASE_MS, 10_000);
     const inicial = await lerEstadoOrquestradorSupabase(base, "sr");
     assertEquals(inicial, criarEstadoOrquestradorVazio());
 
-    estadoArmazenado = { chave: "principal" };
-    const parcial = await lerEstadoOrquestradorSupabase(base, "sr");
-    assertEquals(parcial, criarEstadoOrquestradorVazio());
+    // Simula linha legada contendo series_por_fonte e item inválido dentro de estado_picos
+    estadoArmazenado = {
+      chave: "principal",
+      estado_picos: {
+        br_mg_cipo: {
+          checksum_sha256_previsao_publicado: "a".repeat(64),
+          checksum_sha256_comunidade_publicado: "b".repeat(64),
+          checksum_sha256_comunidade_conteudo: "c".repeat(64),
+          comunidade_atualizado_em: "2026-12-26T10:00:00.000Z",
+          atualizado_em: "2026-12-26T12:00:00.000Z",
+          alertas_atualizados_em: "2026-12-26T11:00:00.000Z",
+          alertas_inmet: [],
+          series_por_fonte: { open_meteo_gfs: criarSerieMinima("open_meteo_gfs") },
+        },
+        br_rj_parcial: {
+          checksum_sha256_previsao_publicado: 123,
+          atualizado_em: null,
+          alertas_atualizados_em: null,
+          alertas_inmet: "invalido",
+        },
+        pico_nulo: null,
+      },
+    };
+    const lidoLegado = await lerEstadoOrquestradorSupabase(base, "sr");
+    assertEquals("series_por_fonte" in lidoLegado.estado_picos.br_mg_cipo, false);
+    assertEquals(
+      lidoLegado.estado_picos.br_mg_cipo.checksum_sha256_comunidade_publicado,
+      "b".repeat(64),
+    );
+    assertEquals(
+      lidoLegado.estado_picos.br_mg_cipo.checksum_sha256_comunidade_conteudo,
+      "c".repeat(64),
+    );
+    assertEquals(
+      lidoLegado.estado_picos.br_mg_cipo.comunidade_atualizado_em,
+      "2026-12-26T10:00:00.000Z",
+    );
+    assertEquals(lidoLegado.estado_picos.br_rj_parcial, {
+      checksum_sha256_previsao_publicado: "",
+      atualizado_em: "",
+      alertas_atualizados_em: "",
+      alertas_inmet: [],
+    });
+    assertEquals("pico_nulo" in lidoLegado.estado_picos, false);
+
+    // Linha sem campos retorna defaults limpos
+    estadoArmazenado = { chave: "principal", estado_picos: [] };
+    assertEquals(
+      await lerEstadoOrquestradorSupabase(base, "sr"),
+      criarEstadoOrquestradorVazio(),
+    );
 
     const novoEstado = {
       ...criarEstadoOrquestradorVazio(),
       ultima_data_arquivada_utc: "2026-12-17",
-      ultimo_quadro_pardig_utc: "2026-12-18T12:00:00.000Z",
+      ultimo_quadro_pardig_utc: "2026-12-26T12:00:00.000Z",
       cache_estado_tempo_real: {
-        ultimo_init_weathernext_utc: "2026-12-18T11:00:00Z",
+        ultimo_init_weathernext_utc: "2026-12-26T06:00:00Z",
         mes_cota_bigquery_utc: "2026-12",
         bytes_cobrados_bigquery_mes: 850_000_000,
-        ultimo_alerta_cota_bigquery_em: "2026-12-18T10:00:00.000Z",
-        datas_buffer_incompletas_ate_teto: ["2026-12-18"],
+        ultimo_alerta_cota_bigquery_em: "2026-12-26T10:00:00.000Z",
+        ultimo_hash_avisos_inmet_v2: "d".repeat(64),
+        ultima_data_cadastro_cemaden_v2_utc: "2026-12-26",
+        ultima_data_catalogo_publico_v2_utc: "2026-12-26",
+        ultimo_hash_catalogo_publico_v2: "e".repeat(64),
+        ultima_data_catalogo_calibracao_v2_utc: "2026-12-26",
+        ultimo_hash_catalogo_calibracao_v2: "f".repeat(64),
+        ultimo_hash_limpeza_celulas_orfas: "0".repeat(64),
       },
     };
     await salvarEstadoOrquestradorSupabase(base, "sr", novoEstado);
     const relido = await lerEstadoOrquestradorSupabase(base, "sr");
     assertEquals(relido.ultima_data_arquivada_utc, "2026-12-17");
-    assertEquals(relido.ultimo_quadro_pardig_utc, "2026-12-18T12:00:00.000Z");
-    assertEquals(relido.cache_estado_tempo_real.ultimo_init_weathernext_utc, "2026-12-18T11:00:00Z");
-    assertEquals(relido.cache_estado_tempo_real.mes_cota_bigquery_utc, "2026-12");
-    assertEquals(relido.cache_estado_tempo_real.bytes_cobrados_bigquery_mes, 850_000_000);
     assertEquals(
-      relido.cache_estado_tempo_real.ultimo_alerta_cota_bigquery_em,
-      "2026-12-18T10:00:00.000Z",
+      relido.cache_estado_tempo_real.ultimo_hash_avisos_inmet_v2,
+      "d".repeat(64),
     );
-    assertEquals(relido.cache_estado_tempo_real.datas_buffer_incompletas_ate_teto, ["2026-12-18"]);
+    assertEquals(
+      relido.cache_estado_tempo_real.ultimo_hash_limpeza_celulas_orfas,
+      "0".repeat(64),
+    );
 
-    await acumularBufferHistoricoClimaSupabase(base, "sr", {
-      data_utc: "2026-12-18",
-      picos_coordenadas: [
-        { pico_id: "p1", latitude: -19.3, longitude: -43.6, altitude_m: 1100 },
-      ],
-      rodadas: [],
-      ticks_tempo_real: [],
-      quadros_pardig: [],
-      alertas_inmet: [],
-    });
-    assertEquals(await listarDatasBufferHistoricoSupabase(base, "sr"), ["2026-12-18"]);
-    const dia = await lerBufferHistoricoDiaSupabase(base, "sr", "2026-12-18");
-    assertEquals(dia?.picos_coordenadas.length, 1);
-    assertEquals(await lerBufferHistoricoDiaSupabase(base, "sr", "2026-12-10"), null);
-
-    await removerDatasBufferHistoricoSupabase(base, "sr", []);
-    await removerDatasBufferHistoricoSupabase(base, "sr", ["2026-12-18"]);
-    assertEquals(await listarDatasBufferHistoricoSupabase(base, "sr"), []);
-
-    // Falhas HTTP explícitas em todas as operações (Fail-Fast)
-    falharProximo = true;
-    await assertRejects(() => lerEstadoOrquestradorSupabase(base, "sr"), Error, "HTTP 500");
-    falharProximo = true;
-    await assertRejects(() => salvarEstadoOrquestradorSupabase(base, "sr", novoEstado), Error, "500");
     falharProximo = true;
     await assertRejects(
-      () =>
-        acumularBufferHistoricoClimaSupabase(base, "sr", {
-          data_utc: "2026-12-18",
-          picos_coordenadas: [],
-          rodadas: [],
-          ticks_tempo_real: [],
-          quadros_pardig: [],
-          alertas_inmet: [],
-        }),
+      () => lerEstadoOrquestradorSupabase(base, "sr"),
+      Error,
+      "HTTP 500",
+    );
+    falharProximo = true;
+    await assertRejects(
+      () => salvarEstadoOrquestradorSupabase(base, "sr", novoEstado),
       Error,
       "500",
     );
-    falharProximo = true;
-    await assertRejects(() => listarDatasBufferHistoricoSupabase(base, "sr"), Error, "HTTP 500");
-    falharProximo = true;
-    await assertRejects(() => lerBufferHistoricoDiaSupabase(base, "sr", "2026-12-18"), Error, "HTTP 500");
-    falharProximo = true;
-    await assertRejects(() => removerDatasBufferHistoricoSupabase(base, "sr", ["2026-12-18"]), Error, "500");
   } finally {
+    servidor.closeAllConnections?.();
+    servidor.close();
+  }
+});
+
+Deno.test("cliente_estado_orquestrador: pagina estado_celulas_clima acima de 1.000 linhas com reidratação de altitude_modelo_m e opera RPCs de upsert e limpeza", async () => {
+  const totalLinhas = TAMANHO_PAGINA_ESTADO_CELULAS + 5;
+  const rangesRecebidos: string[] = [];
+  let payloadUpsert: unknown = null;
+  let payloadLimpeza: unknown = null;
+  let modoResposta:
+    | "normal"
+    | "nao_array"
+    | "erro_http"
+    | "texto_vazio"
+    | "texto_nan" = "normal";
+
+  const linhasBanco = Array.from({ length: totalLinhas }, (_, i) => ({
+    fonte_id: i < 500 ? "open_meteo_gfs" : "open_meteo_ecmwf_ifs",
+    celula_id: `g0.25:${(-19 - i * 0.001).toFixed(3)},-43.5`,
+    grade_graus: i < 500 ? 0.25 : 0.09,
+    latitude_celula: -19 - i * 0.001,
+    longitude_celula: -43.5,
+    altitude_modelo_m: i === 0 ? null : 1000 + i,
+    rodada_modelo_utc: "2026-12-26T06:00:00Z",
+    // serie_120h deliberadamente sem altitude_modelo_m para comprovar reidratação da coluna SQL
+    serie_120h: criarSerieMinima(
+      i < 500 ? "open_meteo_gfs" : "open_meteo_ecmwf_ifs",
+    ),
+  }));
+
+  const servidor = http.createServer(async (req, res) => {
+    res.setHeader("connection", "close");
+    const u = new URL(req.url ?? "/", "http://127.0.0.1");
+    const pedacos: Uint8Array[] = [];
+    for await (const c of req) pedacos.push(c as Uint8Array);
+    const texto = Buffer.concat(pedacos).toString("utf-8");
+
+    if (modoResposta === "erro_http") {
+      res.writeHead(500).end("falha simulada");
+      return;
+    }
+
+    if (
+      u.pathname === "/rest/v1/estado_celulas_clima" &&
+      req.method === "GET"
+    ) {
+      const range = req.headers["range"] as string;
+      rangesRecebidos.push(range);
+      if (modoResposta === "nao_array") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ erro: "nao_array" }));
+        return;
+      }
+      const [iniStr, fimStr] = range.split("-");
+      const ini = Number(iniStr);
+      const fim = Number(fimStr);
+      const fatia: unknown[] = linhasBanco.slice(ini, fim + 1);
+      if (ini > 0) {
+        // Linha malformada ignorada defensivamente
+        fatia.push({ fonte_id: 123, celula_id: null });
+      }
+      const status = fatia.length === TAMANHO_PAGINA_ESTADO_CELULAS ? 206 : 200;
+      res.writeHead(status, { "content-type": "application/json" });
+      res.end(JSON.stringify(fatia));
+      return;
+    }
+
+    if (u.pathname === "/rest/v1/rpc/upsert_estado_celulas_clima") {
+      payloadUpsert = JSON.parse(texto);
+      res.writeHead(200, { "content-type": "application/json" });
+      if (modoResposta === "texto_vazio") res.end("");
+      else if (modoResposta === "texto_nan") res.end("invalido");
+      else res.end("2");
+      return;
+    }
+
+    if (u.pathname === "/rest/v1/rpc/limpar_celulas_orfas_clima") {
+      payloadLimpeza = JSON.parse(texto);
+      res.writeHead(200, { "content-type": "application/json" });
+      if (modoResposta === "texto_vazio") res.end("");
+      else if (modoResposta === "texto_nan") res.end("invalido");
+      else res.end("3");
+      return;
+    }
+
+    res.writeHead(404).end();
+  });
+  await new Promise<void>((r) => servidor.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${
+    (servidor.address() as { port: number }).port
+  }`;
+
+  try {
+    const carregado = await lerEstadoCelulasClimaSupabase(base, "sr");
+    assertEquals(rangesRecebidos, ["0-999", "1000-1999"]);
+    const totalCarregado = Object.values(carregado).reduce(
+      (acc, mapa) => acc + Object.keys(mapa).length,
+      0,
+    );
+    assertEquals(totalCarregado, totalLinhas);
+
+    const primeira = carregado.open_meteo_gfs["g0.25:-19.000,-43.5"];
+    assertEquals(primeira.altitude_modelo_m, null);
+    assertEquals(primeira.latitude_celula, -19);
+    assertEquals(primeira.longitude_celula, -43.5);
+
+    const segunda = carregado.open_meteo_gfs["g0.25:-19.001,-43.5"];
+    assertEquals(segunda.altitude_modelo_m, 1001);
+
+    // Upsert vazio não dispara chamada HTTP
+    assertEquals(await upsertEstadoCelulasClimaSupabase(base, "sr", []), 0);
+    assertEquals(payloadUpsert, null);
+
+    const linhasUpsert = [
+      {
+        fonte_id: "open_meteo_gfs" as const,
+        celula_id: "g0.25:-19.25,-43.5",
+        grade_graus: 0.25,
+        latitude_celula: -19.25,
+        longitude_celula: -43.5,
+        altitude_modelo_m: 1120,
+        rodada_modelo_utc: "2026-12-26T06:00:00Z",
+        serie_120h: criarSerieMinima("open_meteo_gfs"),
+      },
+      {
+        fonte_id: "open_meteo_gfs" as const,
+        celula_id: "g0.25:-19.5,-43.5",
+        grade_graus: 0.25,
+        latitude_celula: -19.5,
+        longitude_celula: -43.5,
+        altitude_modelo_m: null,
+        rodada_modelo_utc: null,
+        serie_120h: criarSerieMinima("open_meteo_gfs"),
+      },
+    ];
+    assertEquals(
+      await upsertEstadoCelulasClimaSupabase(base, "sr", linhasUpsert),
+      2,
+    );
+    assertEquals(
+      (payloadUpsert as { p_linhas: unknown[] }).p_linhas.length,
+      2,
+    );
+
+    modoResposta = "texto_vazio";
+    assertEquals(
+      await upsertEstadoCelulasClimaSupabase(base, "sr", linhasUpsert),
+      2,
+    );
+    assertEquals(
+      await limparCelulasOrfasClimaSupabase(base, "sr", "open_meteo_gfs", [
+        "g0.25:-19.25,-43.5",
+      ]),
+      0,
+    );
+
+    modoResposta = "texto_nan";
+    assertEquals(
+      await upsertEstadoCelulasClimaSupabase(base, "sr", linhasUpsert),
+      2,
+    );
+    assertEquals(
+      await limparCelulasOrfasClimaSupabase(base, "sr", "open_meteo_gfs", [
+        "g0.25:-19.25,-43.5",
+      ]),
+      0,
+    );
+
+    modoResposta = "normal";
+    assertEquals(
+      await limparCelulasOrfasClimaSupabase(base, "sr", "open_meteo_gfs", [
+        "g0.25:-19.25,-43.5",
+      ]),
+      3,
+    );
+    assertEquals(payloadLimpeza, {
+      p_fonte_id: "open_meteo_gfs",
+      p_celulas_validas: ["g0.25:-19.25,-43.5"],
+    });
+
+    // Rejeição Fail-Fast de celulasValidas vazio antes de tocar no Postgres
+    await assertRejects(
+      () => limparCelulasOrfasClimaSupabase(base, "sr", "open_meteo_gfs", []),
+      Error,
+      "não pode ser vazio",
+    );
+
+    modoResposta = "nao_array";
+    await assertRejects(
+      () => lerEstadoCelulasClimaSupabase(base, "sr"),
+      Error,
+      "esperado array JSON",
+    );
+
+    modoResposta = "erro_http";
+    await assertRejects(
+      () => lerEstadoCelulasClimaSupabase(base, "sr"),
+      Error,
+      "HTTP 500",
+    );
+    await assertRejects(
+      () => upsertEstadoCelulasClimaSupabase(base, "sr", linhasUpsert),
+      Error,
+      "500",
+    );
+    await assertRejects(
+      () =>
+        limparCelulasOrfasClimaSupabase(base, "sr", "open_meteo_gfs", [
+          "g0.25:-19.25,-43.5",
+        ]),
+      Error,
+      "500",
+    );
+  } finally {
+    servidor.closeAllConnections?.();
+    servidor.close();
+  }
+});
+
+Deno.test("cliente_estado_orquestrador: pagina pontos_calibracao_privados ativos, normaliza metadados e falha explicitamente em erro HTTP ou formato inválido", async () => {
+  const totalPontos = TAMANHO_PAGINA_ESTADO_CELULAS + 2;
+  const pontosBanco = Array.from({ length: totalPontos }, (_, i) => ({
+    ponto_id: `pt_${String(i).padStart(4, "0")}`,
+    rotulo: `Estação ${i}`,
+    tipo: i === 0
+      ? "estacao_inmet"
+      : i === 1
+      ? "residencia_camera"
+      : "estacao_cemaden",
+    uf: " mg ",
+    latitude: -19.5,
+    longitude: -43.5,
+    altitude_m: i === 1 ? null : 950.5,
+    estacao_cemaden_id: i >= 2 ? 3000 + i : null,
+    estacao_inmet_codigo: i === 0 ? " A537 " : "   ",
+    ativo: true,
+  }));
+
+  const ranges: string[] = [];
+  let modo: "ok" | "nao_array" | "erro" = "ok";
+
+  const servidor = http.createServer((req, res) => {
+    res.setHeader("connection", "close");
+    const u = new URL(req.url ?? "/", "http://127.0.0.1");
+    if (modo === "erro") {
+      res.writeHead(500).end("erro rls");
+      return;
+    }
+    if (u.pathname === "/rest/v1/pontos_calibracao_privados") {
+      const range = req.headers["range"] as string;
+      ranges.push(range);
+      if (modo === "nao_array") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ invalido: true }));
+        return;
+      }
+      const [iniStr, fimStr] = range.split("-");
+      const ini = Number(iniStr);
+      const fim = Number(fimStr);
+      const fatia: unknown[] = pontosBanco.slice(ini, fim + 1);
+      if (ini > 0) {
+        fatia.push({ ponto_id: "invalido", tipo: "desconhecido" });
+      }
+      const status = fatia.length === TAMANHO_PAGINA_ESTADO_CELULAS ? 206 : 200;
+      res.writeHead(status, { "content-type": "application/json" });
+      res.end(JSON.stringify(fatia));
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise<void>((r) => servidor.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${
+    (servidor.address() as { port: number }).port
+  }`;
+
+  try {
+    const pontos = await lerPontosCalibracaoPrivadosSupabase(base, "sr");
+    assertEquals(ranges, ["0-999", "1000-1999"]);
+    assertEquals(pontos.length, totalPontos);
+    assertEquals(pontos[0], {
+      ponto_id: "pt_0000",
+      rotulo: "Estação 0",
+      tipo: "estacao_inmet",
+      uf: "MG",
+      latitude: -19.5,
+      longitude: -43.5,
+      altitude_m: 950.5,
+      estacao_cemaden_id: null,
+      estacao_inmet_codigo: "A537",
+      ativo: true,
+    });
+    assertEquals(pontos[1].altitude_m, null);
+    assertEquals(pontos[1].estacao_inmet_codigo, null);
+    assertEquals(pontos[2].estacao_cemaden_id, 3002);
+
+    modo = "nao_array";
+    await assertRejects(
+      () => lerPontosCalibracaoPrivadosSupabase(base, "sr"),
+      Error,
+      "esperado array JSON",
+    );
+    modo = "erro";
+    await assertRejects(
+      () => lerPontosCalibracaoPrivadosSupabase(base, "sr"),
+      Error,
+      "HTTP 500",
+    );
+  } finally {
+    servidor.closeAllConnections?.();
     servidor.close();
   }
 });
@@ -186,16 +504,20 @@ Deno.test("cliente_estado_orquestrador: lê/salva cache_cadastro_cemaden e execu
   let cursorCronRecebido: number | null | undefined = -1;
 
   const servidor = http.createServer(async (req, res) => {
+    res.setHeader("connection", "close");
     const u = new URL(req.url ?? "/", "http://127.0.0.1");
+    const pedacos: Uint8Array[] = [];
+    for await (const c of req) pedacos.push(c as Uint8Array);
+    const texto = Buffer.concat(pedacos).toString("utf-8");
     if (falhar) {
       res.writeHead(500).end("erro banco");
       return;
     }
-    const pedacos: Uint8Array[] = [];
-    for await (const c of req) pedacos.push(c as Uint8Array);
-    const texto = Buffer.concat(pedacos).toString("utf-8");
 
-    if (u.pathname === "/rest/v1/cache_cadastro_cemaden" && req.method === "GET") {
+    if (
+      u.pathname === "/rest/v1/cache_cadastro_cemaden" &&
+      req.method === "GET"
+    ) {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify(cacheArmazenado ? [cacheArmazenado] : []));
       return;
@@ -240,7 +562,8 @@ Deno.test("cliente_estado_orquestrador: lê/salva cache_cadastro_cemaden e execu
                 jobid: 8,
                 jobname: "atualizar-dados-dinamicos-10m",
                 status: "failed",
-                return_message: "ERROR: Segredo obrigatório supabase_url ausente no Supabase Vault.",
+                return_message:
+                  "ERROR: Segredo obrigatório supabase_url ausente no Supabase Vault.",
                 start_time: "2026-12-25T03:53:00.000Z",
               },
             ],
@@ -251,7 +574,9 @@ Deno.test("cliente_estado_orquestrador: lê/salva cache_cadastro_cemaden e execu
     res.writeHead(404).end();
   });
   await new Promise<void>((r) => servidor.listen(0, "127.0.0.1", r));
-  const base = `http://127.0.0.1:${(servidor.address() as { port: number }).port}`;
+  const base = `http://127.0.0.1:${
+    (servidor.address() as { port: number }).port
+  }`;
 
   try {
     assertEquals(await lerCacheCadastroCemadenSupabase(base, "sr"), null);
@@ -280,9 +605,17 @@ Deno.test("cliente_estado_orquestrador: lê/salva cache_cadastro_cemaden e execu
     assertEquals(auditoria.falhas_http[0].status_code, 401);
     assertEquals(auditoria.maior_runid_cron, 3143);
     assertEquals(auditoria.falhas_cron.length, 1);
-    assertEquals(auditoria.falhas_cron[0].jobname, "atualizar-dados-dinamicos-10m");
+    assertEquals(
+      auditoria.falhas_cron[0].jobname,
+      "atualizar-dados-dinamicos-10m",
+    );
 
-    const auditoriaBootstrap = await auditarSaudeInfraClimaSupabase(base, "sr", 42, null);
+    const auditoriaBootstrap = await auditarSaudeInfraClimaSupabase(
+      base,
+      "sr",
+      42,
+      null,
+    );
     assertEquals(cursorCronRecebido, null);
     assertEquals(auditoriaBootstrap.maior_runid_cron, 3143);
     assertEquals(auditoriaBootstrap.falhas_cron, []);
@@ -310,84 +643,7 @@ Deno.test("cliente_estado_orquestrador: lê/salva cache_cadastro_cemaden e execu
       "500",
     );
   } finally {
+    servidor.closeAllConnections?.();
     servidor.close();
   }
-});
-
-Deno.test("cliente_estado_orquestrador: aplica timeout dedicado de 30 s nas rotas pesadas do buffer diário e respeita timeout explícito", async () => {
-  assertEquals(TIMEOUT_ORQUESTRADOR_SUPABASE_MS, 10_000);
-  assertEquals(TIMEOUT_BUFFER_HISTORICO_SUPABASE_MS, 30_000);
-  assert(TIMEOUT_BUFFER_HISTORICO_SUPABASE_MS > TIMEOUT_ORQUESTRADOR_SUPABASE_MS);
-
-  const servidorLento = http.createServer((_req, res) => {
-    setTimeout(() => {
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end("[]");
-    }, 120);
-  });
-  await new Promise<void>((r) => servidorLento.listen(0, "127.0.0.1", r));
-  const base = `http://127.0.0.1:${(servidorLento.address() as { port: number }).port}`;
-
-  try {
-    await assertRejects(() =>
-      acumularBufferHistoricoClimaSupabase(
-        base,
-        "sr",
-        {
-          data_utc: "2026-12-23",
-          picos_coordenadas: [],
-          rodadas: [],
-          ticks_tempo_real: [],
-          quadros_pardig: [],
-          alertas_inmet: [],
-        },
-        30,
-      )
-    );
-    await assertRejects(() =>
-      lerBufferHistoricoDiaSupabase(base, "sr", "2026-12-23", 30)
-    );
-    // Com timeout padrão de 30 s (muito acima dos 120 ms), conclui normalmente
-    assertEquals(await lerBufferHistoricoDiaSupabase(base, "sr", "2026-12-23"), null);
-  } finally {
-    await new Promise<void>((r) => servidorLento.close(() => r()));
-  }
-});
-
-Deno.test("cliente_estado_orquestrador: migração mais recente do buffer diário amplia statement_timeout do Postgres e evita re-varredura JSONB em novas rodadas", async () => {
-  const dirMigracoes = new URL("../../migrations", import.meta.url).pathname
-    .replace(/^\/([A-Za-z]:)/, "$1");
-  const arquivosSql: string[] = [];
-  for await (const entrada of Deno.readDir(dirMigracoes)) {
-    if (entrada.isFile && entrada.name.endsWith(".sql")) {
-      arquivosSql.push(entrada.name);
-    }
-  }
-  arquivosSql.sort();
-
-  let ultimaDefinicaoRpc = "";
-  for (const nome of arquivosSql) {
-    const conteudo = await Deno.readTextFile(`${dirMigracoes}/${nome}`);
-    if (conteudo.includes("CREATE OR REPLACE FUNCTION public.acumular_buffer_historico_clima_diario")) {
-      ultimaDefinicaoRpc = conteudo;
-    }
-  }
-
-  assert(
-    ultimaDefinicaoRpc.length > 0,
-    "Deve existir migração SQL definindo acumular_buffer_historico_clima_diario.",
-  );
-  assert(
-    /SET\s+statement_timeout\s*=\s*'28s'/i.test(ultimaDefinicaoRpc),
-    "A RPC acumular_buffer_historico_clima_diario deve ampliar statement_timeout para evitar SQLSTATE 57014.",
-  );
-  assert(
-    ultimaDefinicaoRpc.includes("chaves_rodadas"),
-    "A tabela/RPC deve manter índice leve chaves_rodadas para append direto sem re-varredura JSONB.",
-  );
-  assert(
-    ultimaDefinicaoRpc.includes("GRANT EXECUTE ON FUNCTION public.acumular_buffer_historico_clima_diario") &&
-      ultimaDefinicaoRpc.includes("TO service_role"),
-    "A permissão exclusiva de service_role deve permanecer explícita na migração.",
-  );
 });

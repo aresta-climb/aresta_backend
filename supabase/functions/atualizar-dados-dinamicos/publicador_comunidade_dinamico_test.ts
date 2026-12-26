@@ -376,7 +376,6 @@ Deno.test("publicador_comunidade_dinamico: pagina >1000 linhas, publica binarypb
     checksum_sha256_previsao_publicado: "1".repeat(64),
     atualizado_em: "2026-12-24T06:00:00Z",
     alertas_atualizados_em: "",
-    series_por_fonte: {},
     alertas_inmet: [],
   };
   estado.estado_picos["br_rj_zerado"] = {
@@ -386,7 +385,6 @@ Deno.test("publicador_comunidade_dinamico: pagina >1000 linhas, publica binarypb
     comunidade_atualizado_em: "2026-12-24T05:00:00Z",
     atualizado_em: "2026-12-24T05:00:00Z",
     alertas_atualizados_em: "",
-    series_por_fonte: {},
     alertas_inmet: [],
   };
   estado.estado_picos["pico_removido_catalogo"] = {
@@ -395,7 +393,6 @@ Deno.test("publicador_comunidade_dinamico: pagina >1000 linhas, publica binarypb
     checksum_sha256_comunidade_conteudo: "5".repeat(64),
     atualizado_em: "",
     alertas_atualizados_em: "",
-    series_por_fonte: {},
     alertas_inmet: [],
   };
 

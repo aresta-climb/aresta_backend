@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
 // SPDX-License-Identifier: MPL-2.0
 
+import type { EstacaoCadastroCemadenR2 } from "../../../aresta_api/openapi/generated/ts/clima_dinamico.ts";
 import {
   type InterfaceRelatorSentry,
   relatarErroSentry,
@@ -9,12 +10,9 @@ import type {
   CacheCadastroCemaden,
   TuplaEstacaoCemaden,
 } from "./cliente_estado_orquestrador.ts";
-import {
-  agruparRegioesSinoticas,
-  arredondar,
-} from "./geometria_contornos.ts";
+import { arredondar } from "./geometria_contornos.ts";
 import type { RegistroSaudeFontes } from "./saude_fontes.ts";
-import type { PicoCoordenada, RegiaoSinotica } from "./tipos_clima.ts";
+import type { PicoCoordenada } from "./tipos_clima.ts";
 
 export const URL_CEMADEN_CADASTRO_JSONP =
   "https://resources.cemaden.gov.br/dados/311_24.json";
@@ -26,9 +24,39 @@ export const TIMEOUT_CADASTRO_CEMADEN_MS = 8_000;
 export const TIMEOUT_LEITURA_UF_CEMADEN_MS = 7_500;
 export const ATRASO_RETENTATIVA_CEMADEN_MS = 300;
 export const JITTER_MAXIMO_RETENTATIVA_CEMADEN_MS = 250;
-const MARGEM_REGIAO_CADASTRO_GRAUS = 0.25;
 const RAIO_COBERTURA_REGIONAL_PICO_GRAUS = 2.65;
 const NOME_SERVICO_SENTRY = "supabase-atualizar-dados-dinamicos";
+
+/** Lista canônica ordenada das 27 Unidades Federativas do Brasil consultadas no Data Lake v2 (PEA-0040). */
+export const UFS_BRASIL_27: ReadonlyArray<string> = [
+  "AC",
+  "AL",
+  "AM",
+  "AP",
+  "BA",
+  "CE",
+  "DF",
+  "ES",
+  "GO",
+  "MA",
+  "MG",
+  "MS",
+  "MT",
+  "PA",
+  "PB",
+  "PE",
+  "PI",
+  "PR",
+  "RJ",
+  "RN",
+  "RO",
+  "RR",
+  "RS",
+  "SC",
+  "SE",
+  "SP",
+  "TO",
+];
 
 /** Leitura física validada e recente (`<= 75 min`) de um pluviômetro telemétrico do CEMADEN. */
 export interface EstacaoPluviometricaCemaden {
@@ -39,13 +67,25 @@ export interface EstacaoPluviometricaCemaden {
   latitude: number;
   longitude: number;
   mmHoraAoVivo: number;
-  /** Leitura bruta de chuva dos últimos 10 min (`ultimovalor`), preservada para o Data Lake (PEA-0017). */
+  /** Leitura bruta de chuva dos últimos 10 min (`ultimovalor`), preservada para o Data Lake. */
   ultimos10mMm?: number;
   acumulado1hMm: number;
-  /** Acumulado bruto de 1 h (`acc1hr`); `null` quando a estação não publicou valor válido. */
+  /** Acumulado bruto de 1 h (`acc1hr`); `null` quando ausente ou inválido. */
   acumulado1hBrutoMm?: number | null;
-  /** Acumulado das últimas 24 h; `null` quando a estação não publicou valor válido (nunca vira `0`). */
+  /** Acumulado bruto de 3 h (`acc3hr`); `null` quando ausente ou inválido. */
+  acumulado3hMm?: number | null;
+  /** Acumulado bruto de 6 h (`acc6hr`); `null` quando ausente ou inválido. */
+  acumulado6hMm?: number | null;
+  /** Acumulado bruto de 12 h (`acc12hr`); `null` quando ausente ou inválido. */
+  acumulado12hMm?: number | null;
+  /** Acumulado das últimas 24 h (`acc24hr`); `null` quando ausente ou inválido (nunca vira `0`). */
   acumulado24hMm: number | null;
+  /** Acumulado bruto de 48 h (`acc48hr`); `null` quando ausente ou inválido. */
+  acumulado48hMm?: number | null;
+  /** Acumulado bruto de 72 h (`acc72hr`); `null` quando ausente ou inválido. */
+  acumulado72hMm?: number | null;
+  /** Acumulado bruto de 96 h (`acc96hr`); `null` quando ausente ou inválido. */
+  acumulado96hMm?: number | null;
   idadeMinutos: number;
   /** Instante UTC (ISO 8601) da última leitura publicada pela estação. */
   leituraEm: string;
@@ -61,13 +101,16 @@ export interface EstacaoCadastradaCemaden {
 }
 
 /**
- * Resultado da coleta: leituras válidas, cadastro regional de estações ativas (`null` em falha total)
- * e, somente quando o cadastro `311_24.json` foi renovado com sucesso, o novo cache para persistência.
+ * Resultado da coleta nacional nas 27 UFs: leituras válidas, cadastro ativo (`null` em falha total),
+ * siglas de 2 letras das UFs falhas/abortadas, cache atualizado e snapshot diário completo
+ * (ativas + inativas) quando `311_24.json` foi baixado com sucesso.
  */
 export interface ColetaPluviometrosCemaden {
   validas: EstacaoPluviometricaCemaden[];
   cadastradas: EstacaoCadastradaCemaden[] | null;
+  ufsFalhas: string[];
   cacheCadastroAtualizado?: CacheCadastroCemaden;
+  cadastroCompletoNacional?: EstacaoCadastroCemadenR2[];
 }
 
 export interface OpcoesColetaCemaden {
@@ -91,14 +134,18 @@ export interface OpcoesColetaCemaden {
   cacheCadastroAnterior?: CacheCadastroCemaden | null;
   /** TTL do cache do cadastro (padrão `24 h`). */
   ttlCacheCadastroMs?: number;
+  /** Quando `true`, força renovação de `311_24.json` (ex.: virada do dia UTC para gravar snapshot diário v2). */
+  forcarRenovacaoCadastro?: boolean;
+  /** Sobrescreve lista de UFs consultadas (uso interno/testes; padrão `UFS_BRASIL_27`). */
+  ufsAlvoOverride?: ReadonlyArray<string>;
   relatorSentry?: InterfaceRelatorSentry;
   dsnSentry?: string;
   ambienteSentry?: string;
 }
 
 /**
- * Calcula um hash determinístico do conjunto de picos (ID e coordenadas) para invalidar
- * automaticamente o cache do cadastro CEMADEN quando um pico for adicionado ou movido.
+ * Calcula um hash determinístico do conjunto de picos com marcador `"nacional-v2"`,
+ * invalidando automaticamente caches legados `picos-v1-*` filtrados por região.
  */
 export function calcularHashPicosCemaden(
   picos: ReadonlyArray<PicoCoordenada>,
@@ -114,7 +161,9 @@ export function calcularHashPicosCemaden(
     h1 = Math.imul(h1 ^ ch, 0x01000193) >>> 0;
     h2 = Math.imul(h2 ^ ch, 0x85ebca6b) >>> 0;
   }
-  return `picos-v1-${h1.toString(16).padStart(8, "0")}${h2.toString(16).padStart(8, "0")}`;
+  return `nacional-v2-${h1.toString(16).padStart(8, "0")}${
+    h2.toString(16).padStart(8, "0")
+  }`;
 }
 
 type ResultadoTentativaFetch =
@@ -138,6 +187,7 @@ type ResultadoTentativaUf =
 interface ResultadoColetaUfs {
   leiturasBrutas: Array<Record<string, unknown>>;
   falhasUfDetalhes: string[];
+  ufsFalhas: string[];
   ufsAbortadas: string[];
   circuitBreakerAcionado: boolean;
 }
@@ -183,10 +233,6 @@ async function tentarFetchCemaden(
   }
 }
 
-/**
- * Executa requisição HTTP ao CEMADEN com retentativa curta e jitter para absorver oscilações
- * momentâneas de DNS/timeout/HTTP 5xx sem derrubar a coleta ou disparar falso alerta.
- */
 async function buscarCemadenComRetentativa(
   url: string,
   timeoutMs: number,
@@ -240,11 +286,6 @@ async function tentarLerJsonUfCemaden(
   }
 }
 
-/**
- * Coleta as leituras de `getJson2.php` em lotes de concorrência limitada para proteger o
- * servidor HTTP/1.1 do CEMADEN contra rajadas simultâneas, aplicando jitter nas retentativas
- * e circuit-breaker intra-tick para preservar o orçamento de wall-clock quando o host cai.
- */
 async function coletarLeiturasUfsEmLotes(params: {
   ufsAlvo: ReadonlyArray<string>;
   urlUfBase: string;
@@ -268,6 +309,7 @@ async function coletarLeiturasUfsEmLotes(params: {
   const separador = urlUfBase.includes("?") ? "&" : "?";
   const leiturasBrutas: Array<Record<string, unknown>> = [];
   const falhasUfDetalhes: string[] = [];
+  const ufsFalhasSet = new Set<string>();
   const ufsAbortadas: string[] = [];
   let circuitBreakerAcionado = false;
 
@@ -291,14 +333,16 @@ async function coletarLeiturasUfsEmLotes(params: {
       );
 
     if (todasFalhasTransporte) {
-      // Nenhuma resposta HTTP em todo o lote: host indisponível, aborta retentativas e lotes seguintes
       circuitBreakerAcionado = true;
       for (const { uf, resultado } of resultadosTentativa1) {
         if (!resultado.ok) {
           falhasUfDetalhes.push(`${uf} (${resultado.erro.message})`);
+          ufsFalhasSet.add(uf);
         }
       }
-      ufsAbortadas.push(...ufsAlvo.slice(i + lote.length));
+      const restantes = ufsAlvo.slice(i + lote.length);
+      ufsAbortadas.push(...restantes);
+      for (const ufRest of restantes) ufsFalhasSet.add(ufRest);
       break;
     }
 
@@ -313,6 +357,7 @@ async function coletarLeiturasUfsEmLotes(params: {
         pendentesRetentativa.push({ uf, ultimoErro: resultado.erro });
       } else {
         falhasUfDetalhes.push(`${uf} (${resultado.erro.message})`);
+        ufsFalhasSet.add(uf);
       }
     }
 
@@ -340,6 +385,7 @@ async function coletarLeiturasUfsEmLotes(params: {
             if (!resRetry.retentavel) break;
           }
           falhasUfDetalhes.push(`${uf} (${erroFinal.message})`);
+          ufsFalhasSet.add(uf);
         }),
       );
     }
@@ -350,7 +396,9 @@ async function coletarLeiturasUfsEmLotes(params: {
       i + lote.length < ufsAlvo.length
     ) {
       circuitBreakerAcionado = true;
-      ufsAbortadas.push(...ufsAlvo.slice(i + lote.length));
+      const restantes = ufsAlvo.slice(i + lote.length);
+      ufsAbortadas.push(...restantes);
+      for (const ufRest of restantes) ufsFalhasSet.add(ufRest);
       break;
     }
   }
@@ -358,6 +406,7 @@ async function coletarLeiturasUfsEmLotes(params: {
   return {
     leiturasBrutas,
     falhasUfDetalhes,
+    ufsFalhas: Array.from(ufsFalhasSet).sort(),
     ufsAbortadas,
     circuitBreakerAcionado,
   };
@@ -379,34 +428,19 @@ function hidratarMapaDoCache(
   return mapa;
 }
 
-function dentroDeAlgumaRegiao(
-  lat: number,
-  lon: number,
-  regioes: ReadonlyArray<RegiaoSinotica>,
-): boolean {
-  for (const r of regioes) {
-    if (
-      lat >= r.minLat - MARGEM_REGIAO_CADASTRO_GRAUS &&
-      lat <= r.maxLat + MARGEM_REGIAO_CADASTRO_GRAUS &&
-      lon >= r.minLon - MARGEM_REGIAO_CADASTRO_GRAUS &&
-      lon <= r.maxLon + MARGEM_REGIAO_CADASTRO_GRAUS
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
 /**
- * Coleta as leituras telemétricas de 10 min dos pluviômetros oficiais do CEMADEN nas UFs
- * descobertas automaticamente (todas as 27 UFs brasileiras) a partir do cache derivado de 24 h
- * de `311_24.json`, descartando estações inativas, defasadas (`> 75 min`) ou com ruído elétrico.
+ * Coleta as leituras telemétricas de 10 min de TODAS as 27 UFs brasileiras do CEMADEN
+ * (capturando todos os 9 acumulados `mm_10m` e `acc_1h..acc_96h`), utilizando o cache
+ * nacional derivado de 24 h de `311_24.json` e devolvendo também `cadastroCompletoNacional`
+ * (ativas + inativas) sempre que `311_24.json` é baixado.
  */
 export async function coletarPluviometrosCemadenAoVivo(
   picos: PicoCoordenada[],
   opcoes: OpcoesColetaCemaden = {},
 ): Promise<ColetaPluviometrosCemaden> {
-  if (picos.length === 0) return { validas: [], cadastradas: [] };
+  const ufsAlvo = opcoes.ufsAlvoOverride
+    ? [...opcoes.ufsAlvoOverride].map((u) => u.trim().toUpperCase()).sort()
+    : [...UFS_BRASIL_27];
 
   const urlCadastro = opcoes.urlCadastroJsonp ?? URL_CEMADEN_CADASTRO_JSONP;
   const urlUfBase = opcoes.urlLeiturasUfBase ?? URL_CEMADEN_LEITURAS_UF_BASE;
@@ -439,15 +473,14 @@ export async function coletarPluviometrosCemadenAoVivo(
 
   const cacheAnterior = opcoes.cacheCadastroAnterior ?? null;
   const cacheAnteriorUtilizavel = Boolean(
-    cacheAnterior &&
-      cacheAnterior.estacoes.length > 0 &&
-      cacheAnterior.ufs_alvo.length > 0,
+    cacheAnterior && cacheAnterior.estacoes.length > 0,
   );
   const idadeCacheMs =
     cacheAnterior && Number.isFinite(Date.parse(cacheAnterior.atualizado_em))
       ? agoraMs - Date.parse(cacheAnterior.atualizado_em)
       : Infinity;
   const cacheFresco =
+    !opcoes.forcarRenovacaoCadastro &&
     cacheAnteriorUtilizavel &&
     cacheAnterior!.hash_picos === hashPicos &&
     idadeCacheMs >= 0 &&
@@ -458,13 +491,12 @@ export async function coletarPluviometrosCemadenAoVivo(
       number,
       { latitude: number; longitude: number; uf: string; nomeEstacao: string }
     >;
-    let ufsAlvo: string[];
     let cacheCadastroAtualizado: CacheCadastroCemaden | undefined;
+    let cadastroCompletoNacional: EstacaoCadastroCemadenR2[] | undefined;
     let erroRenovacaoCadastro: string | null = null;
 
     if (cacheFresco) {
       coordsPorId = hidratarMapaDoCache(cacheAnterior!);
-      ufsAlvo = [...cacheAnterior!.ufs_alvo];
     } else {
       try {
         const respCad = await buscarCemadenComRetentativa(
@@ -477,37 +509,26 @@ export async function coletarPluviometrosCemadenAoVivo(
           "Cadastro CEMADEN",
         );
         const textoJsonp = (await respCad.text()).trim();
-        const todasEstacoes = extrairCadastroJsonp(textoJsonp);
-        const regioes = agruparRegioesSinoticas(picos);
+        const extraido = extrairCadastroJsonpCompleto(textoJsonp);
+        coordsPorId = extraido.ativasPorId;
+        cadastroCompletoNacional = extraido.todasEstacoes;
 
-        coordsPorId = new Map();
-        const ufsDescobertas = new Set<string>();
-        const tuplasFiltradas: TuplaEstacaoCemaden[] = [];
-
-        for (const [id, est] of todasEstacoes.entries()) {
-          if (!dentroDeAlgumaRegiao(est.latitude, est.longitude, regioes)) {
-            continue;
-          }
-          coordsPorId.set(id, est);
-          const ufLimpa = est.uf.trim().toUpperCase();
-          if (ufLimpa.length === 2) {
-            ufsDescobertas.add(ufLimpa);
-          }
-          tuplasFiltradas.push([
+        const tuplasAtivas: TuplaEstacaoCemaden[] = [];
+        for (const [id, est] of coordsPorId.entries()) {
+          tuplasAtivas.push([
             id,
             est.latitude,
             est.longitude,
-            ufLimpa,
+            est.uf.trim().toUpperCase(),
             est.nomeEstacao,
           ]);
         }
 
-        ufsAlvo = Array.from(ufsDescobertas).sort();
         cacheCadastroAtualizado = {
           atualizado_em: agora.toISOString(),
           hash_picos: hashPicos,
-          ufs_alvo: ufsAlvo,
-          estacoes: tuplasFiltradas,
+          ufs_alvo: [...ufsAlvo],
+          estacoes: tuplasAtivas,
         };
 
         // Alerta proativo no Sentry caso algum pico fique sem cobertura cadastral regional no CEMADEN
@@ -556,26 +577,18 @@ export async function coletarPluviometrosCemadenAoVivo(
         if (!cacheAnteriorUtilizavel) {
           throw erroCadastro;
         }
-        // Escape hatch autorizado: reutiliza cache anterior sem sobrescrevê-lo e sinaliza degradação parcial
+        // Contingência explícita: reutiliza cadastro anterior sem sobrescrevê-lo, mantendo sempre as 27 UFs
         coordsPorId = hidratarMapaDoCache(cacheAnterior!);
-        ufsAlvo = [...cacheAnterior!.ufs_alvo];
         erroRenovacaoCadastro = erroCadastro instanceof Error
           ? erroCadastro.message
           : String(erroCadastro);
       }
     }
 
-    if (ufsAlvo.length === 0) {
-      return {
-        validas: [],
-        cadastradas: [],
-        ...(cacheCadastroAtualizado ? { cacheCadastroAtualizado } : {}),
-      };
-    }
-
     const {
       leiturasBrutas,
       falhasUfDetalhes,
+      ufsFalhas,
       ufsAbortadas,
       circuitBreakerAcionado,
     } = await coletarLeiturasUfsEmLotes({
@@ -589,7 +602,7 @@ export async function coletarPluviometrosCemadenAoVivo(
       aleatorio,
     });
 
-    const totalUfsSemLeitura = falhasUfDetalhes.length + ufsAbortadas.length;
+    const totalUfsSemLeitura = ufsFalhas.length;
     const sufixoCircuitBreaker = circuitBreakerAcionado
       ? ufsAbortadas.length > 0
         ? ` (circuit-breaker acionado; ${ufsAbortadas.length} abortadas: ${
@@ -620,12 +633,17 @@ export async function coletarPluviometrosCemadenAoVivo(
       );
       if (instanteMs === null) continue;
       const idadeMinutos = (agoraMs - instanteMs) / 60000;
-      // Rejeita estações offline/congeladas (> 75 min) ou com relógio irreconciliável (> 45 min no futuro)
       if (idadeMinutos < -45 || idadeMinutos > 75) continue;
 
       const ult10m = lerMilimetrosValidos(item.ultimovalor, 50);
       const acc1h = lerMilimetrosValidos(item.acc1hr, 180);
+      const acc3h = lerMilimetrosValidos(item.acc3hr, 250);
+      const acc6h = lerMilimetrosValidos(item.acc6hr, 320);
+      const acc12h = lerMilimetrosValidos(item.acc12hr, 400);
       const acc24h = lerMilimetrosValidos(item.acc24hr, 450);
+      const acc48h = lerMilimetrosValidos(item.acc48hr, 650);
+      const acc72h = lerMilimetrosValidos(item.acc72hr, 800);
+      const acc96h = lerMilimetrosValidos(item.acc96hr, 950);
       if (ult10m === null) continue;
 
       const taxa10m = ult10m >= 0.2 ? ult10m * 6.0 : 0;
@@ -639,14 +657,20 @@ export async function coletarPluviometrosCemadenAoVivo(
         idEstacao: id,
         uf: String(item.uf ?? cad.uf),
         cidade: String(item.cidade ?? ""),
-        nomeEstacao: String(item.nomeestacao ?? ""),
+        nomeEstacao: String(item.nomeestacao ?? cad.nomeEstacao),
         latitude: cad.latitude,
         longitude: cad.longitude,
         mmHoraAoVivo: arredondar(mmHoraAoVivo, 2),
         ultimos10mMm: arredondar(ult10m, 2),
         acumulado1hMm: acc1h ?? 0,
         acumulado1hBrutoMm: acc1h,
+        acumulado3hMm: acc3h,
+        acumulado6hMm: acc6h,
+        acumulado12hMm: acc12h,
         acumulado24hMm: acc24h,
+        acumulado48hMm: acc48h,
+        acumulado72hMm: acc72h,
+        acumulado96hMm: acc96h,
         idadeMinutos: arredondar(idadeMinutos, 1),
         leituraEm: new Date(instanteMs).toISOString(),
       });
@@ -669,7 +693,10 @@ export async function coletarPluviometrosCemadenAoVivo(
     }
 
     if (avisosParciais.length > 0) {
-      saude?.registrarParcial("cemaden", `${resumo}; ${avisosParciais.join("; ")}`);
+      saude?.registrarParcial(
+        "cemaden",
+        `${resumo}; ${avisosParciais.join("; ")}`,
+      );
     } else {
       saude?.registrarSucesso("cemaden", resumo);
     }
@@ -679,21 +706,22 @@ export async function coletarPluviometrosCemadenAoVivo(
         idEstacao,
         ...cad,
       })),
+      ufsFalhas,
       ...(cacheCadastroAtualizado ? { cacheCadastroAtualizado } : {}),
+      ...(cadastroCompletoNacional ? { cadastroCompletoNacional } : {}),
     };
   } catch (erro) {
     saude?.registrarFalha("cemaden", erro);
     console.warn(
       `[atualizar-dados-dinamicos] Pluviômetros CEMADEN indisponíveis (${erro}).`,
     );
-    return { validas: [], cadastradas: null };
+    return { validas: [], cadastradas: null, ufsFalhas: [...ufsAlvo] };
   }
 }
 
 /**
  * Interpola por inverso do quadrado da distância (Shepard IDW, `raio <= 0,16° ≈ 17,5 km`)
  * a taxa real de chuva medida em solo pelos pluviômetros telemétricos próximos.
- * Estações secas (`0 mm/h`) entram no denominador para conter a mancha onde não chove.
  */
 export function interpolarChuvaPluviometrosCemaden(
   estacoes: ReadonlyArray<EstacaoPluviometricaCemaden>,
@@ -735,12 +763,25 @@ export function interpolarChuvaPluviometrosCemaden(
   return arredondar(idw * decaimentoBorda, 2);
 }
 
-function extrairCadastroJsonp(
-  texto: string,
-): Map<
-  number,
-  { latitude: number; longitude: number; uf: string; nomeEstacao: string }
-> {
+function extrairTextoOpcional(valor: unknown): string | null {
+  if (typeof valor !== "string") return null;
+  const limpo = valor.trim();
+  return limpo.length > 0 ? limpo : null;
+}
+
+function extrairInteiroOpcional(valor: unknown): number | null {
+  if (valor === null || valor === undefined || valor === "") return null;
+  const num = Number(valor);
+  return Number.isFinite(num) ? Math.trunc(num) : null;
+}
+
+function extrairCadastroJsonpCompleto(texto: string): {
+  ativasPorId: Map<
+    number,
+    { latitude: number; longitude: number; uf: string; nomeEstacao: string }
+  >;
+  todasEstacoes: EstacaoCadastroCemadenR2[];
+} {
   const ini = texto.indexOf("(");
   const fim = texto.lastIndexOf(")");
   const miolo = ini >= 0 && fim > ini ? texto.slice(ini + 1, fim) : texto;
@@ -749,33 +790,58 @@ function extrairCadastroJsonp(
   if (!Array.isArray(lista)) {
     throw new Error("Formato JSONP inesperado em 311_24.json");
   }
-  const mapa = new Map<
+  const ativasPorId = new Map<
     number,
     { latitude: number; longitude: number; uf: string; nomeEstacao: string }
   >();
+  const todasEstacoes: EstacaoCadastroCemadenR2[] = [];
+
   for (const e of lista) {
-    if (Number(e?.status ?? 0) !== 0) continue;
     const id = Number(e?.idestacao);
     const lat = Number(e?.latitude);
     const lon = Number(e?.longitude);
     if (
-      Number.isFinite(id) &&
-      Number.isFinite(lat) &&
-      Number.isFinite(lon) &&
-      lat >= -35 &&
-      lat <= 6 &&
-      lon >= -75 &&
-      lon <= -30
+      !Number.isFinite(id) ||
+      !Number.isFinite(lat) ||
+      !Number.isFinite(lon) ||
+      lat < -35 ||
+      lat > 6 ||
+      lon < -75 ||
+      lon > -30
     ) {
-      mapa.set(id, {
+      continue;
+    }
+    const status = Number.isFinite(Number(e?.status))
+      ? Math.trunc(Number(e.status))
+      : 0;
+    const uf = String(e?.uf ?? "").trim().toUpperCase();
+    const nomeEstacao = String(e?.nomeestacao ?? "").trim();
+
+    todasEstacoes.push({
+      idestacao: Math.trunc(id),
+      codestacao: extrairTextoOpcional(e?.codestacao),
+      nomeestacao: nomeEstacao,
+      uf,
+      cidade: extrairTextoOpcional(e?.cidade),
+      latitude: lat,
+      longitude: lon,
+      idtipoestacao: extrairInteiroOpcional(e?.idtipoestacao),
+      tipoestacao: extrairTextoOpcional(e?.tipoestacao),
+      status,
+    });
+
+    if (status === 0) {
+      ativasPorId.set(Math.trunc(id), {
         latitude: lat,
         longitude: lon,
-        uf: String(e?.uf ?? ""),
-        nomeEstacao: String(e?.nomeestacao ?? ""),
+        uf,
+        nomeEstacao,
       });
     }
   }
-  return mapa;
+
+  todasEstacoes.sort((a, b) => a.idestacao - b.idestacao);
+  return { ativasPorId, todasEstacoes };
 }
 
 /** Converte `"DD/MM/YY HH:mm"` (horário UTC retornado pelo `getJson2.php`) em epoch ms. */
@@ -798,9 +864,9 @@ function lerMilimetrosValidos(
   tetoSanidadeMm: number,
 ): number | null {
   if (valor === null || valor === undefined || valor === "-") return null;
-  const txt = String(valor).trim().replace(",", ".");
-  if (txt === "" || txt === "-") return null;
-  const n = Number(txt);
+  const texto = String(valor).trim().replace(",", ".");
+  if (texto.length === 0) return null;
+  const n = Number(texto);
   if (!Number.isFinite(n) || n < 0 || n > tetoSanidadeMm) return null;
-  return n;
+  return arredondar(n, 2);
 }

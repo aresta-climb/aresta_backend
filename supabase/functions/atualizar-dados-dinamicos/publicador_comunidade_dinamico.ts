@@ -224,7 +224,6 @@ function garantirEstadoPicoBase(
       checksum_sha256_previsao_publicado: "",
       atualizado_em: "",
       alertas_atualizados_em: "",
-      series_por_fonte: {},
       alertas_inmet: [],
     };
   }

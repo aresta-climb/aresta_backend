@@ -174,6 +174,8 @@ test(
 
     try {
       const saude = new RegistroSaudeFontes();
+      let resumoCapturado: import("../../../aresta_api/openapi/generated/ts/clima_dinamico.ts").ResumoBolhasIncendioR2 | null = null;
+      const agoraFixo = new Date("2026-12-26T15:00:00.000Z");
       const bolhas = await coletarIncendiosFlorestaisContornos(
         PICOS_MG,
         "CHAVE_TESTE_FIRMS",
@@ -181,6 +183,10 @@ test(
         saude,
         {
           urlBaseNasaFirms: `${base}/api/area/csv`,
+          agora: agoraFixo,
+          onResumoColetado: (r) => {
+            resumoCapturado = r;
+          },
         },
       );
 
@@ -194,6 +200,16 @@ test(
       assert.equal(bolhas.length, 1);
       // Potência deduplicada: max(18.0, 24.5) + 16.5 = 41.0 MW (sem somar 18.0 + 24.5!)
       assert.equal(bolhas[0].potencia_frp_mw, 41.0);
+      // Resumo v2 preserva confidence e coletado_em determinístico
+      assert.ok(resumoCapturado !== null);
+      const resumo = resumoCapturado as import("../../../aresta_api/openapi/generated/ts/clima_dinamico.ts").ResumoBolhasIncendioR2;
+      assert.equal(resumo.total_focos, 2);
+      assert.equal(resumo.fonte_satelite, "NASA_FIRMS_VIIRS_375M");
+      assert.equal(resumo.coletado_em, "2026-12-26T15:00:00.000Z");
+      assert.deepEqual(
+        resumo.focos.map((f) => f.confianca).sort(),
+        ["high", "nominal"],
+      );
     } finally {
       servidor.close();
     }
@@ -285,13 +301,19 @@ test(
     const base = `http://127.0.0.1:${(servidorTravado.address() as { port: number }).port}`;
     try {
       const saude = new RegistroSaudeFontes();
+      let chamouResumo = false;
       await assert.rejects(
         coletarIncendiosFlorestaisContornos(PICOS_MG, "", [], saude, {
           urlBaseInpe: `${base}/inpe`,
           timeoutMs: 60,
+          agora: new Date("2026-12-26T14:00:00.000Z"),
+          onResumoColetado: () => {
+            chamouResumo = true;
+          },
         }),
         /INPE BDQueimadas indisponível/,
       );
+      assert.equal(chamouResumo, false);
       assert.equal(saude.possuiFalha("inpe_bdqueimadas"), true);
     } finally {
       servidorTravado.close();

@@ -42,7 +42,16 @@ import { processarRequisicaoMidiaPerfil } from "../../cloudflare/app-links/src/s
 import { BucketR2MidiaFake } from "../../cloudflare/app-links/test/bucket_r2_midia_fake.ts";
 import {
   criarEstadoOrquestradorVazio,
+  lerEstadoCelulasClimaSupabase,
+  lerPontosCalibracaoPrivadosSupabase,
+  limparCelulasOrfasClimaSupabase,
+  ROTA_ESTADO_CELULAS_CLIMA,
+  ROTA_PONTOS_CALIBRACAO_PRIVADOS,
+  ROTA_RPC_LIMPAR_CELULAS_ORFAS,
+  ROTA_RPC_UPSERT_ESTADO_CELULAS,
+  upsertEstadoCelulasClimaSupabase,
 } from "../functions/atualizar-dados-dinamicos/cliente_estado_orquestrador.ts";
+import { gerarChaveCelula } from "../functions/atualizar-dados-dinamicos/grade_celulas_clima.ts";
 import {
   garantirLicencaDinamicoPublicada,
   limparPicosComunidadeConfirmados,
@@ -1198,6 +1207,321 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
       `Esperava 404 PT404 pós-purga, recebeu ${resCancelarPosPurga.status}: ${corpoPosPurga}`,
     );
     assertStringIncludes(corpoPosPurga, "PT404");
+
+    // -------------------------------------------------------------------------
+    // 7. Data Lake Climático v2 (PEA-0040): RLS estrito, CHECK das 7 fontes,
+    //    RPCs granulares, rejeição de lista vazia e backfill SQL no Postgres real
+    // -------------------------------------------------------------------------
+    // 7a. anon e authenticated bloqueados em estado_celulas_clima e pontos_calibracao_privados
+    for (
+      const rotaPrivada of [
+        ROTA_ESTADO_CELULAS_CLIMA,
+        ROTA_PONTOS_CALIBRACAO_PRIVADOS,
+      ]
+    ) {
+      const resAnon = await fetch(`${supabaseUrl}${rotaPrivada}?select=*`, {
+        headers: { apikey: chavePublicavel, Accept: "application/json" },
+      });
+      await resAnon.body?.cancel();
+      assert(
+        resAnon.status === 401 || resAnon.status === 403,
+        `Esperava 401/403 para anon em ${rotaPrivada}, recebeu ${resAnon.status}`,
+      );
+
+      const resAuth = await fetch(`${supabaseUrl}${rotaPrivada}?select=*`, {
+        headers: headersUsuario(usuarioA.accessToken),
+      });
+      await resAuth.body?.cancel();
+      assert(
+        resAuth.status === 401 || resAuth.status === 403,
+        `Esperava 401/403 para authenticated em ${rotaPrivada}, recebeu ${resAuth.status}`,
+      );
+    }
+
+    // 7b. anon bloqueado nas RPCs upsert_estado_celulas_clima e limpar_celulas_orfas_clima
+    for (
+      const rpcPrivada of [
+        ROTA_RPC_UPSERT_ESTADO_CELULAS,
+        ROTA_RPC_LIMPAR_CELULAS_ORFAS,
+      ]
+    ) {
+      const resRpcAnon = await fetch(`${supabaseUrl}${rpcPrivada}`, {
+        method: "POST",
+        headers: { apikey: chavePublicavel, "Content-Type": "application/json" },
+        body: "{}",
+      });
+      await resRpcAnon.body?.cancel();
+      assert(
+        resRpcAnon.status === 401 || resRpcAnon.status === 403,
+        `Esperava 401/403 para anon em ${rpcPrivada}, recebeu ${resRpcAnon.status}`,
+      );
+    }
+
+    // 7c. service_role grava via upsert_estado_celulas_clima (com DISTINCT ON), lê e limpa órfãs
+    const serieSmoke = {
+      fonte_id: "open_meteo_gfs",
+      nome_fonte: "NOAA GFS Seamless",
+      coletado_em: "2026-12-26T12:00:00.000Z",
+      rodada_modelo_utc: "",
+      inicio_utc: "2026-12-26T12:00:00Z",
+      passo_horas: 1,
+      horizonte_horas: 1,
+      resolucao_nativa_horas: 1,
+      temp_c: [24.0],
+    };
+    const totalUpsert = await upsertEstadoCelulasClimaSupabase(
+      supabaseUrl,
+      chaveSecreta,
+      [
+        {
+          fonte_id: "open_meteo_gfs",
+          celula_id: "g0.25:-19.250,-43.500",
+          grade_graus: 0.25,
+          latitude_celula: -19.25,
+          longitude_celula: -43.5,
+          altitude_modelo_m: 1050,
+          rodada_modelo_utc: null,
+          serie_120h: serieSmoke,
+        },
+        {
+          fonte_id: "open_meteo_gfs",
+          celula_id: "g0.25:-19.250,-43.500", // duplicata resolvida por DISTINCT ON
+          grade_graus: 0.25,
+          latitude_celula: -19.25,
+          longitude_celula: -43.5,
+          altitude_modelo_m: 1080,
+          rodada_modelo_utc: null,
+          serie_120h: serieSmoke,
+        },
+        {
+          fonte_id: "open_meteo_gfs",
+          celula_id: "g0.25:-20.000,-44.000", // órfã para limpeza
+          grade_graus: 0.25,
+          latitude_celula: -20.0,
+          longitude_celula: -44.0,
+          altitude_modelo_m: null,
+          rodada_modelo_utc: null,
+          serie_120h: serieSmoke,
+        },
+      ],
+    );
+    assertEquals(totalUpsert, 2);
+
+    const celulasLidas = await lerEstadoCelulasClimaSupabase(
+      supabaseUrl,
+      chaveSecreta,
+    );
+    assertEquals(
+      celulasLidas.open_meteo_gfs["g0.25:-19.250,-43.500"].altitude_modelo_m,
+      1080,
+    );
+    assertEquals(
+      celulasLidas.open_meteo_gfs["g0.25:-20.000,-44.000"].altitude_modelo_m,
+      null,
+    );
+
+    // CHECK rejeita weathernext_3 no Postgres real
+    const resCheckWn = await executarSqlPsql(
+      dbUrl,
+      `INSERT INTO public.estado_celulas_clima (fonte_id, celula_id, grade_graus, latitude_celula, longitude_celula, serie_120h)
+       VALUES ('weathernext_3', 'g0.1:-19.300,-43.600', 0.1, -19.3, -43.6, '{}'::jsonb);`,
+    );
+    assertEquals(resCheckWn.sucesso, false);
+
+    // limpar_celulas_orfas_clima rejeita array vazio no Postgres real e remove apenas a órfã quando válido
+    const resLimparVazio = await fetch(
+      `${supabaseUrl}${ROTA_RPC_LIMPAR_CELULAS_ORFAS}`,
+      {
+        method: "POST",
+        headers: {
+          apikey: chaveSecreta,
+          Authorization: `Bearer ${chaveSecreta}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          p_fonte_id: "open_meteo_gfs",
+          p_celulas_validas: [],
+        }),
+      },
+    );
+    await resLimparVazio.body?.cancel();
+    assert(resLimparVazio.status >= 400);
+
+    const removidasOrfas = await limparCelulasOrfasClimaSupabase(
+      supabaseUrl,
+      chaveSecreta,
+      "open_meteo_gfs",
+      ["g0.25:-19.250,-43.500"],
+    );
+    assertEquals(removidasOrfas, 1);
+
+    // pontos_calibracao_privados legível apenas via service_role e preserva buffer_historico_clima_diario (etapa diferida)
+    const resInsCal = await executarSqlPsql(
+      dbUrl,
+      `INSERT INTO public.pontos_calibracao_privados (ponto_id, rotulo, tipo, uf, latitude, longitude, altitude_m, estacao_cemaden_id)
+       VALUES ('smoke_cemaden_bh', 'Smoke BH', 'estacao_cemaden', 'MG', -19.85, -43.97, 850, 3064)
+       ON CONFLICT (ponto_id) DO NOTHING;`,
+    );
+    assert(resInsCal.sucesso, `Falha ao inserir ponto de calibração smoke: ${resInsCal.stderr}`);
+    const pontosCalLidos = await lerPontosCalibracaoPrivadosSupabase(
+      supabaseUrl,
+      chaveSecreta,
+    );
+    assert(pontosCalLidos.some((p) => p.ponto_id === "smoke_cemaden_bh"));
+
+    const resBufferPreservado = await executarSqlPsql(
+      dbUrl,
+      "SELECT to_regclass('public.buffer_historico_clima_diario') IS NOT NULL;",
+    );
+    assert(resBufferPreservado.sucesso);
+    assertEquals(resBufferPreservado.stdout, "t");
+
+    // 7d. Backfill SQL real v1 -> v2 no PostgreSQL (idempotência da migration,
+    //     paridade exata de celula_id com calcularCelulaGrade inclusive perto de zero,
+    //     vitória do maior coletado_em, altitude_modelo_m = NULL, exclusão de weathernext_3,
+    //     remoção de series_por_fonte em estado_picos e reset de cache_met_norway_por_pico)
+    const celGfsEsperada = gerarChaveCelula(0.125, -19.30, -43.55);
+    assertEquals(
+      celGfsEsperada,
+      gerarChaveCelula(0.125, -19.31, -43.54),
+    );
+    const celMetZeroEsperada = gerarChaveCelula(0.09, -0.04, -0.04);
+    assertEquals(celMetZeroEsperada, "g0.09:0.000,0.000");
+
+    const resPrepBackfill = await executarSqlPsql(
+      dbUrl,
+      `TRUNCATE TABLE public.estado_celulas_clima;
+       INSERT INTO public.buffer_historico_clima_diario (data_utc, picos_coordenadas)
+       VALUES (
+         '2026-12-25',
+         '[
+           {"pico_id": "br_mg_a", "latitude": -19.30, "longitude": -43.55},
+           {"pico_id": "br_mg_b", "latitude": -19.31, "longitude": -43.54},
+           {"pico_id": "br_ap_zero", "latitude": -0.04, "longitude": -0.04}
+         ]'::jsonb
+       )
+       ON CONFLICT (data_utc) DO UPDATE SET picos_coordenadas = EXCLUDED.picos_coordenadas;
+
+       INSERT INTO public.estado_orquestrador_clima (chave, estado_picos, cache_met_norway_por_pico)
+       VALUES (
+         'principal',
+         '{
+           "br_mg_a": {
+             "atualizado_em": "2026-12-26T06:00:00Z",
+             "checksum_sha256_previsao_publicado": "chk-a",
+             "series_por_fonte": {
+               "open_meteo_gfs": {
+                 "fonte_id": "open_meteo_gfs",
+                 "nome_fonte": "NOAA GFS Seamless",
+                 "coletado_em": "2026-12-26T06:00:00Z",
+                 "rodada_modelo_utc": "",
+                 "inicio_utc": "2026-12-26T06:00:00Z",
+                 "passo_horas": 1,
+                 "horizonte_horas": 1,
+                 "resolucao_nativa_horas": 1,
+                 "temp_c": [21.0]
+               },
+               "weathernext_3": {
+                 "fonte_id": "weathernext_3",
+                 "coletado_em": "2026-12-26T06:00:00Z",
+                 "temp_c": [99.0]
+               }
+             }
+           },
+           "br_mg_b": {
+             "atualizado_em": "2026-12-26T12:00:00Z",
+             "checksum_sha256_previsao_publicado": "chk-b",
+             "series_por_fonte": {
+               "open_meteo_gfs": {
+                 "fonte_id": "open_meteo_gfs",
+                 "nome_fonte": "NOAA GFS Seamless",
+                 "coletado_em": "2026-12-26T12:00:00Z",
+                 "rodada_modelo_utc": "",
+                 "inicio_utc": "2026-12-26T12:00:00Z",
+                 "passo_horas": 1,
+                 "horizonte_horas": 1,
+                 "resolucao_nativa_horas": 1,
+                 "temp_c": [26.5]
+               }
+             }
+           },
+           "br_ap_zero": {
+             "atualizado_em": "2026-12-26T12:00:00Z",
+             "checksum_sha256_previsao_publicado": "chk-z",
+             "series_por_fonte": {
+               "met_norway": {
+                 "fonte_id": "met_norway",
+                 "nome_fonte": "MET Norway Locationforecast",
+                 "coletado_em": "2026-12-26T12:00:00Z",
+                 "rodada_modelo_utc": "2026-12-26T11:30:00Z",
+                 "inicio_utc": "2026-12-26T12:00:00Z",
+                 "passo_horas": 1,
+                 "horizonte_horas": 1,
+                 "resolucao_nativa_horas": 1,
+                 "temp_c": [30.0]
+               }
+             }
+           }
+         }'::jsonb,
+         '{"br_mg_a": {"expires_em": "2026-12-26T15:00:00Z"}}'::jsonb
+       )
+       ON CONFLICT (chave) DO UPDATE SET
+         estado_picos = EXCLUDED.estado_picos,
+         cache_met_norway_por_pico = EXCLUDED.cache_met_norway_por_pico;`,
+    );
+    assert(
+      resPrepBackfill.sucesso,
+      `Falha ao preparar cenário de backfill PEA-0040: ${resPrepBackfill.stderr}`,
+    );
+
+    const caminhoMigracaoPea0040 = new URL(
+      "../migrations/20261226000000_datalake_v2_estado_celulas_e_calibracao.sql",
+      import.meta.url,
+    ).pathname.replace(/^\/([A-Za-z]:)/, "$1");
+    const sqlMigracaoPea0040 = await Deno.readTextFile(caminhoMigracaoPea0040);
+    const resExecBackfill = await executarSqlPsql(dbUrl, sqlMigracaoPea0040);
+    assert(
+      resExecBackfill.sucesso,
+      `Reexecução da migration PEA-0040 (backfill real) falhou: ${resExecBackfill.stderr}`,
+    );
+
+    const celulasPosBackfill = await lerEstadoCelulasClimaSupabase(
+      supabaseUrl,
+      chaveSecreta,
+    );
+    // 1. Paridade exata de celula_id, vitória do maior coletado_em (26.5°C) e altitude_modelo_m = NULL
+    const serieGfsBackfill = celulasPosBackfill.open_meteo_gfs?.[celGfsEsperada];
+    assert(serieGfsBackfill, `Esperava célula ${celGfsEsperada} populada pelo backfill SQL`);
+    assertEquals(serieGfsBackfill.altitude_modelo_m, null);
+    assertEquals(serieGfsBackfill.coletado_em, "2026-12-26T12:00:00Z");
+    assertEquals(serieGfsBackfill.temp_c, [26.5]);
+
+    // 2. Coordenada negativa perto de zero (-0.04, -0.04) normalizada sem -0.000
+    const serieMetZeroBackfill = celulasPosBackfill.met_norway?.[celMetZeroEsperada];
+    assert(
+      serieMetZeroBackfill,
+      `Esperava célula ${celMetZeroEsperada} sem -0.000 no backfill SQL`,
+    );
+    assertEquals(serieMetZeroBackfill.altitude_modelo_m, null);
+    assertEquals(serieMetZeroBackfill.temp_c, [30.0]);
+
+    // 3. Exclusão de weathernext_3, remoção de series_por_fonte e reset de cache_met_norway_por_pico
+    assertEquals(
+      (celulasPosBackfill as Record<string, unknown>).weathernext_3,
+      undefined,
+    );
+    const resPosOrq = await executarSqlPsql(
+      dbUrl,
+      `SELECT
+         (estado_picos->'br_mg_a' ? 'series_por_fonte') AS tem_a,
+         (estado_picos->'br_mg_b' ? 'series_por_fonte') AS tem_b,
+         (estado_picos->'br_mg_a'->>'checksum_sha256_previsao_publicado') AS chk_a,
+         cache_met_norway_por_pico::text AS cache_met
+       FROM public.estado_orquestrador_clima
+       WHERE chave = 'principal';`,
+    );
+    assert(resPosOrq.sucesso, `Falha ao inspecionar estado_orquestrador_clima pós-backfill: ${resPosOrq.stderr}`);
+    assertEquals(resPosOrq.stdout.trim(), "f|f|chk-a|{}");
   } finally {
     acWorker.abort();
     acS3R2.abort();

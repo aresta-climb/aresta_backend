@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
 // SPDX-License-Identifier: MPL-2.0
 
+import type { ResumoBolhasIncendioR2 } from "../../../aresta_api/openapi/generated/ts/clima_dinamico.ts";
 import {
   agruparRegioesSinoticas,
   arredondar,
@@ -37,13 +38,18 @@ export interface OpcoesColetaIncendios {
   urlBaseNasaFirms?: string;
   urlBaseInpe?: string;
   timeoutMs?: number;
+  /** Relógio injetável para cálculo determinístico das datas UTC consultadas no INPE e `coletado_em`. */
+  agora?: Date;
+  /** Callback opcional acionado exclusivamente quando a medição orbital concluiu sem falha total. */
+  onResumoColetado?: (resumo: ResumoBolhasIncendioR2) => void;
 }
 
-interface FocoCalorSatelite {
+export interface FocoCalorSatelite {
   lat: number;
   lon: number;
   frpMw: number;
   fonte: string;
+  confianca: string | null;
 }
 
 /**
@@ -64,6 +70,7 @@ export async function coletarIncendiosFlorestaisContornos(
   let usarInpe = true;
 
   const timeoutMs = opcoes.timeoutMs ?? TIMEOUT_INCENDIOS_PADRAO_MS;
+  const agora = opcoes.agora ?? new Date();
 
   if (chaveNasaFirms.length > 0) {
     try {
@@ -90,12 +97,24 @@ export async function coletarIncendiosFlorestaisContornos(
       saude,
       opcoes.urlBaseInpe ?? URL_INPE_FOCOS_DIARIO_BR,
       timeoutMs,
+      agora,
     );
   }
 
   const focos = focosBrutos.filter(
     (f) => !pontoSobChuvaAtiva(f.lon, f.lat, bolhasChuvaAtivas),
   );
+  opcoes.onResumoColetado?.({
+    total_focos: focos.length,
+    fonte_satelite: fontePrimaria,
+    coletado_em: agora.toISOString(),
+    focos: focos.map((f) => ({
+      lat: arredondar(f.lat, 4),
+      lon: arredondar(f.lon, 4),
+      frp_mw: arredondar(f.frpMw, 1),
+      confianca: f.confianca,
+    })),
+  });
   if (focos.length === 0) return [];
 
   const visitados = new Uint8Array(focos.length);
@@ -376,8 +395,8 @@ async function buscarFocosInpeBdQueimadas(
   saude?: RegistroSaudeFontes,
   urlBaseInpe = URL_INPE_FOCOS_DIARIO_BR,
   timeoutMs: number = TIMEOUT_INCENDIOS_PADRAO_MS,
+  agora: Date = new Date(),
 ): Promise<FocoCalorSatelite[]> {
-  const agora = new Date();
   const datasUtc = [agora];
   if (agora.getUTCHours() < 12) {
     datasUtc.push(new Date(agora.getTime() - 86400 * 1000));
@@ -472,11 +491,14 @@ export function extrairFocosDeCsv(
     const lon = Number(cols[iLon]);
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
 
+    let confianca: string | null = null;
     if (iConf >= 0 && iConf < cols.length) {
-      const conf = cols[iConf].trim().toLowerCase();
+      const confOriginal = cols[iConf].trim();
+      const conf = confOriginal.toLowerCase();
       if (conf === "l" || conf === "low") continue;
       const confNum = Number(conf);
       if (Number.isFinite(confNum) && conf.length > 0 && confNum < 50) continue;
+      if (confOriginal.length > 0) confianca = confOriginal;
     }
 
     if (iIndustrial >= 0 && iIndustrial < cols.length) {
@@ -516,7 +538,7 @@ export function extrairFocosDeCsv(
       }
     }
 
-    saida.push({ lat, lon, frpMw, fonte });
+    saida.push({ lat, lon, frpMw, fonte, confianca });
   }
   return deduplicarFocosPorCelula650m(saida);
 }
