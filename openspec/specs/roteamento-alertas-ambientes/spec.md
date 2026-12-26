@@ -164,3 +164,14 @@ O sistema SHALL proteger a sincronização bidirecional de fechamento (`issues.c
 #### Scenario: Fechamento concluído da única Issue aberta resolve a Issue no Sentry normalmente
 - **WHEN** um humano fechar a única Issue aberta no GitHub vinculada a um `ID_SENTRY` com `state_reason` diferente de `not_planned` e `duplicate` (como `completed` ou `null`)
 - **THEN** o sistema SHALL marcar a Issue correspondente como `resolved` no Sentry
+
+### Requirement: Roteamento de projeto Sentry do Painel Aresta e do Worker `painel-api`
+O classificador determinístico de ocorrências do Sentry (`resolverRepositorioPorServicoSentry`) SHALL mapear ocorrências do projeto frontend `aresta-painel` para `aresta-climb/aresta_painel` e ocorrências do serviço backend `painel-api` / `aresta-painel-api` para `aresta-climb/aresta_backend`, preservando o comportamento Fail-Fast para identificadores desconhecidos.
+
+#### Scenario: Evento do projeto `aresta-painel` roteia para `aresta-climb/aresta_painel`
+- **WHEN** `resolverRepositorioPorServicoSentry` recebe `"aresta-painel"` ou `"aresta_painel"`
+- **THEN** o classificador SHALL retornar `"aresta-climb/aresta_painel"`
+
+#### Scenario: Evento do serviço `painel-api` ou `aresta-painel-api` roteia para `aresta-climb/aresta_backend`
+- **WHEN** `resolverRepositorioPorServicoSentry` recebe `"painel-api"` ou `"aresta-painel-api"`
+- **THEN** o classificador SHALL retornar `"aresta-climb/aresta_backend"`

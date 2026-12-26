@@ -17,6 +17,7 @@ flowchart TD
   DSP -->|"Socket Docker\n(sem escrita)"| HOST["Host Linux + Docker"]
   MON -->|"HEAD 5 min (frescor <= 30 min)"| CDN["CDN Dinâmica\ndinamico.arestaclimb.com"]
   MON -->|"Check-ins 5 min + Alertas\npor transição / 6h"| SENTRY["Sentry + Sentry Crons"]
+  MON -->|"POST 5 min autenticado\n(opcional via token)"| PAINEL["Painel Aresta\npainel.arestaclimb.com"]
 ```
 
 ## Serviços e Orçamento de Memória

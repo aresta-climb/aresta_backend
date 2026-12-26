@@ -1,0 +1,486 @@
+// SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
+// SPDX-License-Identifier: MPL-2.0
+
+import { assertEquals, assertRejects } from "@std/assert";
+import {
+  ROTA_INGERIR_METRICAS_VM_GCP,
+  ROTA_LISTAR_CONTAS_PAINEL,
+  ROTA_OBTER_ERROS_SENTRY,
+  ROTA_OBTER_ROBOTS_TXT_PAINEL,
+  ROTA_OBTER_SAUDE_BACKENDS,
+  ROTA_OBTER_SAUDE_PAINEL_API,
+  ROTA_OBTER_SESSAO_PAINEL,
+  ROTA_SALVAR_CONTA_PAINEL,
+} from "../../../aresta_api/openapi/generated/ts/painel.ts";
+import { RelatorSentryFake } from "../../../supabase/functions/compartilhado/relator_sentry_fake.ts";
+import { RelatorSentryCronsFake } from "../../../supabase/functions/compartilhado/sentry_crons_fake.ts";
+import { ClienteSentryApiFake } from "../src/cliente_sentry_api_fake.ts";
+import { ClienteSupabasePainelFake } from "../src/cliente_supabase_painel_fake.ts";
+import { BucketR2PainelFake } from "../src/repositorio_logs_r2_fake.ts";
+import {
+  type AmbientePainelApi,
+  executarCronUptimePainel,
+  processarRequisicaoPainel,
+} from "../src/roteador_painel.ts";
+
+function criarAmbienteTeste(): {
+  env: AmbientePainelApi;
+  supabase: ClienteSupabasePainelFake;
+  r2: BucketR2PainelFake;
+  sentryApi: ClienteSentryApiFake;
+  relatorSentry: RelatorSentryFake;
+  relatorCrons: RelatorSentryCronsFake;
+} {
+  const supabase = new ClienteSupabasePainelFake();
+  const r2 = new BucketR2PainelFake();
+  const sentryApi = new ClienteSentryApiFake();
+  const relatorSentry = new RelatorSentryFake();
+  const relatorCrons = new RelatorSentryCronsFake();
+
+  const env: AmbientePainelApi = {
+    SENTRY_DSN: "https://chave@o1.ingest.sentry.io/999",
+    SENTRY_ORG_SLUG: "aresta-climb",
+    SENTRY_ENVIRONMENT: "producao",
+    PAINEL_INGESTAO_VM_TOKEN: "token-vm-super-secreto",
+    CLIMA_HISTORICO_BUCKET: r2,
+    clienteSupabase: supabase,
+    clienteSentryApi: sentryApi,
+    relatorSentry,
+    relatorSentryCrons: relatorCrons,
+    fetchSondas: () => Promise.resolve(new Response("ok", { status: 200 })),
+    agora: () => new Date("2026-12-26T00:10:00Z"),
+  };
+
+  return { env, supabase, r2, sentryApi, relatorSentry, relatorCrons };
+}
+
+Deno.test("roteador_painel: /robots.txt, /health, 404, 405 e cabecalhos anti-indexacao", async () => {
+  const { env } = criarAmbienteTeste();
+
+  const resRobots = await processarRequisicaoPainel(
+    new Request(`https://painel.arestaclimb.com${ROTA_OBTER_ROBOTS_TXT_PAINEL}`),
+    env,
+  );
+  assertEquals(resRobots.status, 200);
+  assertEquals(await resRobots.text(), "User-agent: *\nDisallow: /\n");
+  assertEquals(resRobots.headers.get("X-Robots-Tag"), "noindex, nofollow, noarchive");
+
+  const resHealth = await processarRequisicaoPainel(
+    new Request(`https://painel.arestaclimb.com${ROTA_OBTER_SAUDE_PAINEL_API}`),
+    env,
+  );
+  assertEquals(resHealth.status, 200);
+  assertEquals(resHealth.headers.get("Cache-Control"), "no-store");
+  assertEquals((await resHealth.json()).ok, true);
+
+  const res404 = await processarRequisicaoPainel(
+    new Request("https://painel.arestaclimb.com/rota-desconhecida"),
+    env,
+  );
+  assertEquals(res404.status, 404);
+
+  const res405 = await processarRequisicaoPainel(
+    new Request(`https://painel.arestaclimb.com${ROTA_OBTER_SESSAO_PAINEL}`, {
+      method: "POST",
+    }),
+    env,
+  );
+  assertEquals(res405.status, 405);
+});
+
+Deno.test("roteador_painel: aplica fail-closed em /sessao, RBAC estrito (admin/dev/autor_croqui) e reporta erros 502 ao Sentry", async () => {
+  const { env, supabase, sentryApi, relatorSentry } = criarAmbienteTeste();
+
+  // Sem token -> 401
+  const semAuth = await processarRequisicaoPainel(
+    new Request(`https://painel.arestaclimb.com${ROTA_OBTER_SESSAO_PAINEL}`),
+    env,
+  );
+  assertEquals(semAuth.status, 401);
+
+  // Usuário autenticado sem papel -> sessao autorizado=false e 403 nas demais rotas
+  supabase.registrarUsuarioAuth("jwt-sem-papel", {
+    userId: "u-sem-papel",
+    email: "visitante@arestaclimb.com",
+    emailConfirmado: true,
+  });
+  const resSessaoNegada = await processarRequisicaoPainel(
+    new Request(`https://painel.arestaclimb.com${ROTA_OBTER_SESSAO_PAINEL}`, {
+      headers: { Authorization: "Bearer jwt-sem-papel" },
+    }),
+    env,
+  );
+  assertEquals(resSessaoNegada.status, 200);
+  assertEquals(await resSessaoNegada.json(), {
+    autenticado: true,
+    autorizado: false,
+    papel: null,
+    croquis_permitidos: [],
+    email: "visitante@arestaclimb.com",
+  });
+
+  const res403SemPapel = await processarRequisicaoPainel(
+    new Request(`https://painel.arestaclimb.com${ROTA_OBTER_SAUDE_BACKENDS}`, {
+      headers: { Authorization: "Bearer jwt-sem-papel" },
+    }),
+    env,
+  );
+  assertEquals(res403SemPapel.status, 403);
+
+  // Conta dev pode ler /saude/backends e /erros/sentry, mas recebe 403 em /admin/contas
+  await supabase.salvarContaPainel("u-boot", {
+    email: "dev@arestaclimb.com",
+    papel: "dev",
+    croquis_permitidos: [],
+  });
+  supabase.registrarUsuarioAuth("jwt-dev", {
+    userId: "u-dev",
+    email: "dev@arestaclimb.com",
+    emailConfirmado: true,
+  });
+
+  const resDevAdmin = await processarRequisicaoPainel(
+    new Request(`https://painel.arestaclimb.com${ROTA_LISTAR_CONTAS_PAINEL}`, {
+      headers: { Authorization: "Bearer jwt-dev" },
+    }),
+    env,
+  );
+  assertEquals(resDevAdmin.status, 403);
+
+  // Intervalo > 90 dias -> 400
+  const res400Periodo = await processarRequisicaoPainel(
+    new Request(
+      `https://painel.arestaclimb.com${ROTA_OBTER_SAUDE_BACKENDS}?inicio=2026-01-01&fim=2026-12-26`,
+      { headers: { Authorization: "Bearer jwt-dev" } },
+    ),
+    env,
+  );
+  assertEquals(res400Periodo.status, 400);
+
+  // Falha na Sentry API -> 502 + reporte obrigatório no Sentry
+  sentryApi.erroForcado = "Sentry indisponivel 503";
+  const res502Sentry = await processarRequisicaoPainel(
+    new Request(`https://painel.arestaclimb.com${ROTA_OBTER_ERROS_SENTRY}?ambiente=producao`, {
+      headers: { Authorization: "Bearer jwt-dev" },
+    }),
+    env,
+  );
+  assertEquals(res502Sentry.status, 502);
+  assertEquals(relatorSentry.eventos.length, 1);
+
+  // Ambiente inválido -> 400
+  sentryApi.erroForcado = null;
+  const res400Amb = await processarRequisicaoPainel(
+    new Request(`https://painel.arestaclimb.com${ROTA_OBTER_ERROS_SENTRY}?ambiente=invalido`, {
+      headers: { Authorization: "Bearer jwt-dev" },
+    }),
+    env,
+  );
+  assertEquals(res400Amb.status, 400);
+});
+
+Deno.test("roteador_painel: ingestao VM GCP exige token valido, valida payload e aceita HTTP 202", async () => {
+  const { env } = criarAmbienteTeste();
+
+  const resSemToken = await processarRequisicaoPainel(
+    new Request(`https://painel.arestaclimb.com${ROTA_INGERIR_METRICAS_VM_GCP}`, {
+      method: "POST",
+      body: "{}",
+    }),
+    env,
+  );
+  assertEquals(resSemToken.status, 401);
+
+  const resPayloadInvalido = await processarRequisicaoPainel(
+    new Request(`https://painel.arestaclimb.com${ROTA_INGERIR_METRICAS_VM_GCP}`, {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer token-vm-super-secreto",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ ram_pct: "invalido" }),
+    }),
+    env,
+  );
+  assertEquals(resPayloadInvalido.status, 400);
+
+  const res202 = await processarRequisicaoPainel(
+    new Request(`https://painel.arestaclimb.com${ROTA_INGERIR_METRICAS_VM_GCP}`, {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer token-vm-super-secreto",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        ram_pct: 51.2,
+        disco_pct: 48.0,
+        load_1m: 0.4,
+        load_5m: 0.35,
+        load_15m: 0.3,
+        containers_saudaveis: 5,
+        containers_degradados: [],
+      }),
+    }),
+    env,
+  );
+  assertEquals(res202.status, 202);
+  const corpo202 = await res202.json();
+  assertEquals(corpo202.aceito, true);
+  assertEquals(corpo202.chave_r2, "logs_saude/vm_gcp/ano=2026/mes=12/vm_gcp_2026-12-26.ndjson");
+});
+
+Deno.test("roteador_painel: PUT /admin/contas rejeita payload malformado com HTTP 400", async () => {
+  const { env, supabase } = criarAmbienteTeste();
+  await supabase.salvarContaPainel("u-boot", {
+    email: "admin@arestaclimb.com",
+    papel: "admin",
+    croquis_permitidos: [],
+  });
+  supabase.registrarUsuarioAuth("jwt-admin", {
+    userId: "u-admin",
+    email: "admin@arestaclimb.com",
+    emailConfirmado: true,
+  });
+
+  const res400 = await processarRequisicaoPainel(
+    new Request(`https://painel.arestaclimb.com${ROTA_SALVAR_CONTA_PAINEL}`, {
+      method: "PUT",
+      headers: {
+        Authorization: "Bearer jwt-admin",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ email: "x@y.com", papel: "superadmin", croquis_permitidos: [] }),
+    }),
+    env,
+  );
+  assertEquals(res400.status, 400);
+});
+
+Deno.test("roteador_painel: executarCronUptimePainel envia Sentry Crons in_progress->ok e reporta erro com check-in error em falha R2", async () => {
+  const { env, r2, relatorSentry, relatorCrons } = criarAmbienteTeste();
+
+  await executarCronUptimePainel(env);
+  assertEquals(relatorCrons.checkIns.map((c) => c.status), ["in_progress", "ok"]);
+  assertEquals(relatorCrons.checkIns[0].monitorSlug, "aresta-painel-uptime-cron");
+
+  // Falha no R2 -> reporta ao Sentry, envia check-in error e relança exceção (Fail-Fast)
+  r2.falharProximaOperacao = "Falha R2 simulada";
+  await assertRejects(
+    () => executarCronUptimePainel(env),
+    Error,
+    "Falha R2 simulada",
+  );
+  assertEquals(relatorSentry.eventos.length, 1);
+  assertEquals(
+    relatorCrons.checkIns[relatorCrons.checkIns.length - 1].status,
+    "error",
+  );
+});
+
+Deno.test("roteador_painel: valida erros de configuracao, metodos 405, payloads invalidos, containers degradados e fallback null de banco_supabase", async () => {
+  const { env, supabase, relatorSentry } = criarAmbienteTeste();
+  await supabase.salvarContaPainel("u-boot", {
+    email: "admin@arestaclimb.com",
+    papel: "admin",
+    croquis_permitidos: [],
+  });
+  supabase.registrarUsuarioAuth("jwt-admin", {
+    userId: "u-admin",
+    email: "admin@arestaclimb.com",
+    emailConfirmado: true,
+  });
+
+  // Métodos HTTP não permitidos (405) em todas as rotas
+  for (const [rota, metodo] of [
+    [ROTA_OBTER_ROBOTS_TXT_PAINEL, "POST"],
+    [ROTA_OBTER_SAUDE_PAINEL_API, "POST"],
+    [ROTA_INGERIR_METRICAS_VM_GCP, "GET"],
+    [ROTA_LISTAR_CONTAS_PAINEL, "DELETE"],
+    ["/api/v1/painel/admin/contas/c-1", "GET"],
+    [ROTA_OBTER_SAUDE_BACKENDS, "POST"],
+    [ROTA_OBTER_ERROS_SENTRY, "POST"],
+  ]) {
+    const r = await processarRequisicaoPainel(
+      new Request(`https://painel.arestaclimb.com${rota}`, { method: metodo }),
+      env,
+    );
+    assertEquals(r.status, 405);
+  }
+
+  // Token JWT inválido (401) e conta_id com barra extra (400)
+  const rTokenInv = await processarRequisicaoPainel(
+    new Request(`https://painel.arestaclimb.com${ROTA_OBTER_SESSAO_PAINEL}`, {
+      headers: { Authorization: "Bearer jwt-desconhecido" },
+    }),
+    env,
+  );
+  assertEquals(rTokenInv.status, 401);
+
+  const rContaInv = await processarRequisicaoPainel(
+    new Request("https://painel.arestaclimb.com/api/v1/painel/admin/contas/nao-eh-uuid", {
+      method: "DELETE",
+      headers: { Authorization: "Bearer jwt-admin" },
+    }),
+    env,
+  );
+  assertEquals(rContaInv.status, 400);
+
+  const rUriMalformado = await processarRequisicaoPainel(
+    new Request("https://painel.arestaclimb.com/api/v1/painel/admin/contas/%ZZ", {
+      method: "DELETE",
+      headers: { Authorization: "Bearer jwt-admin" },
+    }),
+    env,
+  );
+  assertEquals(rUriMalformado.status, 400);
+
+  const rDeleteSemAuth = await processarRequisicaoPainel(
+    new Request(
+      "https://painel.arestaclimb.com/api/v1/painel/admin/contas/00000000-0000-4000-8000-000000000001",
+      {
+        method: "DELETE",
+      },
+    ),
+    env,
+  );
+  assertEquals(rDeleteSemAuth.status, 401);
+
+  // servico malformado em GET /erros/sentry -> HTTP 400 sem gerar alerta Sentry
+  const rServicoInv = await processarRequisicaoPainel(
+    new Request(
+      `https://painel.arestaclimb.com${ROTA_OBTER_ERROS_SENTRY}?servico=bad%20query`,
+      { headers: { Authorization: "Bearer jwt-admin" } },
+    ),
+    env,
+  );
+  assertEquals(rServicoInv.status, 400);
+
+  // Payloads inválidos em PUT /admin/contas (JSON quebrado, email vazio, croquis não array, ativo não boolean)
+  for (const corpo of ["{invalido", JSON.stringify({ email: "", papel: "dev", croquis_permitidos: [] }), JSON.stringify({ email: "a@b.com", papel: "dev", croquis_permitidos: "nao-array" }), JSON.stringify({ email: "a@b.com", papel: "dev", croquis_permitidos: [], ativo: "sim" })]) {
+    const r = await processarRequisicaoPainel(
+      new Request(`https://painel.arestaclimb.com${ROTA_SALVAR_CONTA_PAINEL}`, {
+        method: "PUT",
+        headers: { Authorization: "Bearer jwt-admin", "Content-Type": "application/json" },
+        body: corpo,
+      }),
+      env,
+    );
+    assertEquals(r.status, 400);
+  }
+
+  // VM GCP com payload inválido (não-objeto, containers_degradados não array, item inválido) e válido com degradados
+  for (const corpo of [
+    "null",
+    JSON.stringify({ ram_pct: 101, disco_pct: 10, load_1m: 0, load_5m: 0, load_15m: 0, containers_saudaveis: 1, containers_degradados: [] }),
+    JSON.stringify({ ram_pct: 10, disco_pct: 10, ts: "2026-99-99T00:00:00Z", load_1m: 0, load_5m: 0, load_15m: 0, containers_saudaveis: 1, containers_degradados: [] }),
+    JSON.stringify({ ram_pct: 10, disco_pct: 10, load_1m: 0, load_5m: 0, load_15m: 0, containers_saudaveis: 1, containers_degradados: "x" }),
+    JSON.stringify({ ram_pct: 10, disco_pct: 10, load_1m: 0, load_5m: 0, load_15m: 0, containers_saudaveis: 1, containers_degradados: [null] }),
+    JSON.stringify({ ram_pct: 10, disco_pct: 10, load_1m: 0, load_5m: 0, load_15m: 0, containers_saudaveis: 1, containers_degradados: [{ nome: 123, estado: "exited" }] }),
+  ]) {
+    const r = await processarRequisicaoPainel(
+      new Request(`https://painel.arestaclimb.com${ROTA_INGERIR_METRICAS_VM_GCP}`, {
+        method: "POST",
+        headers: { Authorization: "Bearer token-vm-super-secreto", "Content-Type": "application/json" },
+        body: corpo,
+      }),
+      env,
+    );
+    assertEquals(r.status, 400);
+  }
+
+  const rVmDegradado = await processarRequisicaoPainel(
+    new Request(`https://painel.arestaclimb.com${ROTA_INGERIR_METRICAS_VM_GCP}`, {
+      method: "POST",
+      headers: { Authorization: "Bearer token-vm-super-secreto", "Content-Type": "application/json" },
+      body: JSON.stringify({
+        ram_pct: 88,
+        disco_pct: 70,
+        load_1m: 1,
+        load_5m: 1.5,
+        load_15m: 1.2,
+        containers_saudaveis: 4,
+        containers_degradados: [
+          { nome: "waha", estado: "exited", detalhe: "OOMKilled" },
+          { nome: "ntfy", estado: "restarting" },
+        ],
+      }),
+    }),
+    env,
+  );
+  assertEquals(rVmDegradado.status, 202);
+
+  // Falha no snapshot do banco durante GET /saude/backends -> banco_supabase: null + evento no Sentry
+  supabase.erroForcadoSnapshot = "Snapshot timeout";
+  const rSaudeSemBanco = await processarRequisicaoPainel(
+    new Request(`https://painel.arestaclimb.com${ROTA_OBTER_SAUDE_BACKENDS}`, {
+      headers: { Authorization: "Bearer jwt-admin" },
+    }),
+    env,
+  );
+  assertEquals(rSaudeSemBanco.status, 200);
+  assertEquals((await rSaudeSemBanco.json()).banco_supabase, null);
+  assertEquals(relatorSentry.eventos.length, 1);
+
+  // Erros de configuração Fail-Fast (sem Supabase, sem R2, sem Sentry API token) -> 502
+  const rSemSupa = await processarRequisicaoPainel(
+    new Request(`https://painel.arestaclimb.com${ROTA_OBTER_SESSAO_PAINEL}`, {
+      headers: { Authorization: "Bearer qualquer" },
+    }),
+    { SENTRY_DSN: env.SENTRY_DSN, relatorSentry },
+  );
+  assertEquals(rSemSupa.status, 502);
+
+  const rSemR2 = await processarRequisicaoPainel(
+    new Request(`https://painel.arestaclimb.com${ROTA_OBTER_SAUDE_BACKENDS}`, {
+      headers: { Authorization: "Bearer jwt-admin" },
+    }),
+    { ...env, CLIMA_HISTORICO_BUCKET: undefined },
+  );
+  assertEquals(rSemR2.status, 502);
+
+  const rSemSentryToken = await processarRequisicaoPainel(
+    new Request(`https://painel.arestaclimb.com${ROTA_OBTER_ERROS_SENTRY}`, {
+      headers: { Authorization: "Bearer jwt-admin" },
+    }),
+    { ...env, clienteSentryApi: undefined, SENTRY_API_TOKEN: undefined },
+  );
+  assertEquals(rSemSentryToken.status, 502);
+
+  // Instanciação default via env vars (sem injeções) exercita fábricas HTTP reais com fetch fail-fast
+  const rFabricasHttp = await processarRequisicaoPainel(
+    new Request(`https://painel.arestaclimb.com${ROTA_OBTER_SESSAO_PAINEL}`, {
+      headers: { Authorization: "Bearer jwt-invalido" },
+    }),
+    {
+      SUPABASE_URL: "http://127.0.0.1:1",
+      SUPABASE_PUBLISHABLE_KEY: "sb_publishable_x",
+      SUPABASE_SECRET_KEY: "sb_secret_x",
+      SENTRY_DSN: env.SENTRY_DSN,
+      relatorSentry,
+    },
+  );
+  assertEquals(rFabricasHttp.status, 502);
+
+  // Instanciação default do ClienteSentryApiHttp via SENTRY_API_TOKEN + fetchSentry local
+  const rSentryHttp = await processarRequisicaoPainel(
+    new Request(`https://painel.arestaclimb.com${ROTA_OBTER_ERROS_SENTRY}`, {
+      headers: { Authorization: "Bearer jwt-admin" },
+    }),
+    {
+      ...env,
+      clienteSentryApi: undefined,
+      SENTRY_API_TOKEN: "token-sentry-teste",
+      fetchSentry: (entrada) => {
+        const u = String(entrada);
+        if (u.endsWith("/projects/")) {
+          return Promise.resolve(new Response(JSON.stringify([{ id: "1", slug: "aresta-backend" }]), { status: 200 }));
+        }
+        if (u.includes("/stats_v2/")) {
+          return Promise.resolve(new Response(JSON.stringify({ intervals: [], groups: [] }), { status: 200 }));
+        }
+        return Promise.resolve(new Response(JSON.stringify([]), { status: 200 }));
+      },
+    },
+  );
+  assertEquals(rSentryHttp.status, 200);
+});

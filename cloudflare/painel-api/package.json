@@ -1,0 +1,19 @@
+{
+  "name": "aresta-painel-api",
+  "version": "1.0.0",
+  "description": "API privada BFF do Painel Unificado de Observabilidade, Métricas de Croquis e Explorador de Dados do ecossistema Aresta Climb (PEA-0044).",
+  "main": "src/index.ts",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "deno test -A --config ../../supabase/functions/deno.json test/"
+  },
+  "author": "Aresta Climb Contributors",
+  "license": "MPL-2.0",
+  "devDependencies": {
+    "wrangler": "^4.177.0"
+  },
+  "dependencies": {
+    "@sentry/cloudflare": "^11.29.0"
+  }
+}

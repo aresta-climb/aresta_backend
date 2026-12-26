@@ -73,6 +73,7 @@ jobs:
           - cemaden-proxy
           - feedback
           - fixalog
+          - painel-api
           - previa
 
     steps:
@@ -164,7 +165,8 @@ jobs:
           SUPABASE_DB_URL="$DB_URL" \
             deno test -A --config supabase/functions/deno.json \
               supabase/tests/smoke_exclusao_conta_docker_test.ts \
-              supabase/tests/auditoria_seguranca_postgres_docker_test.ts
+              supabase/tests/auditoria_seguranca_postgres_docker_test.ts \
+              supabase/tests/smoke_rbac_painel_docker_test.ts
 
       - name: Encerrar Supabase Local
         if: always()
