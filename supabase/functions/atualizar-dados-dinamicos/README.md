@@ -5,7 +5,7 @@ Orquestrador declarativo único dos dados dinâmicos (clima + camada comunitári
 ## Responsabilidades
 
 1. **Medições em tempo real (`MEDICAO_TEMPO_REAL`)**:
-   - `cemaden` (`9 min`): coleta nacional em todas as **27 UFs brasileiras** (`UFS_BRASIL_27`) preservando todos os **9 acumulados** (`mm_10m`, `acc_1h..acc_96h`, `null` para ausências), cache nacional de 24 h de `311_24.json` (`public.cache_cadastro_cemaden`, marcador `nacional-v2`), snapshot diário completo do cadastro (ativas + inativas) em `v2/observacoes/cemaden_cadastro/`, coleta em lotes de concorrência limitada (`3` UFs) com *jitter* e *circuit-breaker* intra-tick, e fechamento diário de chuva observada em `historico_chuva_picos` (`PEA-0015`, estritamente livre de modelos de previsão).
+   - `cemaden` (`9 min`): coleta nacional em todas as **27 UFs brasileiras** (`UFS_BRASIL_27`) preservando todos os **9 acumulados** (`mm_10m`, `acc_1h..acc_96h`, `null` para ausências), cache nacional de 24 h de `311_24.json` (`public.cache_cadastro_cemaden`, marcador `nacional-v2`), snapshot diário completo do cadastro (ativas + inativas) em `v2/observacoes/cemaden_cadastro/`, suporte opcional ao Cloudflare Worker `aresta-cemaden-proxy` (`CEMADEN_PROXY_URL` + `CEMADEN_PROXY_TOKEN`) em 3 lotes de 9 UFs com fallback direto explícito reportado ao Sentry (resolvendo instabilidades de DNS `SERVFAIL` no `dns02.cemaden.gov.br`), coleta direta em lotes de concorrência limitada (`3` UFs) com *jitter* e *circuit-breaker* intra-tick, e fechamento diário de chuva observada em `historico_chuva_picos` (`PEA-0015`, estritamente livre de modelos de previsão).
    - `rainviewer` (`9 min`): mosaico Doppler `z=7` + máscara de cobertura `z=5` com pré-filtragem espacial de estações CEMADEN (`± 0,20°` por região), vetor de deslocamento medido entre quadros e amostragem pontual de tiles ausentes para `pontos_calibracao_privados` (`v2/calibracao/observacoes/tempo_real/`, sem criar bolhas públicas nem fabricar `coberto: false` em falha total/backoff).
    - `nasa_firms_inpe` (`58 min`): focos de incêndio orbitais preservando `confianca` (`string | null`) e gravando `bolhas_incendio_resumo: null` no Data Lake v2 quando o tick não mede ou falha.
 2. **Medição com atraso (`MEDICAO_COM_ATRASO`)**:
@@ -48,6 +48,8 @@ Orquestrador declarativo único dos dados dinâmicos (clima + camada comunitári
 | `NASA_FIRMS_MAP_KEY` | Não | — | Chave NASA FIRMS VIIRS (sem ela usa INPE diretamente) |
 | `OPEN_METEO_PROXY_URL` | Não | — | URL do proxy reverso dedicado na VM GCP (fallback direto ao `api.open-meteo.com` se falhar) |
 | `OPEN_METEO_PROXY_TOKEN` | Não | — | Token Bearer enviado ao proxy dedicado na VM GCP |
+| `CEMADEN_PROXY_URL` | Não | — | URL base do Cloudflare Worker `aresta-cemaden-proxy` (`https://cemaden-proxy.arestaclimb.com`), usado em 3 lotes de 9 UFs + cadastro em streaming (fallback direto reportado ao Sentry se o proxy falhar) |
+| `CEMADEN_PROXY_TOKEN` | Não | — | Token Bearer enviado ao Cloudflare Worker `aresta-cemaden-proxy` |
 | `GCP_WEATHERNEXT_SA_JSON` | Não (isolado) | — | JSON da chave da Service Account GCP (`aresta-clima`) para consultas BigQuery do WeatherNext 3 (`PEA-0035`) |
 | `GCP_WEATHERNEXT_PROJECT_ID` | Não | `app-escalada-croquis` | Projeto GCP que executa os jobs BigQuery do WeatherNext 3 |
 | `GCP_WEATHERNEXT_DATASET` | Não | `weathernext_3` | Linked dataset Analytics Hub do WeatherNext 3 no BigQuery |
