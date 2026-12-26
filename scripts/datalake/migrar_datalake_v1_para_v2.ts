@@ -191,7 +191,15 @@ function mesclarSnapshotsCemaden(
   };
 }
 
-async function descomprimirGzipJson<T>(bytes: Uint8Array): Promise<T> {
+async function descomprimirGzipJson<T>(
+  bytes: Uint8Array,
+  chaveContexto: string,
+): Promise<T> {
+  if (bytes.byteLength < 2 || bytes[0] !== 0x1f || bytes[1] !== 0x8b) {
+    throw new Error(
+      `Objeto '${chaveContexto}' sem cabeçalho gzip válido (0x1f 0x8b; recebido ${bytes.byteLength} bytes).`,
+    );
+  }
   const buf = await new Response(
     new Blob([new Uint8Array(bytes)]).stream().pipeThrough(
       new DecompressionStream("gzip"),
@@ -426,11 +434,17 @@ export async function migrarDataLakeV1ParaV2(
       }
       payloadsV1Brutos.set(obj.chave, bytes);
       if (obj.chave.startsWith("v1/previsoes/")) {
-        const dec = await descomprimirGzipJson<ArquivoDiarioPrevisoesR2>(bytes);
+        const dec = await descomprimirGzipJson<ArquivoDiarioPrevisoesR2>(
+          bytes,
+          obj.chave,
+        );
         registrarCoords(dec.data_utc, dec.picos_coordenadas);
         previsoesDecodificadas.push({ origem: obj.chave, arquivo: dec });
       } else {
-        const dec = await descomprimirGzipJson<ArquivoDiarioObservacoesR2>(bytes);
+        const dec = await descomprimirGzipJson<ArquivoDiarioObservacoesR2>(
+          bytes,
+          obj.chave,
+        );
         registrarCoords(dec.data_utc, dec.picos_coordenadas);
         observacoesDecodificadas.push({ origem: obj.chave, arquivo: dec });
       }
@@ -790,7 +804,7 @@ export async function migrarDataLakeV1ParaV2(
       if (existenteBytes) {
         const existenteJson = await descomprimirGzipJson<
           { migrado_de_v1?: boolean }
-        >(existenteBytes);
+        >(existenteBytes, item.chave);
         if (existenteJson.migrado_de_v1 !== true) {
           chavesNativasPreservadas.add(item.chave);
           continue;
@@ -823,6 +837,7 @@ export async function migrarDataLakeV1ParaV2(
       }
       const dec = await descomprimirGzipJson<Record<string, unknown>>(
         bytesLidos,
+        item.chave,
       );
       if (dec.versao_schema !== VERSAO_SCHEMA_DATALAKE_R2) {
         throw new Error(

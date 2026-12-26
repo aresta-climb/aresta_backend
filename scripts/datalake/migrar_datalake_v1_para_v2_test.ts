@@ -673,6 +673,33 @@ Deno.test("migrar_datalake_v1_para_v2 (Fail-Fast colisões/auditoria + CLI Sentr
     );
   }
 
+  // 2b. Objeto v1 sem cabeçalho gzip válido (ex.: JSON descomprimido) -> erro claro citando a chave
+  {
+    const r2 = new ClienteR2DataLakeFake();
+    const drive = new ClienteGoogleDriveFake();
+    const raiz = await drive.criarPastaRaiz("aresta-clima-historico");
+    const ch = "v1/previsoes/ano=2026/mes=12/dia=20/previsoes_2026-12-20.json.gz";
+    await r2.publicarObjeto({
+      bucket: BUCKET,
+      chave: ch,
+      corpo: new TextEncoder().encode('{"versao_schema":1}'),
+      contentType: "application/gzip",
+    });
+    await assertRejects(
+      () =>
+        migrarDataLakeV1ParaV2({
+          clienteR2: r2,
+          clienteDrive: drive,
+          bucketHistorico: BUCKET,
+          pastaRaizDriveId: raiz.id,
+          relatorSentry: sentry,
+          dsnSentry: "https://pub@o1.ingest.sentry.io/1",
+        }),
+      Error,
+      "sem cabeçalho gzip válido",
+    );
+  }
+
   // 3. Colisão de ticks tempo_real e quadros PARDIG na mesma origem -> Fail-Fast
   for (const tipoColisao of ["tempo_real", "pardig"] as const) {
     const r2 = new ClienteR2DataLakeFake();

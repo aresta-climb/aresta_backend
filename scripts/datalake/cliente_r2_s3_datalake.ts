@@ -247,9 +247,15 @@ export class ClienteR2DataLakeSigV4 implements InterfaceClienteR2DataLake {
   ): Promise<Uint8Array | null> {
     const caminhoCanonico = codificarCaminhoRfc3986(bucket, chave);
     const { url, headers } = await this.assinarGet(caminhoCanonico);
+    // Accept-Encoding: identity desativa auto-descompressão do Deno fetch para objetos
+    // armazenados no R2 com metadado Content-Encoding: gzip (ex.: arquivos v1/*.json.gz),
+    // preservando os bytes brutos exatos armazenados no bucket.
     const resp = await this.fetchFn(url, {
       method: "GET",
-      headers,
+      headers: {
+        ...headers,
+        "Accept-Encoding": "identity",
+      },
       signal: AbortSignal.timeout(this.timeoutMs),
     });
     if (resp.status === 404) {

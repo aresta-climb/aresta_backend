@@ -3,11 +3,13 @@
 
 import { assert, assertEquals, assertRejects } from "@std/assert";
 import http from "node:http";
+import { comprimirJsonGzip } from "../../supabase/functions/atualizar-dados-dinamicos/arquivador_datalake_r2.ts";
 import { ClienteR2DataLakeSigV4 } from "./cliente_r2_s3_datalake.ts";
 
-Deno.test("cliente_r2_s3_datalake: pagina ListObjectsV2 via ContinuationToken com RFC 3986, decodifica XML, baixa (404 -> null), publica e remove", async () => {
+Deno.test("cliente_r2_s3_datalake: pagina ListObjectsV2 via ContinuationToken com RFC 3986, decodifica XML, baixa (404 -> null e .json.gz bruto com Content-Encoding: gzip), publica e remove", async () => {
   const queriesRecebidas: string[] = [];
   const authRecebidas: string[] = [];
+  const acceptEncodingRecebidos: Array<string | undefined> = [];
   const objetos = new Map<string, Uint8Array>();
 
   const servidor = http.createServer(async (req, res) => {
@@ -56,9 +58,22 @@ Deno.test("cliente_r2_s3_datalake: pagina ListObjectsV2 via ContinuationToken co
     }
 
     if (req.method === "GET") {
+      acceptEncodingRecebidos.push(
+        typeof req.headers["accept-encoding"] === "string"
+          ? req.headers["accept-encoding"]
+          : undefined,
+      );
       const encontrado = objetos.get(u.pathname);
       if (!encontrado) {
         res.writeHead(404).end();
+        return;
+      }
+      // Simula R2 retornando metadado Content-Encoding: gzip em objetos .json.gz (ex.: v1/ e início v2/)
+      if (u.pathname.endsWith(".json.gz")) {
+        res.writeHead(200, {
+          "content-type": "application/gzip",
+          "content-encoding": "gzip",
+        }).end(encontrado);
         return;
       }
       res.writeHead(200).end(encontrado);
@@ -118,6 +133,24 @@ Deno.test("cliente_r2_s3_datalake: pagina ListObjectsV2 via ContinuationToken co
       "v2/meta/estado.json",
     );
     assertEquals(new TextDecoder().decode(baixado!), '{"ok":true}');
+
+    // Objeto .json.gz servido pelo R2 com Content-Encoding: gzip deve voltar em gzip bruto (0x1f 0x8b) sem auto-descompressão do fetch!
+    const gzOriginal = await comprimirJsonGzip({ versao: 1, ok: true });
+    await cliente.publicarObjeto({
+      bucket: "aresta-clima-historico",
+      chave: "v1/previsoes/ano=2026/mes=12/dia=10/previsoes_2026-12-10.json.gz",
+      corpo: gzOriginal,
+      contentType: "application/gzip",
+    });
+    const gzBaixado = await cliente.baixarObjeto(
+      "aresta-clima-historico",
+      "v1/previsoes/ano=2026/mes=12/dia=10/previsoes_2026-12-10.json.gz",
+    );
+    assertEquals(gzBaixado, gzOriginal);
+    assertEquals(gzBaixado![0], 0x1f);
+    assertEquals(gzBaixado![1], 0x8b);
+    assert(acceptEncodingRecebidos.every((h) => h === "identity"));
+
     assertEquals(
       await cliente.baixarObjeto("aresta-clima-historico", "v2/ausente.json"),
       null,

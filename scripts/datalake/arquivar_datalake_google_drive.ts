@@ -388,6 +388,15 @@ export async function arquivarDataLakeParaGoogleDrive(
                   `Objeto listado '${chave}' não encontrado durante empacotamento de ${dataUtc}.`,
                 );
               }
+              if (
+                chave.endsWith(".gz") &&
+                (conteudo.byteLength < 2 || conteudo[0] !== 0x1f ||
+                  conteudo[1] !== 0x8b)
+              ) {
+                throw new Error(
+                  `Objeto '${chave}' sem cabeçalho gzip válido (0x1f 0x8b); empacotamento abortado para evitar arquivo descomprimido no .tar.`,
+                );
+              }
               return { caminho: chave, conteudo };
             },
           );
