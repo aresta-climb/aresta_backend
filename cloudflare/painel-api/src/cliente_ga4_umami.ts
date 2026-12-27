@@ -35,7 +35,7 @@ import {
   ProvedorTokenGoogle,
 } from "./autenticacao_google.ts";
 import type { CacheVolatilPainel } from "./cliente_sentry_api.ts";
-import { formatarDataUtc } from "./seguranca.ts";
+import { formatarDataUtc, removerBarrasFinais } from "./seguranca.ts";
 
 export interface ParametrosConsultaAnalyticsInterno {
   inicio: string;
@@ -350,9 +350,8 @@ export class ClienteGa4UmamiHttp implements InterfaceClienteAnalyticsPainel {
     this.propertyIdGa4 = opcoes.propertyIdGa4.trim();
     this.serviceAccountJson = opcoes.serviceAccountJson?.trim() || undefined;
     this.oauthFallback = opcoes.oauthFallback;
-    this.umamiBaseUrl = (opcoes.umamiBaseUrl?.trim() || URL_UMAMI_PADRAO).replace(
-      /\/+$/,
-      "",
+    this.umamiBaseUrl = removerBarrasFinais(
+      opcoes.umamiBaseUrl?.trim() || URL_UMAMI_PADRAO,
     );
     this.umamiWebsiteId = opcoes.umamiWebsiteId?.trim() || undefined;
     this.umamiApiToken = opcoes.umamiApiToken?.trim() || undefined;
@@ -504,13 +503,13 @@ export class ClienteGa4UmamiHttp implements InterfaceClienteAnalyticsPainel {
       return resposta;
     } catch (erro: unknown) {
       await this.reportarSentry(erro, "ga4_panorama");
-      const mensagem = erro instanceof Error ? erro.message : String(erro);
       return {
         inicio: params.inicio,
         fim: params.fim,
         historico_normalizado: params.normalizarHistorico,
         latencia_pendente_cadastro_ga4: false,
-        fonte_ga4_indisponivel: mensagem,
+        fonte_ga4_indisponivel:
+          "Falha ao consultar dados do Google Analytics 4. Detalhes registrados no Sentry.",
         umami_web: resultadoUmami.dados,
         umami_erro: resultadoUmami.erro,
         escaladores_ativos: scorecardNulo(),
@@ -652,14 +651,14 @@ export class ClienteGa4UmamiHttp implements InterfaceClienteAnalyticsPainel {
       return resposta;
     } catch (erro: unknown) {
       await this.reportarSentry(erro, "ga4_croqui");
-      const mensagem = erro instanceof Error ? erro.message : String(erro);
       return {
         croqui_id: croquiId,
         nome_croqui: nomeCroqui,
         inicio: params.inicio,
         fim: params.fim,
         historico_normalizado: params.normalizarHistorico,
-        fonte_ga4_indisponivel: mensagem,
+        fonte_ga4_indisponivel:
+          "Falha ao consultar dados do Google Analytics 4. Detalhes registrados no Sentry.",
         escaladores_no_pico: scorecardNulo(),
         tempo_engajamento_medio_segundos: scorecardNulo(),
         acoes_por_visita: scorecardNulo(),
@@ -1038,7 +1037,8 @@ export class ClienteGa4UmamiHttp implements InterfaceClienteAnalyticsPainel {
       await this.reportarSentry(erro, "umami_web");
       return {
         dados: null,
-        erro: (erro as Error).message,
+        erro:
+          "Falha ao consultar métricas do Umami Web. Detalhes registrados no Sentry.",
       };
     }
   }

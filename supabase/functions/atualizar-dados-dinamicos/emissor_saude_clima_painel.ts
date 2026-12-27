@@ -151,10 +151,10 @@ export async function enviarSaudeClimaPainel(
     };
   }
 
-  const urlBase = (opcoes.urlBase?.trim() || URL_SERVIDOR_PADRAO).replace(
-    /\/+$/,
-    "",
-  );
+  let urlBase = opcoes.urlBase?.trim() || URL_SERVIDOR_PADRAO;
+  while (urlBase.endsWith("/")) {
+    urlBase = urlBase.slice(0, -1);
+  }
   const urlDestino = `${urlBase}${ROTA_INGERIR_SAUDE_CLIMA}`;
   const fetchFn = opcoes.fetchFn ?? fetch;
   const timeoutMs = opcoes.timeoutMs ?? TIMEOUT_INGESTAO_SAUDE_CLIMA_MS;

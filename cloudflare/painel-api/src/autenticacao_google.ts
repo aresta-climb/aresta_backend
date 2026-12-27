@@ -40,7 +40,11 @@ function codificarBase64UrlBytes(bytes: Uint8Array): string {
   for (const b of bytes) {
     binario += String.fromCharCode(b);
   }
-  return btoa(binario).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  let codificado = btoa(binario).replace(/\+/g, "-").replace(/\//g, "_");
+  while (codificado.endsWith("=")) {
+    codificado = codificado.slice(0, -1);
+  }
+  return codificado;
 }
 
 function codificarBase64UrlJson(valor: unknown): string {

@@ -12,7 +12,10 @@ import type {
 } from "../../../aresta_api/openapi/generated/ts/painel.ts";
 import { ErroDominioPainel } from "./cliente_supabase_painel.ts";
 import type { BucketR2Compativel } from "./repositorio_logs_r2.ts";
-import { CABECALHOS_SEGURANCA_PAINEL } from "./seguranca.ts";
+import {
+  CABECALHOS_SEGURANCA_PAINEL,
+  removerBarrasFinais,
+} from "./seguranca.ts";
 
 export type NomeBucketDadosAbertos = "serving" | "dinamico";
 
@@ -87,7 +90,7 @@ function extrairNomePasta(prefixoCompleto: string, prefixoPai: string): string {
   const relativo = prefixoCompleto.startsWith(prefixoPai)
     ? prefixoCompleto.slice(prefixoPai.length)
     : prefixoCompleto;
-  return relativo.replace(/\/+$/, "");
+  return removerBarrasFinais(relativo);
 }
 
 /** Valida o cursor de paginação opcional (sem caracteres de controle nem tamanho excessivo). */
