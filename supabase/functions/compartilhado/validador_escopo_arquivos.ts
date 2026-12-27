@@ -6,6 +6,24 @@ export interface ResultadoValidacaoEscopo {
   arquivosForaDoEscopo: string[];
 }
 
+function ehCaminhoValidoEmDatabase(caminhoBruto: string): boolean {
+  if (!caminhoBruto || /[\u0000-\u001f\u007f]/.test(caminhoBruto)) {
+    return false;
+  }
+  const normalizado = caminhoBruto.replace(/\\/g, "/").trim();
+  if (!normalizado.startsWith("database/") || normalizado.endsWith("/")) {
+    return false;
+  }
+  if (normalizado.includes("//")) {
+    return false;
+  }
+  const segmentos = normalizado.split("/");
+  if (segmentos.length < 2) {
+    return false;
+  }
+  return segmentos.every((seg) => seg.length > 0 && seg !== "." && seg !== "..");
+}
+
 export function validarEscopoArquivos(caminhosArquivos: string[]): ResultadoValidacaoEscopo {
   if (!caminhosArquivos || caminhosArquivos.length === 0) {
     return {
@@ -17,8 +35,7 @@ export function validarEscopoArquivos(caminhosArquivos: string[]): ResultadoVali
   const arquivosForaDoEscopo: string[] = [];
 
   for (const caminho of caminhosArquivos) {
-    const caminhoNormalizado = caminho.replace(/\\/g, "/").trim();
-    if (!caminhoNormalizado.startsWith("database/")) {
+    if (!ehCaminhoValidoEmDatabase(caminho)) {
       arquivosForaDoEscopo.push(caminho);
     }
   }

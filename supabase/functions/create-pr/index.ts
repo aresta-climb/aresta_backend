@@ -81,7 +81,7 @@ export async function processarRequisicaoCreatePr(
       contexto?.relatorSentry,
     );
     return new Response(
-      JSON.stringify({ erro: `Erro interno no servidor: ${erro?.message || erro}` }),
+      JSON.stringify({ erro: "Erro interno ao processar abertura de Pull Request." }),
       {
         status: 500,
         headers: {

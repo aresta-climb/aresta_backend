@@ -333,10 +333,10 @@ Deno.test("create-pr: reporta ao Sentry em branch ausente (404), falha 502 ao in
   assertEquals(relatorFake.eventos.length, 1);
   githubFake.forcarErroCompare = null;
 
-  // 3. Exceção inesperada ao criar PR -> 500 + Sentry
+  // 3. Exceção inesperada ao criar PR -> 500 sanitizado (sem vazar detalhe interno) + Sentry
   relatorFake.limpar();
   githubFake.registrarBranch("edicao-ausente-1", ["database/croqui/croqui.yaml"]);
-  githubFake.forcarErroCreatePr = new Error("Falha inesperada na API do GitHub");
+  githubFake.forcarErroCreatePr = new Error("DETALHE_INTERNO_GITHUB_TOKEN");
   const res500 = await processarRequisicaoCreatePr(
     new Request("http://localhost/create-pr", {
       method: "POST",
@@ -346,6 +346,8 @@ Deno.test("create-pr: reporta ao Sentry em branch ausente (404), falha 502 ao in
     contexto,
   );
   assertEquals(res500.status, 500);
+  const corpo500 = await res500.json();
+  assertEquals(String(corpo500.erro).includes("DETALHE_INTERNO_GITHUB_TOKEN"), false);
   assertEquals(relatorFake.eventos.length, 1);
   assertEquals(relatorFake.eventos[0].servico, "supabase-create-pr");
   githubFake.forcarErroCreatePr = null;

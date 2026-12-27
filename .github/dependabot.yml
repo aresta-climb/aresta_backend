@@ -1,0 +1,36 @@
+# SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
+# SPDX-License-Identifier: MPL-2.0
+
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(ci)"
+
+  - package-ecosystem: "docker"
+    directory: "/gcp/vm-servicos"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(gcp)"
+
+  - package-ecosystem: "npm"
+    directories:
+      - "/cloudflare/alertas"
+      - "/cloudflare/app-links"
+      - "/cloudflare/catalogo"
+      - "/cloudflare/cemaden-proxy"
+      - "/cloudflare/feedback"
+      - "/cloudflare/fixalog"
+      - "/cloudflare/painel-api"
+      - "/cloudflare/previa"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 10
+    commit-message:
+      prefix: "chore(deps)"

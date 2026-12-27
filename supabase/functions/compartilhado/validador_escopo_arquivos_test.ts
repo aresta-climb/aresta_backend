@@ -36,3 +36,21 @@ Deno.test("validador_escopo_arquivos: rejeita lista vazia de arquivos", () => {
   assertEquals(resultado.valido, false);
   assertEquals(resultado.arquivosForaDoEscopo.length, 0);
 });
+
+Deno.test("validador_escopo_arquivos: rejeita path traversal, barras duplicadas, segmentos ponto e caracteres de controle", () => {
+  const adversariais = [
+    "database/../.github/workflows/evil.yml",
+    "database/lapinha/../../src/index.ts",
+    "database/./croqui.yaml",
+    "database//croqui.yaml",
+    "database/",
+    "/database/croqui.yaml",
+    "database/lapinha/croqui.yaml\x00.txt",
+    "database/lapinha/croqui\n.yaml",
+    "database\\..\\segredo.txt",
+  ];
+
+  const resultado = validarEscopoArquivos(adversariais);
+  assertEquals(resultado.valido, false);
+  assertEquals(resultado.arquivosForaDoEscopo, adversariais);
+});

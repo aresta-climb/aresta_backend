@@ -19,6 +19,100 @@ export type MapaIndiceZipEpub = Record<string, EntradaIndiceZipEpub>;
 export const CABECALHO_CACHE_MIDIA_IMUTAVEL =
   "public, max-age=31536000, s-maxage=31536000, immutable";
 
+export const LIMITE_BYTES_DESCOMPRIMIDOS_EPUB = 32 * 1024 * 1024;
+export const RAZAO_MAXIMA_DESCOMPRESSAO_EPUB = 100;
+const LIMIAR_BYTES_CHECAGEM_RAZAO_EPUB = 64 * 1024;
+const CHAVES_PROTOTIPO_PROIBIDAS = new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+]);
+
+export interface OpcoesDescompressaoEpub {
+  limiteBytesDescomprimidos?: number;
+  razaoMaximaDescompressao?: number;
+}
+
+function validarNomeEntradaZipEpub(nomeArquivo: string): void {
+  if (
+    !nomeArquivo ||
+    nomeArquivo.startsWith("/") ||
+    nomeArquivo.startsWith("\\") ||
+    /[\u0000-\u001f\u007f]/.test(nomeArquivo)
+  ) {
+    throw new Error(`Nome de entrada ZIP inválido no EPUB: ${nomeArquivo}`);
+  }
+  const segmentos = nomeArquivo.replace(/\\/g, "/").split("/");
+  for (const seg of segmentos) {
+    if (
+      seg === ".." ||
+      seg === "." ||
+      CHAVES_PROTOTIPO_PROIBIDAS.has(seg)
+    ) {
+      throw new Error(`Nome de entrada ZIP inválido no EPUB: ${nomeArquivo}`);
+    }
+  }
+}
+
+async function descomprimirDeflateSeguro(
+  fatia: Uint8Array,
+  tamanhoDeclarado: number,
+  opcoes?: OpcoesDescompressaoEpub,
+): Promise<Uint8Array> {
+  const limiteBytes =
+    opcoes?.limiteBytesDescomprimidos ?? LIMITE_BYTES_DESCOMPRIMIDOS_EPUB;
+  const razaoMaxima =
+    opcoes?.razaoMaximaDescompressao ?? RAZAO_MAXIMA_DESCOMPRESSAO_EPUB;
+
+  if (tamanhoDeclarado > limiteBytes) {
+    throw new Error(
+      `Entrada EPUB excede o limite máximo descomprimido de ${limiteBytes} bytes.`,
+    );
+  }
+
+  const stream = new Blob([new Uint8Array(fatia)])
+    .stream()
+    .pipeThrough(new DecompressionStream("deflate-raw"));
+  const leitor = stream.getReader();
+  const pedacos: Uint8Array[] = [];
+  let totalLido = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await leitor.read();
+      if (done) break;
+      totalLido += value.byteLength;
+      if (totalLido > limiteBytes) {
+        await leitor.cancel();
+        throw new Error(
+          `Entrada EPUB excede o limite máximo descomprimido de ${limiteBytes} bytes.`,
+        );
+      }
+      if (
+        totalLido > LIMIAR_BYTES_CHECAGEM_RAZAO_EPUB &&
+        fatia.byteLength > 0 &&
+        totalLido / fatia.byteLength > razaoMaxima
+      ) {
+        await leitor.cancel();
+        throw new Error(
+          `Suspeita de ZIP bomb: razão de descompressão excedeu ${razaoMaxima}x.`,
+        );
+      }
+      pedacos.push(value);
+    }
+  } finally {
+    leitor.releaseLock();
+  }
+
+  const resultado = new Uint8Array(totalLido);
+  let pos = 0;
+  for (const p of pedacos) {
+    resultado.set(p, pos);
+    pos += p.byteLength;
+  }
+  return resultado;
+}
+
 /**
  * Infere o MIME type pelo caminho interno do arquivo no EPUB 3.
  */
@@ -69,7 +163,7 @@ export function extrairIndiceZipEpub(
   const totalEntradas = view.getUint16(offsetEocd + 10, true);
   const offsetDiretorioCentral = view.getUint32(offsetEocd + 16, true);
   const decoder = new TextDecoder();
-  const indice: MapaIndiceZipEpub = {};
+  const indice: MapaIndiceZipEpub = Object.create(null);
 
   let cursor = offsetDiretorioCentral;
   for (let i = 0; i < totalEntradas; i++) {
@@ -95,6 +189,7 @@ export function extrairIndiceZipEpub(
       cursor + 46 + tamanhoNome,
     );
     const nomeArquivo = decoder.decode(nomeBytes);
+    validarNomeEntradaZipEpub(nomeArquivo);
 
     if (
       offsetHeaderLocal + 30 > epubBytes.byteLength ||
@@ -131,9 +226,12 @@ export async function extrairArquivoDoEpub(
   epubBytes: Uint8Array,
   caminhoInterno: string,
   indicePreCalculado?: MapaIndiceZipEpub,
+  opcoes?: OpcoesDescompressaoEpub,
 ): Promise<Uint8Array | null> {
   const indice = indicePreCalculado ?? extrairIndiceZipEpub(epubBytes);
-  const entrada = indice[caminhoInterno];
+  const entrada = Object.prototype.hasOwnProperty.call(indice, caminhoInterno)
+    ? indice[caminhoInterno]
+    : undefined;
   if (!entrada) {
     return null;
   }
@@ -147,11 +245,11 @@ export async function extrairArquivoDoEpub(
   }
 
   if (entrada.metodo === 8) {
-    const stream = new Blob([new Uint8Array(fatia)])
-      .stream()
-      .pipeThrough(new DecompressionStream("deflate-raw"));
-    const buffer = await new Response(stream).arrayBuffer();
-    return new Uint8Array(buffer);
+    return await descomprimirDeflateSeguro(
+      fatia,
+      entrada.tamanhoDescomprimido,
+      opcoes,
+    );
   }
 
   throw new Error(`Método de compressão ZIP não suportado: ${entrada.metodo}`);
@@ -165,6 +263,8 @@ export async function lerBytesEntradaDoR2(params: {
   bucket: BucketR2Fixalog;
   r2Key: string;
   entrada: EntradaIndiceZipEpub;
+  limiteBytesDescomprimidos?: number;
+  razaoMaximaDescompressao?: number;
 }): Promise<Uint8Array | null> {
   const { bucket, r2Key, entrada } = params;
   const objeto = await bucket.get(r2Key, {
@@ -178,11 +278,10 @@ export async function lerBytesEntradaDoR2(params: {
     return fatia;
   }
   if (entrada.metodo === 8) {
-    const stream = new Blob([new Uint8Array(fatia)])
-      .stream()
-      .pipeThrough(new DecompressionStream("deflate-raw"));
-    const buffer = await new Response(stream).arrayBuffer();
-    return new Uint8Array(buffer);
+    return await descomprimirDeflateSeguro(fatia, entrada.tamanhoDescomprimido, {
+      limiteBytesDescomprimidos: params.limiteBytesDescomprimidos,
+      razaoMaximaDescompressao: params.razaoMaximaDescompressao,
+    });
   }
   throw new Error(`Método de compressão ZIP não suportado: ${entrada.metodo}`);
 }
