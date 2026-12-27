@@ -9,26 +9,7 @@ import workerDefault, {
   RegistroDeltaD1,
 } from "../src/index.ts";
 import { RelatorSentryFake } from "../../../supabase/functions/compartilhado/relator_sentry_fake.ts";
-
-function criarMockD1(
-  respostasPorQuery: (sql: string, params: unknown[]) => unknown[]
-) {
-  return {
-    prepare(sql: string) {
-      let parametrosVinculados: unknown[] = [];
-      return {
-        bind(...params: unknown[]) {
-          parametrosVinculados = params;
-          return this;
-        },
-        async all<T = Record<string, unknown>>() {
-          const results = respostasPorQuery(sql, parametrosVinculados) as T[];
-          return { results };
-        },
-      };
-    },
-  };
-}
+import { BancoD1CatalogoFake } from "./banco_d1_fake.ts";
 
 Deno.test("catalogo-gateway: responde a OPTIONS com status 204 e cabecalhos CORS", async () => {
   const req = new Request("https://catalogo.arestaclimb.com/sync", {
@@ -106,18 +87,18 @@ Deno.test("catalogo-gateway: /sync retorna 500 se binding DB nao estiver configu
 });
 
 Deno.test("catalogo-gateway: /sync retorna full_download com no-store quando versao_local nao existe no D1", async () => {
-  const dbMock = criarMockD1((sql, _params) => {
-    if (sql.includes("WHERE versao_hash IN")) {
-      // Apenas a versao_destino foi encontrada no banco D1
-      return [{ id: 10, versao_hash: "hash_destino_10" }];
-    }
-    return [];
+  const banco = new BancoD1CatalogoFake();
+  banco.inserirDelta({
+    id: 10,
+    versao_hash: "hash_destino_10",
+    upserts_json: "{}",
+    deletes_json: "{}",
   });
 
   const req = new Request(
     "https://catalogo.arestaclimb.com/sync?versao_local=hash_inexistente&versao_destino=hash_destino_10"
   );
-  const res = await processarRequisicao(req, { DB: dbMock });
+  const res = await processarRequisicao(req, { DB: banco });
 
   assertEquals(res.status, 200);
   assertEquals(res.headers.get("Cache-Control"), "no-store");
@@ -129,20 +110,16 @@ Deno.test("catalogo-gateway: /sync retorna full_download com no-store quando ver
 });
 
 Deno.test("catalogo-gateway: /sync retorna full_download quando id_local e maior que id_destino", async () => {
-  const dbMock = criarMockD1((sql, _params) => {
-    if (sql.includes("WHERE versao_hash IN")) {
-      return [
-        { id: 15, versao_hash: "hash_local_futuro" },
-        { id: 10, versao_hash: "hash_destino_antigo" },
-      ];
-    }
-    return [];
-  });
+  const banco = new BancoD1CatalogoFake();
+  banco.inserirDeltas([
+    { id: 10, versao_hash: "hash_destino_antigo", upserts_json: "{}", deletes_json: "{}" },
+    { id: 15, versao_hash: "hash_local_futuro", upserts_json: "{}", deletes_json: "{}" },
+  ]);
 
   const req = new Request(
     "https://catalogo.arestaclimb.com/sync?versao_local=hash_local_futuro&versao_destino=hash_destino_antigo"
   );
-  const res = await processarRequisicao(req, { DB: dbMock });
+  const res = await processarRequisicao(req, { DB: banco });
 
   assertEquals(res.status, 200);
   assertEquals(res.headers.get("Cache-Control"), "no-store");
@@ -260,23 +237,16 @@ Deno.test("catalogo-gateway: /sync realiza Delta Squash entre multiplas versoes 
     },
   ];
 
-  const dbMock = criarMockD1((sql, _params) => {
-    if (sql.includes("WHERE versao_hash IN")) {
-      return [
-        { id: 1, versao_hash: "v_local" },
-        { id: 3, versao_hash: "v_destino" },
-      ];
-    }
-    if (sql.includes("WHERE id > ? AND id <= ?")) {
-      return deltasNoBanco;
-    }
-    return [];
-  });
+  const banco = new BancoD1CatalogoFake();
+  banco.inserirDeltas([
+    { id: 1, versao_hash: "v_local", upserts_json: "{}", deletes_json: "{}" },
+    ...deltasNoBanco,
+  ]);
 
   const req = new Request(
     "https://catalogo.arestaclimb.com/sync?versao_local=v_local&versao_destino=v_destino"
   );
-  const res = await processarRequisicao(req, { DB: dbMock });
+  const res = await processarRequisicao(req, { DB: banco });
 
   assertEquals(res.status, 200);
   assertEquals(res.headers.get("Cache-Control"), CABECALHO_CACHE_IMUTAVEL);
@@ -439,24 +409,14 @@ Deno.test("catalogo-gateway: condensarDeltas condensa nos_estrada e distancias_e
 
 Deno.test("catalogo-gateway: /sync retorna 500 com no-store e reporta ao Sentry se query ao D1 lancar excecao", async () => {
   const relatorFake = new RelatorSentryFake();
-  const dbComFalha = {
-    prepare(_sql: string) {
-      return {
-        bind(..._params: unknown[]) {
-          return this;
-        },
-        all() {
-          return Promise.reject(new Error("D1 indisponivel"));
-        },
-      };
-    },
-  };
+  const banco = new BancoD1CatalogoFake();
+  banco.erroSimulado = new Error("D1 indisponivel");
 
   const req = new Request(
     "https://catalogo.arestaclimb.com/sync?versao_local=v1&versao_destino=v2"
   );
   const res = await processarRequisicao(req, {
-    DB: dbComFalha,
+    DB: banco,
     SENTRY_DSN: "https://pub@o1.ingest.sentry.io/1",
     relatorSentry: relatorFake,
   });

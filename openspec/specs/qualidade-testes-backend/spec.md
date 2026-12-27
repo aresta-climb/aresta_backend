@@ -18,15 +18,15 @@ O repositório MUST executar um validador arquitetural em `supabase/functions/co
 - **THEN** o validador arquitetural reporta a localização proibida e falha o teste sem exceções legadas
 
 ### Requirement: Espelhamento 1:1 e Proibição de Mocks, Mutações Globais e Imports Legados
-O validador arquitetural SHALL exigir espelhamento 1:1 de arquivos `.ts` e bloquear mocks, atribuições a `globalThis.fetch`, `deno.land/std@`, acessos `as any` a campos privados e tags sintéticas `service`, cobrindo integralmente `previa`, `app-feedback`, `create-pr`, `git-proxy` e `compartilhado` sem exceções legadas nesses escopos.
+O validador arquitetural SHALL exigir espelhamento 1:1 de arquivos `.ts` e bloquear mocks, atribuições a `globalThis.fetch`, `deno.land/std@`, acessos `as any` a campos privados e tags sintéticas `service` em todo o `aresta_backend`, mantendo `DEBITO_SEM_ESPELHAMENTO_1_1` e `DEBITO_PADROES_PROIBIDOS_TESTES` permanentemente vazias (`[]`).
 
 #### Scenario: Novo teste com `globalThis.fetch =` ou `deno.land/std@` falha o CI
-- **WHEN** um arquivo de teste fora da lista fechada muta `globalThis.fetch` ou importa `deno.land/std@`
-- **THEN** o validador arquitetural reporta arquivo, linha e padrão proibido e falha a suíte
+- **WHEN** qualquer arquivo de teste muta `globalThis.fetch` ou importa `deno.land/std@`
+- **THEN** o validador arquitetural reporta arquivo, linha e padrão proibido e falha a suíte sem exceções legadas
 
 #### Scenario: Entrada obsoleta em lista de débito legado é bloqueada
-- **WHEN** um arquivo listado como débito legado já foi saneado ou removido
-- **THEN** o validador arquitetural reporta entrada obsoleta exigindo remoção imediata da lista
+- **WHEN** uma entrada é adicionada ou permanece obsoleta em qualquer lista de débito legado
+- **THEN** o validador arquitetural reporta a inconsistência e falha a suíte
 
 ### Requirement: Cobertura no CI e Paridade Local/Wrangler dos Workers
 O workflow `.github/workflows/pr-code-validator.yml` SHALL executar os testes com coleta de cobertura (`--coverage` e `deno coverage`), os 7 Cloudflare Workers MUST alinhar o script local `test` ao comando `--config ../../supabase/functions/deno.json` do CI e declarar `preview_urls: false` quando não possuírem bloco `previews` isolado.
