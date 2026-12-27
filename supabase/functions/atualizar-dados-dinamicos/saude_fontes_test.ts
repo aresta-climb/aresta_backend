@@ -118,6 +118,7 @@ test(
       "supabase-atualizar-dados-dinamicos",
     );
     assert.deepEqual(sentryFake.eventos[0].tags, {
+      servico: "supabase-atualizar-dados-dinamicos",
       fonte: "radar_quadro_anterior",
       status_fonte: "falha",
       transicao: "queda",
