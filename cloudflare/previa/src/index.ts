@@ -752,7 +752,9 @@ export async function tratarRequisicao(
               sessoesAtivas = dataReg.total;
             }
           }
-        } catch {}
+        } catch (erroRegistro) {
+          console.warn("[Previa] Falha ao consultar contador global no Registro DO:", erroRegistro);
+        }
       } else if (sessoesAtivas === 0) {
         const totalSupabase = await obterQuantidadeSessoesAtivasBanco(env);
         if (totalSupabase !== null) {
@@ -793,7 +795,9 @@ export async function tratarRequisicao(
       try {
         const text = await request.text();
         if (text) bodyJson = JSON.parse(text);
-      } catch {}
+      } catch (erroJson) {
+        console.warn("[Previa] Corpo JSON opcional ausente ou inválido ao criar sessão:", erroJson);
+      }
 
       const ipOrigem =
         request.headers.get("CF-Connecting-IP") ||
@@ -843,7 +847,9 @@ export async function tratarRequisicao(
             `https://previa.arestaclimb.com/__registro__/adicionar?codigo=${codigoGerado}&usuario=${encodeURIComponent(usuario.idUsuario)}`,
             { method: "POST" },
           );
-        } catch {}
+        } catch (erroRegistroAdd) {
+          console.warn("[Previa] Falha ao registrar sessão no Registro DO:", erroRegistroAdd);
+        }
       }
 
       const respostaSessao: RespostaSessaoPrevia = {
@@ -1025,7 +1031,9 @@ export async function tratarRequisicao(
           } else if (dados.tipo === "pong") {
             sessao.ultimoAcessoEm = Date.now();
           }
-        } catch {}
+        } catch (erroMensagemWs) {
+          console.warn("[Previa] Frame WebSocket não-JSON ignorado:", erroMensagemWs);
+        }
       });
 
       serverSocket.addEventListener("close", () => {
@@ -1319,8 +1327,12 @@ export class SessaoDurableObject {
               `https://previa.arestaclimb.com/__registro__/remover?codigo=${sessao.codigo}`,
               { method: "POST" },
             )
-            .catch(() => {});
-        } catch {}
+            .catch((erroRemocao: unknown) => {
+              console.warn("[Previa] Falha assíncrona ao remover sessão do Registro DO:", erroRemocao);
+            });
+        } catch (erroRemocaoSync) {
+          console.warn("[Previa] Falha ao agendar remoção no Registro DO:", erroRemocaoSync);
+        }
       }
     };
   }
@@ -1431,7 +1443,9 @@ export class SessaoDurableObject {
             restaurada.ticketWsHash = dadosStorage.ticketWsHash;
             restaurada.ticketWsExpiraEm = dadosStorage.ticketWsExpiraEm;
           }
-        } catch {}
+        } catch (erroStorage) {
+          console.warn("[Previa] Falha ao restaurar metadados da sessão no Storage DO:", erroStorage);
+        }
       }
     }
 

@@ -218,7 +218,9 @@ export function extrairProjectRef(supabaseUrl: string): string {
     if (partes.length >= 2 && partes[0] && partes[0] !== 'localhost') {
       return partes[0];
     }
-  } catch (_) {}
+  } catch (_erroUrl) {
+    // URL ausente ou malformada recai no identificador padrão 'default'
+  }
 
   return 'default';
 }
@@ -380,7 +382,9 @@ export const handleRequest = async (
     let metadataObj: Partial<MetadadosFeedbackApp> & Record<string, any> = {};
     try {
       metadataObj = JSON.parse(metadataStr);
-    } catch (_) {}
+    } catch (_erroMeta) {
+      metadataObj = {};
+    }
 
     const feedbackIdBruto = metadataObj?.feedbackId;
     if (

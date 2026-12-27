@@ -500,7 +500,7 @@ export async function executarModeracaoAssincronaLaudo(params: {
   tentativaAtual?: number;
   maximoTentativas?: number;
 }): Promise<ResultadoModeracaoLaudo> {
-  const { env, idSessao, versao } = params;
+  const { idSessao, versao } = params;
   registrarHeartbeatModeracaoEmExecucao(idSessao, versao);
   try {
     return await _executarModeracaoAssincronaLaudoInterno(params);

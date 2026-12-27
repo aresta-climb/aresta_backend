@@ -8,7 +8,6 @@
  */
 
 import type {
-  InterfacePublicadorR2,
   RequisicaoPublicarObjetoR2,
   RequisicaoRemoverObjetoR2,
   RespostaPublicarObjetoR2,

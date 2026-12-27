@@ -18,6 +18,7 @@ Deno.test("validador_jwt: extrai JWT do cabeçalho, decodifica payload e rejeita
 
   assertEquals(decodificarPayloadJwt("invalido"), null);
   assertEquals(decodificarPayloadJwt("a.b"), null);
+  assertEquals(decodificarPayloadJwt("a.!!!nao-json!!!.c"), null);
   assertEquals(decodificarPayloadJwt(jwt)?.sub, "usr_abc_123");
 
   const jwtExpirado = criarJwtSintaticoTeste(

@@ -2786,7 +2786,7 @@ Deno.test("alertas-worker (PEA-0043): Monitor de Release do Editor dispara P0 ap
 });
 
 Deno.test("alertas-worker: CoordenadorAlertasDurableObject rejeita HMAC 401 na borda e serializa webhooks simultaneos cross-isolate via SQLite sem duplicar", async () => {
-  let tempoFakeMs = 5_000_000;
+  const tempoFakeMs = 5_000_000;
   const discordFake = new ClienteDiscordFake();
   const ntfyFake = new ClienteNtfyFake();
   const githubFake = new ClienteGithubAppFake(() => tempoFakeMs);
@@ -3207,7 +3207,7 @@ Deno.test("alertas-worker: clientes HTTP externos aplicam AbortSignal.timeout e 
 });
 
 Deno.test("alertas-worker: processarFilaRetentativas coordena retry Sentry via Durable Object, grava SQLite e rejeita acesso externo a rota interna", async () => {
-  let tempoFakeMs = 8_000_000;
+  const tempoFakeMs = 8_000_000;
   const discordFake = new ClienteDiscordFake();
   const ntfyFake = new ClienteNtfyFake();
   const githubFake = new ClienteGithubAppFake(() => tempoFakeMs);

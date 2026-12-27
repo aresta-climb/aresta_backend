@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
 // SPDX-License-Identifier: MPL-2.0
 
-import { assertEquals, assertRejects } from "jsr:@std/assert@1";
+import { assertEquals, assertRejects } from "@std/assert";
 import { PurgadorCacheFake } from "./purgador_cache_fake.ts";
 
 Deno.test("PurgadorCacheFake registra lotes de tags purgadas em ordem", async () => {

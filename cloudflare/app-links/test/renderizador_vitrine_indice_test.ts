@@ -10,7 +10,6 @@ import {
   renderizarSitemapVitrine,
 } from "../src/renderizador_vitrine_indice.ts";
 import {
-  ItemBuscaVitrine,
   ResumoCroquiVitrine,
 } from "../../../aresta_api/openapi/generated/ts/app_links.ts";
 

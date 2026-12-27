@@ -93,4 +93,18 @@ Deno.test("analisador_pkt_line: extrairErrosResultadoReceivePack detecta sucesso
     "ng refs/heads/edicao-lapinha-123 missing necessary objects",
     "erro fatal do servidor",
   ]);
+
+  // 4. Trata cabeçalhos malformados, truncados, vazios (0004) e NUL em receive-pack
+  const enc = new TextEncoder();
+  assertEquals(extrairComandosGit(enc.encode("0002")), []);
+  assertEquals(extrairComandosGit(enc.encode("00ffcurto")), []);
+  assertEquals(extrairErrosResultadoReceivePack(enc.encode("zzzz")), []);
+  assertEquals(extrairErrosResultadoReceivePack(enc.encode("0002")), []);
+  assertEquals(extrairErrosResultadoReceivePack(enc.encode("00040000")), []);
+  assertEquals(
+    extrairErrosResultadoReceivePack(
+      criarLinhaPktLine("ng refs/heads/x erro\0capacidade\n"),
+    ),
+    ["ng refs/heads/x erro"],
+  );
 });

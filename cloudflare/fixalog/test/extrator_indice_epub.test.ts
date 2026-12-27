@@ -259,4 +259,48 @@ Deno.test("extrator_indice_epub: bloqueia prototype pollution (__proto__), path 
     Error,
     "limite",
   );
+
+  // 4. Método ZIP não suportado (99), objeto ausente no R2 (404) e tamanho declarado excedente
+  const entradaMetodoInvalido = {
+    ...indiceBomb["OEBPS/bomba.xhtml"],
+    metodo: 99,
+  };
+  await assertRejects(
+    () =>
+      extrairArquivoDoEpub(epubBomb, "OEBPS/bomba.xhtml", {
+        "OEBPS/bomba.xhtml": entradaMetodoInvalido,
+      }),
+    Error,
+    "não suportado",
+  );
+  await assertRejects(
+    () =>
+      lerBytesEntradaDoR2({
+        bucket: bucketBomb,
+        r2Key: "laudos/bomb/v1.epub",
+        entrada: entradaMetodoInvalido,
+      }),
+    Error,
+    "não suportado",
+  );
+  await assertRejects(
+    () =>
+      lerBytesEntradaDoR2({
+        bucket: bucketBomb,
+        r2Key: "laudos/bomb/v1.epub",
+        entrada: {
+          ...indiceBomb["OEBPS/bomba.xhtml"],
+          tamanhoDescomprimido: 100 * 1024 * 1024,
+        },
+        limiteBytesDescomprimidos: 64 * 1024,
+      }),
+    Error,
+    "limite",
+  );
+  const resR2Ausente = await servirMidiaByteRangeDoR2({
+    bucket: bucketBomb,
+    r2Key: "laudos/inexistente/v1.epub",
+    entrada: indiceBomb["OEBPS/bomba.xhtml"],
+  });
+  assertEquals(resR2Ausente.status, 404);
 });

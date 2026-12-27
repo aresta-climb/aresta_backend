@@ -15,6 +15,29 @@ jobs:
   governanca:
     uses: aresta-climb/.github/.github/workflows/validar-governanca-pea.yml@main
 
+  lint-deno:
+    name: Validar Lint Estático (deno lint)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+
+      - name: Setup Deno
+        uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        with:
+          deno-version: v2.x
+
+      - name: Executar deno lint Bloqueante no Backend
+        run: |
+          deno lint --config supabase/functions/deno.json \
+            supabase/functions \
+            cloudflare/*/src \
+            cloudflare/*/test \
+            gcp \
+            scripts/datalake
+
   testar-supabase-functions:
     name: Testar Edge Functions e Migrações (${{ matrix.function }})
     runs-on: ubuntu-latest
@@ -58,6 +81,19 @@ jobs:
             deno test -A --config supabase/functions/deno.json --coverage="$COV_DIR" "$TESTE_INTEGRACAO"
           fi
           deno coverage "$COV_DIR" --exclude="_test\.ts$|\.test\.ts$|_fake\.ts$|aresta_api"
+          LCOV_FILE="${RUNNER_TEMP}/lcov-fn-${{ matrix.function }}.info"
+          deno coverage "$COV_DIR" --lcov --output="$LCOV_FILE" \
+            --include="supabase/functions/" \
+            --exclude="_test\.ts$|\.test\.ts$|_fake\.ts$|aresta_api"
+          deno run --allow-read --config supabase/functions/deno.json \
+            supabase/functions/compartilhado/validador_cobertura_lcov.ts \
+            --lcov "$LCOV_FILE" \
+            --min-linhas 94 \
+            --min-branches 90 \
+            --critico validador_escopo_arquivos.ts:100 \
+            --critico validador_regras_branch.ts:100 \
+            --critico analisador_pkt_line.ts:100 \
+            --critico validador_cobertura_lcov.ts:98
 
   testar-cloudflare-workers:
     name: Testar Cloudflare Worker (${{ matrix.worker }})
@@ -113,6 +149,20 @@ jobs:
             --coverage="$COV_DIR" \
             "cloudflare/${{ matrix.worker }}/test/"
           deno coverage "$COV_DIR" --exclude="_test\.ts$|\.test\.ts$|_fake\.ts$|aresta_api"
+          LCOV_FILE="${RUNNER_TEMP}/lcov-wk-${{ matrix.worker }}.info"
+          deno coverage "$COV_DIR" --lcov --output="$LCOV_FILE" \
+            --include="cloudflare/${{ matrix.worker }}/src/" \
+            --exclude="_test\.ts$|\.test\.ts$|_fake\.ts$|aresta_api|worker-configuration\.d\.ts$"
+          deno run --allow-read --config supabase/functions/deno.json \
+            supabase/functions/compartilhado/validador_cobertura_lcov.ts \
+            --lcov "$LCOV_FILE" \
+            --min-linhas 88 \
+            --min-branches 82 \
+            --critico extrator_indice_epub.ts:97 \
+            --critico verificador_assinatura_laudo.ts:86 \
+            --critico validador_jwt.ts:100 \
+            --critico autenticacao_proxy.ts:100 \
+            --critico seguranca.ts:100
 
   testar-gcp-infra:
     name: Testar Infraestrutura GCP (gcp/vm-servicos)
@@ -137,6 +187,15 @@ jobs:
             supabase/functions/compartilhado/validador_cabecalhos_spdx_test.ts
           deno test -A --config supabase/functions/deno.json --coverage="$COV_DIR" gcp/vm-servicos/
           deno coverage "$COV_DIR" --exclude="_test\.ts$|\.test\.ts$|_fake\.ts$|aresta_api"
+          LCOV_FILE="${RUNNER_TEMP}/lcov-gcp.info"
+          deno coverage "$COV_DIR" --lcov --output="$LCOV_FILE" \
+            --include="gcp/vm-servicos/" \
+            --exclude="_test\.ts$|\.test\.ts$|_fake\.ts$|aresta_api"
+          deno run --allow-read --config supabase/functions/deno.json \
+            supabase/functions/compartilhado/validador_cobertura_lcov.ts \
+            --lcov "$LCOV_FILE" \
+            --min-linhas 94 \
+            --min-branches 92
           docker compose \
             -f gcp/vm-servicos/docker-compose.yml \
             --env-file gcp/vm-servicos/.env.example \
@@ -209,6 +268,15 @@ jobs:
             supabase/functions/compartilhado/validador_cabecalhos_spdx_test.ts
           deno test -A --config supabase/functions/deno.json --coverage="$COV_DIR" scripts/datalake/
           deno coverage "$COV_DIR" --exclude="_test\.ts$|\.test\.ts$|_fake\.ts$|aresta_api"
+          LCOV_FILE="${RUNNER_TEMP}/lcov-datalake.info"
+          deno coverage "$COV_DIR" --lcov --output="$LCOV_FILE" \
+            --include="scripts/datalake/" \
+            --exclude="_test\.ts$|\.test\.ts$|_fake\.ts$|aresta_api"
+          deno run --allow-read --config supabase/functions/deno.json \
+            supabase/functions/compartilhado/validador_cobertura_lcov.ts \
+            --lcov "$LCOV_FILE" \
+            --min-linhas 98 \
+            --min-branches 90
 
   validacao-geral:
     name: Validação Geral do Backend (PR)
@@ -216,6 +284,7 @@ jobs:
     timeout-minutes: 5
     needs:
       - governanca
+      - lint-deno
       - testar-supabase-functions
       - testar-cloudflare-workers
       - testar-gcp-infra
@@ -226,14 +295,15 @@ jobs:
       - name: Verificar Resultado de Todos os Jobs
         env:
           RES_GOV: ${{ needs.governanca.result }}
+          RES_LINT: ${{ needs.lint-deno.result }}
           RES_FN: ${{ needs.testar-supabase-functions.result }}
           RES_WK: ${{ needs.testar-cloudflare-workers.result }}
           RES_GCP: ${{ needs.testar-gcp-infra.result }}
           RES_DATALAKE: ${{ needs.testar-datalake-arquivo-frio.result }}
           RES_SMOKE: ${{ needs.smoke-exclusao-conta-docker.result }}
         run: |
-          echo "governanca=$RES_GOV | supabase-functions=$RES_FN | cloudflare-workers=$RES_WK | gcp-infra=$RES_GCP | datalake=$RES_DATALAKE | smoke-exclusao=$RES_SMOKE"
-          if [ "$RES_GOV" != "success" ] || [ "$RES_FN" != "success" ] || [ "$RES_WK" != "success" ] || [ "$RES_GCP" != "success" ] || [ "$RES_DATALAKE" != "success" ] || [ "$RES_SMOKE" != "success" ]; then
+          echo "governanca=$RES_GOV | lint-deno=$RES_LINT | supabase-functions=$RES_FN | cloudflare-workers=$RES_WK | gcp-infra=$RES_GCP | datalake=$RES_DATALAKE | smoke-exclusao=$RES_SMOKE"
+          if [ "$RES_GOV" != "success" ] || [ "$RES_LINT" != "success" ] || [ "$RES_FN" != "success" ] || [ "$RES_WK" != "success" ] || [ "$RES_GCP" != "success" ] || [ "$RES_DATALAKE" != "success" ] || [ "$RES_SMOKE" != "success" ]; then
             echo "::error::Uma ou mais checagens obrigatórias do backend falharam."
             exit 1
           fi

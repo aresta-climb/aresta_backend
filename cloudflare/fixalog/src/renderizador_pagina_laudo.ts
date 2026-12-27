@@ -38,8 +38,19 @@ function escaparHtml(texto: string): string {
     .replace(/'/g, "&#39;");
 }
 
+function removerControleEEspacosUrl(valorBruto: string): string {
+  let resultado = "";
+  for (let i = 0; i < valorBruto.length; i++) {
+    const codigo = valorBruto.charCodeAt(i);
+    if (codigo > 0x20) {
+      resultado += valorBruto[i];
+    }
+  }
+  return resultado.trim();
+}
+
 function ehUrlSeguraParaAtributo(valorBruto: string): boolean {
-  const limpo = valorBruto.replace(/[\u0000-\u0020]+/g, "").trim();
+  const limpo = removerControleEEspacosUrl(valorBruto);
   if (!limpo) return false;
   const lower = limpo.toLowerCase();
   if (

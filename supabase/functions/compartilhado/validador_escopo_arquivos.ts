@@ -6,8 +6,18 @@ export interface ResultadoValidacaoEscopo {
   arquivosForaDoEscopo: string[];
 }
 
+function possuiCaractereControle(texto: string): boolean {
+  for (let i = 0; i < texto.length; i++) {
+    const codigo = texto.charCodeAt(i);
+    if (codigo <= 0x1f || codigo === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function ehCaminhoValidoEmDatabase(caminhoBruto: string): boolean {
-  if (!caminhoBruto || /[\u0000-\u001f\u007f]/.test(caminhoBruto)) {
+  if (!caminhoBruto || possuiCaractereControle(caminhoBruto)) {
     return false;
   }
   const normalizado = caminhoBruto.replace(/\\/g, "/").trim();
@@ -18,9 +28,6 @@ function ehCaminhoValidoEmDatabase(caminhoBruto: string): boolean {
     return false;
   }
   const segmentos = normalizado.split("/");
-  if (segmentos.length < 2) {
-    return false;
-  }
   return segmentos.every((seg) => seg.length > 0 && seg !== "." && seg !== "..");
 }
 

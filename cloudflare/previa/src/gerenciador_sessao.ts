@@ -392,13 +392,17 @@ export class GerenciadorSessao {
     if (sessao.socketEditor) {
       try {
         sessao.socketEditor.close(codigoFechamento, motivo);
-      } catch {}
+      } catch (erroFechamento) {
+        console.warn("[Previa] Socket do editor já estava fechado ao encerrar sessão:", erroFechamento);
+      }
     }
 
     for (const ouvinte of sessao.ouvintes) {
       try {
         ouvinte.close(codigoFechamento, motivo);
-      } catch {}
+      } catch (erroOuvinte) {
+        console.warn("[Previa] Socket de ouvinte já estava fechado ao encerrar sessão:", erroOuvinte);
+      }
     }
 
     for (const [, callback] of sessao.requisicoesPendentes) {
@@ -409,7 +413,9 @@ export class GerenciadorSessao {
           cabecalhos: { "content-type": "application/json" },
           corpoBase64: btoa(JSON.stringify({ erro: "Sessão encerrada antes da resposta" })),
         });
-      } catch {}
+      } catch (erroCallback) {
+        console.warn("[Previa] Callback de requisição pendente falhou ao encerrar sessão:", erroCallback);
+      }
     }
     sessao.requisicoesPendentes.clear();
     this.sessoes.delete(normalizado);
