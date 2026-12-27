@@ -568,12 +568,10 @@ export async function processarRequisicaoPainel(
       env.relatorSentry,
     );
 
-    const mensagem = erro instanceof Error ? erro.message : String(erro);
     return responderErroPainel(
       "ERRO_INTEGRACAO_PAINEL",
       "Falha ao processar a requisição no backend do painel.",
       502,
-      mensagem,
     );
   }
 }

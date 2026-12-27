@@ -40,6 +40,15 @@ export function compararSegredoTempoConstante(a: string, b: string): boolean {
   return diferenca === 0;
 }
 
+/** Remove barras finais repetidas em tempo linear O(n), evitando regex polinomial. */
+export function removerBarrasFinais(texto: string): string {
+  let fim = texto.length;
+  while (fim > 0 && texto.charCodeAt(fim - 1) === 47) {
+    fim--;
+  }
+  return fim === texto.length ? texto : texto.slice(0, fim);
+}
+
 /** Extrai o token de um cabeçalho `Authorization: Bearer <token>` ou retorna `null`. */
 export function extrairBearerToken(req: Request): string | null {
   const bruto = req.headers.get("Authorization")?.trim() ?? "";

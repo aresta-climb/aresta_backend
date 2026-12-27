@@ -83,7 +83,7 @@ Deno.test("jornada_fundacao_painel: fluxo E2E completo de primeiro login, gestao
     relatorSentry,
     relatorSentryCrons: relatorCrons,
     fetchSondas: (url) => {
-      if (String(url).includes("ntfy.arestaclimb.com")) {
+      if (new URL(String(url)).hostname === "ntfy.arestaclimb.com") {
         return Promise.reject(new DOMException("timeout", "TimeoutError"));
       }
       return Promise.resolve(new Response("ok", { status: 200 }));

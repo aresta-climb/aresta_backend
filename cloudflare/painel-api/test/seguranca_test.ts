@@ -8,6 +8,7 @@ import {
   extrairBearerToken,
   formatarDataUtc,
   LIMITE_DIAS_CONSULTA_SAUDE,
+  removerBarrasFinais,
   resolverIntervaloDatasUtc,
   responderErroPainel,
   responderJsonPainel,
@@ -19,6 +20,8 @@ Deno.test("seguranca: compararSegredoTempoConstante aceita iguais e rejeita dife
   assertEquals(compararSegredoTempoConstante("segredo-123", "segredo-124"), false);
   assertEquals(compararSegredoTempoConstante("segredo-123", "curto"), false);
   assertEquals(compararSegredoTempoConstante("", ""), false);
+  assertEquals(removerBarrasFinais("https://a.com///"), "https://a.com");
+  assertEquals(removerBarrasFinais("https://a.com"), "https://a.com");
 });
 
 Deno.test("seguranca: extrairBearerToken extrai token limpo e retorna null quando ausente ou malformado", () => {

@@ -17,6 +17,7 @@ import type {
 import {
   URL_SERVIDOR_PADRAO as URL_SUPABASE_CANONICA,
 } from "../../../aresta_api/openapi/generated/ts/perfil.ts";
+import { removerBarrasFinais } from "./seguranca.ts";
 export interface UsuarioAutenticadoSupabase {
   userId: string;
   email: string | null;
@@ -136,9 +137,8 @@ export class ClienteSupabasePainelHttp implements InterfaceClienteSupabasePainel
   private readonly timeoutMs: number;
 
   constructor(opcoes: OpcoesClienteSupabasePainelHttp) {
-    this.urlBase = (opcoes.urlSupabase?.trim() || URL_SUPABASE_CANONICA).replace(
-      /\/+$/,
-      "",
+    this.urlBase = removerBarrasFinais(
+      opcoes.urlSupabase?.trim() || URL_SUPABASE_CANONICA,
     );
     this.chavePublicavel = opcoes.chavePublicavel.trim();
     this.chaveSecreta = opcoes.chaveSecreta.trim();

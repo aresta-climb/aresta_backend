@@ -18,13 +18,14 @@ Deno.test("sonda_uptime_backends: sonda todos os 13 alvos canonicos (incluindo a
 
   const fetchFn: typeof fetch = (entrada, init) => {
     const url = String(entrada);
+    const host = new URL(url).hostname;
     metodosPorUrl.set(url, init?.method ?? "GET");
     cabecalhosPorUrl.set(url, new Headers(init?.headers));
 
-    if (url.includes("ntfy.arestaclimb.com")) {
+    if (host === "ntfy.arestaclimb.com") {
       return Promise.reject(new DOMException("Tempo esgotado", "TimeoutError"));
     }
-    if (url.includes("analytics.arestaclimb.com")) {
+    if (host === "analytics.arestaclimb.com") {
       return Promise.resolve(new Response("erro", { status: 503 }));
     }
     return Promise.resolve(new Response("ok", { status: 200 }));
