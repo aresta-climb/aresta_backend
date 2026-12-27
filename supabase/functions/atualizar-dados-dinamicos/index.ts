@@ -198,6 +198,8 @@ export interface OpcoesManipuladorAtualizarDadosDinamicos {
   urlCemadenLeiturasUfBase?: string;
   urlProxyCemaden?: string;
   tokenProxyCemaden?: string;
+  cfAccessClientIdProxyCemaden?: string;
+  cfAccessClientSecretProxyCemaden?: string;
   urlBaseOpenMeteo?: string;
   urlProxyOpenMeteo?: string;
   tokenProxyOpenMeteo?: string;
@@ -989,6 +991,14 @@ export function criarManipuladorAtualizarDadosDinamicos(
         ((obterEnv("CEMADEN_PROXY_URL") ?? "").trim() || undefined);
       const tokenProxyCemaden = opcoes.tokenProxyCemaden ??
         ((obterEnv("CEMADEN_PROXY_TOKEN") ?? "").trim() || undefined);
+      const cfAccessClientIdProxyCemaden =
+        opcoes.cfAccessClientIdProxyCemaden ??
+        ((obterEnv("CEMADEN_PROXY_CF_ACCESS_CLIENT_ID") ?? "").trim() ||
+          undefined);
+      const cfAccessClientSecretProxyCemaden =
+        opcoes.cfAccessClientSecretProxyCemaden ??
+        ((obterEnv("CEMADEN_PROXY_CF_ACCESS_CLIENT_SECRET") ?? "").trim() ||
+          undefined);
 
       const observacoesRadarPorPico: Record<string, ObservacaoRadarPicoR2> = {};
       const observacoesRadarPorPontoCalibracao: Record<
@@ -1028,6 +1038,8 @@ export function criarManipuladorAtualizarDadosDinamicos(
           urlLeiturasUfBase: opcoes.urlCemadenLeiturasUfBase,
           urlProxyBase: urlProxyCemaden,
           tokenProxy: tokenProxyCemaden,
+          cfAccessClientId: cfAccessClientIdProxyCemaden,
+          cfAccessClientSecret: cfAccessClientSecretProxyCemaden,
           agoraUtc: agora,
           saude,
           cacheCadastroAnterior: cacheCemadenAnterior,

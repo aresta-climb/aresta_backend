@@ -2,15 +2,22 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { assertEquals } from "@std/assert";
+import { UFS_BRASIL } from "../../../aresta_api/openapi/generated/ts/ufs_brasil.ts";
 import {
   analisarListaUfs,
   MAX_UFS_POR_LOTE_PROXY,
   montarEnvelopeLoteBytes,
+  UFS_BRASIL_VALIDAS,
   validarPayloadArrayJsonBruto,
 } from "../src/montador_envelope_lote.ts";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
+
+Deno.test("montador_envelope_lote: UFS_BRASIL_VALIDAS espelha exatamente as 27 UFs canonicas do aresta_api", () => {
+  assertEquals(UFS_BRASIL_VALIDAS.size, UFS_BRASIL.length);
+  assertEquals(Array.from(UFS_BRASIL_VALIDAS).sort(), [...UFS_BRASIL]);
+});
 
 Deno.test("montador_envelope_lote: analisarListaUfs normaliza caixa, espacos e deduplica preservando ordem", () => {
   const res = analisarListaUfs(" mg , sp, RJ, mg, ba ");

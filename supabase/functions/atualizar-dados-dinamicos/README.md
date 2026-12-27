@@ -50,6 +50,8 @@ Orquestrador declarativo único dos dados dinâmicos (clima + camada comunitári
 | `OPEN_METEO_PROXY_TOKEN` | Não | — | Token Bearer enviado ao proxy dedicado na VM GCP |
 | `CEMADEN_PROXY_URL` | Não | — | URL base do Cloudflare Worker `aresta-cemaden-proxy` (`https://cemaden-proxy.arestaclimb.com`), usado em 3 lotes de 9 UFs + cadastro em streaming (fallback direto reportado ao Sentry se o proxy falhar) |
 | `CEMADEN_PROXY_TOKEN` | Não | — | Token Bearer enviado ao Cloudflare Worker `aresta-cemaden-proxy` |
+| `CEMADEN_PROXY_CF_ACCESS_CLIENT_ID` | Não | — | Client ID do Service Token Cloudflare Access Zero Trust para `cemaden-proxy.arestaclimb.com` |
+| `CEMADEN_PROXY_CF_ACCESS_CLIENT_SECRET` | Não | — | Client Secret do Service Token Cloudflare Access Zero Trust para `cemaden-proxy.arestaclimb.com` |
 | `GCP_WEATHERNEXT_SA_JSON` | Não (isolado) | — | JSON da chave da Service Account GCP (`aresta-clima`) para consultas BigQuery do WeatherNext 3 (`PEA-0035`) |
 | `GCP_WEATHERNEXT_PROJECT_ID` | Não | `app-escalada-croquis` | Projeto GCP que executa os jobs BigQuery do WeatherNext 3 |
 | `GCP_WEATHERNEXT_DATASET` | Não | `weathernext_3` | Linked dataset Analytics Hub do WeatherNext 3 no BigQuery |

@@ -7,6 +7,7 @@ import {
   ROTA_COLETAR_LOTE_UFS_CEMADEN,
   ROTA_OBTER_CADASTRO_CEMADEN,
 } from "../../../aresta_api/openapi/generated/ts/cemaden_proxy.ts";
+import { UFS_BRASIL } from "../../../aresta_api/openapi/generated/ts/ufs_brasil.ts";
 import {
   type InterfaceRelatorSentry,
   relatarErroSentry,
@@ -28,42 +29,15 @@ export const CONCORRENCIA_UFS_CEMADEN_PADRAO = 3;
 export const TIMEOUT_CADASTRO_CEMADEN_MS = 8_000;
 export const TIMEOUT_LEITURA_UF_CEMADEN_MS = 7_500;
 export const TAMANHO_LOTE_PROXY_CEMADEN_PADRAO = 9;
-export const TIMEOUT_LOTE_PROXY_CEMADEN_MS = 22_000;
+export const TIMEOUT_LOTE_PROXY_CEMADEN_MS = 26_000;
+export const TIMEOUT_CADASTRO_PROXY_CEMADEN_MS = 25_000;
 export const ATRASO_RETENTATIVA_CEMADEN_MS = 300;
 export const JITTER_MAXIMO_RETENTATIVA_CEMADEN_MS = 250;
 const RAIO_COBERTURA_REGIONAL_PICO_GRAUS = 2.65;
 const NOME_SERVICO_SENTRY = "supabase-atualizar-dados-dinamicos";
 
-/** Lista canônica ordenada das 27 Unidades Federativas do Brasil consultadas no Data Lake v2 (PEA-0040). */
-export const UFS_BRASIL_27: ReadonlyArray<string> = [
-  "AC",
-  "AL",
-  "AM",
-  "AP",
-  "BA",
-  "CE",
-  "DF",
-  "ES",
-  "GO",
-  "MA",
-  "MG",
-  "MS",
-  "MT",
-  "PA",
-  "PB",
-  "PE",
-  "PI",
-  "PR",
-  "RJ",
-  "RN",
-  "RO",
-  "RR",
-  "RS",
-  "SC",
-  "SE",
-  "SP",
-  "TO",
-];
+/** Lista canônica ordenada das 27 Unidades Federativas do Brasil (`aresta_api/ufs_brasil`). */
+export const UFS_BRASIL_27: ReadonlyArray<string> = UFS_BRASIL;
 
 /** Leitura física validada e recente (`<= 75 min`) de um pluviômetro telemétrico do CEMADEN. */
 export interface EstacaoPluviometricaCemaden {
@@ -127,10 +101,16 @@ export interface OpcoesColetaCemaden {
   urlProxyBase?: string;
   /** Token Bearer opcional autenticado pelo Cloudflare Worker `aresta-cemaden-proxy`. */
   tokenProxy?: string;
+  /** Client ID do Service Token Cloudflare Access Zero Trust (enviado em `CF-Access-Client-Id`). */
+  cfAccessClientId?: string;
+  /** Client Secret do Service Token Cloudflare Access Zero Trust (enviado em `CF-Access-Client-Secret`). */
+  cfAccessClientSecret?: string;
   /** Quantidade de UFs por chamada ao proxy em lote (padrão `9` → 3 chamadas para as 27 UFs). */
   tamanhoLoteProxy?: number;
-  /** Timeout em ms por chamada de lote ao proxy (padrão `22000`). */
+  /** Timeout em ms por chamada de lote ao proxy (padrão `26000`, acima do orçamento de `20000 ms` do Worker). */
   timeoutLoteProxyMs?: number;
+  /** Timeout em ms para `/v1/cemaden/cadastro` via proxy (padrão `25000`, acima das 2 tentativas de `10000 ms` do Worker). */
+  timeoutCadastroProxyMs?: number;
   agoraUtc?: Date;
   saude?: RegistroSaudeFontes;
   maxTentativas?: number;
@@ -442,10 +422,33 @@ function ehEnvelopeLoteCemadenValido(
   );
 }
 
+function montarCabecalhosProxyCemaden(params: {
+  tokenProxy?: string;
+  cfAccessClientId?: string;
+  cfAccessClientSecret?: string;
+  aceitarJson?: boolean;
+}): Record<string, string> {
+  return {
+    "User-Agent": "ArestaSupabaseClimaSync/2.5",
+    ...(params.aceitarJson ? { Accept: "application/json" } : {}),
+    ...(params.tokenProxy
+      ? { Authorization: `Bearer ${params.tokenProxy}` }
+      : {}),
+    ...(params.cfAccessClientId && params.cfAccessClientSecret
+      ? {
+        "CF-Access-Client-Id": params.cfAccessClientId,
+        "CF-Access-Client-Secret": params.cfAccessClientSecret,
+      }
+      : {}),
+  };
+}
+
 async function coletarLeiturasUfsViaProxy(params: {
   ufsAlvo: ReadonlyArray<string>;
   urlProxyBase: string;
   tokenProxy?: string;
+  cfAccessClientId?: string;
+  cfAccessClientSecret?: string;
   tamanhoLoteProxy: number;
   timeoutLoteProxyMs: number;
   onFalhaProxy: (motivo: string) => Promise<void>;
@@ -457,6 +460,8 @@ async function coletarLeiturasUfsViaProxy(params: {
     ufsAlvo,
     urlProxyBase,
     tokenProxy,
+    cfAccessClientId,
+    cfAccessClientSecret,
     tamanhoLoteProxy,
     timeoutLoteProxyMs,
     onFalhaProxy,
@@ -470,11 +475,12 @@ async function coletarLeiturasUfsViaProxy(params: {
   const ufsAbortadas: string[] = [];
   let circuitBreakerAcionado = false;
 
-  const cabecalhos: Record<string, string> = {
-    "User-Agent": "ArestaSupabaseClimaSync/2.5",
-    Accept: "application/json",
-    ...(tokenProxy ? { Authorization: `Bearer ${tokenProxy}` } : {}),
-  };
+  const cabecalhos = montarCabecalhosProxyCemaden({
+    tokenProxy,
+    cfAccessClientId,
+    cfAccessClientSecret,
+    aceitarJson: true,
+  });
 
   for (let i = 0; i < ufsAlvo.length; i += tamanhoLoteProxy) {
     const lote = ufsAlvo.slice(i, i + tamanhoLoteProxy);
@@ -489,6 +495,7 @@ async function coletarLeiturasUfsViaProxy(params: {
     try {
       const resp = await fetch(urlLote, {
         headers: cabecalhos,
+        redirect: "manual",
         signal: AbortSignal.timeout(timeoutLoteProxyMs),
       });
       if (resp.status === 200 || resp.status === 502) {
@@ -602,6 +609,8 @@ export async function coletarPluviometrosCemadenAoVivo(
     ? opcoes.urlProxyBase.trim().replace(/\/+$/, "")
     : undefined;
   const tokenProxy = opcoes.tokenProxy?.trim() || undefined;
+  const cfAccessClientId = opcoes.cfAccessClientId?.trim() || undefined;
+  const cfAccessClientSecret = opcoes.cfAccessClientSecret?.trim() || undefined;
   const tamanhoLoteProxy = Math.min(
     15,
     Math.max(
@@ -612,6 +621,10 @@ export async function coletarPluviometrosCemadenAoVivo(
   const timeoutLoteProxyMs = Math.max(
     1,
     opcoes.timeoutLoteProxyMs ?? TIMEOUT_LOTE_PROXY_CEMADEN_MS,
+  );
+  const timeoutCadastroProxyMs = Math.max(
+    1,
+    opcoes.timeoutCadastroProxyMs ?? TIMEOUT_CADASTRO_PROXY_CEMADEN_MS,
   );
   const agora = opcoes.agoraUtc ?? new Date();
   const agoraMs = agora.getTime();
@@ -704,21 +717,32 @@ export async function coletarPluviometrosCemadenAoVivo(
       try {
         let respCad: Response | null = null;
         if (usarProxyNesteTick && urlProxyBase) {
+          let falhaUpstreamCadastroProxy: string | null = null;
           try {
             const respProxyCad = await fetch(
               `${urlProxyBase}${ROTA_OBTER_CADASTRO_CEMADEN}`,
               {
-                headers: {
-                  "User-Agent": "ArestaSupabaseClimaSync/2.5",
-                  ...(tokenProxy
-                    ? { Authorization: `Bearer ${tokenProxy}` }
-                    : {}),
-                },
-                signal: AbortSignal.timeout(Math.max(timeoutCadastroMs, 10_000)),
+                headers: montarCabecalhosProxyCemaden({
+                  tokenProxy,
+                  cfAccessClientId,
+                  cfAccessClientSecret,
+                }),
+                redirect: "manual",
+                signal: AbortSignal.timeout(timeoutCadastroProxyMs),
               },
             );
             if (respProxyCad.ok) {
               respCad = respProxyCad;
+            } else if (respProxyCad.status === 502) {
+              // HTTP 502 indica falha do próprio upstream do CEMADEN já tratada pelo Worker:
+              // não culpa o proxy, não envia alerta falso ao Sentry e mantém o proxy ligado pros lotes.
+              const textoErro = (await respProxyCad.text().catch(() => ""))
+                .trim()
+                .slice(0, 160);
+              falhaUpstreamCadastroProxy =
+                `Cadastro CEMADEN indisponível no upstream via proxy (HTTP 502${
+                  textoErro ? `: ${textoErro}` : ""
+                })`;
             } else {
               const textoErro = (await respProxyCad.text().catch(() => ""))
                 .trim()
@@ -737,6 +761,9 @@ export async function coletarPluviometrosCemadenAoVivo(
                 ? erroProxyCad.message
                 : String(erroProxyCad),
             );
+          }
+          if (falhaUpstreamCadastroProxy) {
+            throw new Error(falhaUpstreamCadastroProxy);
           }
         }
         if (!respCad) {
@@ -850,6 +877,8 @@ export async function coletarPluviometrosCemadenAoVivo(
         ufsAlvo,
         urlProxyBase,
         tokenProxy,
+        cfAccessClientId,
+        cfAccessClientSecret,
         tamanhoLoteProxy,
         timeoutLoteProxyMs,
         onFalhaProxy: (motivo) => reportarFallbackProxy("lote", motivo),

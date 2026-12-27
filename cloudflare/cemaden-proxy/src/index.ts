@@ -40,6 +40,7 @@ export interface AmbienteCemadenProxy {
   CEMADEN_URL_LEITURAS_UF_BASE?: string;
   CEMADEN_URL_CADASTRO_JSONP?: string;
   CEMADEN_TIMEOUT_UF_MS?: string;
+  CEMADEN_ORCAMENTO_LOTE_MS?: string;
   CEMADEN_TIMEOUT_CADASTRO_MS?: string;
   CEMADEN_ATRASO_RETENTATIVA_MS?: string;
   SENTRY_DSN?: string;
@@ -59,7 +60,9 @@ const URL_CEMADEN_CADASTRO_PADRAO =
 const USER_AGENT_UPSTREAM = "ArestaCemadenProxy/1.0 (+https://arestaclimb.com)";
 const CONCORRENCIA_MINILOTE_UFS = 3;
 const MAX_TENTATIVAS_UPSTREAM = 2;
-const TIMEOUT_UF_PADRAO_MS = 7_500;
+const TIMEOUT_UF_PADRAO_MS = 6_000;
+const ORCAMENTO_TOTAL_LOTE_PADRAO_MS = 20_000;
+const MARGEM_MINIMA_ORCAMENTO_MS = 50;
 const TIMEOUT_CADASTRO_PADRAO_MS = 10_000;
 const ATRASO_RETENTATIVA_PADRAO_MS = 250;
 
@@ -112,63 +115,62 @@ async function aguardarMs(ms: number): Promise<void> {
   await new Promise((resolver) => setTimeout(resolver, ms));
 }
 
-type ResultadoBuscaUf =
+type ResultadoTentativaUf =
   | { ok: true; bytesArrayJson: Uint8Array }
-  | { ok: false; motivo: string };
+  | { ok: false; motivo: string; retentavel: boolean; falhaTransporte: boolean };
 
-async function buscarUfCemadenComRetentativa(
+async function buscarUfCemadenUmaTentativa(
   urlBase: string,
   uf: string,
   timeoutMs: number,
-  atrasoMs: number,
-): Promise<ResultadoBuscaUf> {
+): Promise<ResultadoTentativaUf> {
   const separador = urlBase.includes("?") ? "&" : "?";
   const url = `${urlBase}${separador}uf=${encodeURIComponent(uf)}`;
-  let ultimoMotivo = "Falha desconhecida no CEMADEN.";
 
-  for (let tentativa = 1; tentativa <= MAX_TENTATIVAS_UPSTREAM; tentativa++) {
-    let retentavel = false;
-    try {
-      const resp = await fetch(url, {
-        headers: {
-          "User-Agent": USER_AGENT_UPSTREAM,
-          Accept: "application/json, text/plain, */*",
-        },
-        signal: AbortSignal.timeout(timeoutMs),
-      });
+  try {
+    const resp = await fetch(url, {
+      headers: {
+        "User-Agent": USER_AGENT_UPSTREAM,
+        Accept: "application/json, text/plain, */*",
+      },
+      signal: AbortSignal.timeout(Math.max(1, timeoutMs)),
+    });
 
-      if (!resp.ok) {
-        await resp.body?.cancel();
-        ultimoMotivo = `HTTP ${resp.status}`;
-        retentavel = resp.status >= 500 || resp.status === 429;
-      } else {
-        const bytesBrutos = new Uint8Array(await resp.arrayBuffer());
-        const validacao = validarPayloadArrayJsonBruto(bytesBrutos);
-        if (validacao.valido) {
-          return {
-            ok: true,
-            bytesArrayJson: bytesBrutos.subarray(
-              validacao.inicio,
-              validacao.fim,
-            ),
-          };
-        }
-        ultimoMotivo = validacao.motivo;
-        retentavel = false;
-      }
-    } catch (erro) {
-      ultimoMotivo = erro instanceof Error ? erro.message : String(erro);
-      retentavel = true;
+    if (!resp.ok) {
+      await resp.body?.cancel();
+      return {
+        ok: false,
+        motivo: `HTTP ${resp.status}`,
+        retentavel: resp.status >= 500 || resp.status === 429,
+        falhaTransporte: false,
+      };
     }
 
-    if (retentavel && tentativa < MAX_TENTATIVAS_UPSTREAM) {
-      await aguardarMs(atrasoMs);
-    } else {
-      break;
+    const bytesBrutos = new Uint8Array(await resp.arrayBuffer());
+    const validacao = validarPayloadArrayJsonBruto(bytesBrutos);
+    if (validacao.valido) {
+      return {
+        ok: true,
+        bytesArrayJson: bytesBrutos.subarray(
+          validacao.inicio,
+          validacao.fim,
+        ),
+      };
     }
+    return {
+      ok: false,
+      motivo: validacao.motivo,
+      retentavel: false,
+      falhaTransporte: false,
+    };
+  } catch (erro) {
+    return {
+      ok: false,
+      motivo: erro instanceof Error ? erro.message : String(erro),
+      retentavel: true,
+      falhaTransporte: true,
+    };
   }
-
-  return { ok: false, motivo: ultimoMotivo };
 }
 
 async function processarLoteUfs(
@@ -188,34 +190,126 @@ async function processarLoteUfs(
     env.CEMADEN_TIMEOUT_UF_MS,
     TIMEOUT_UF_PADRAO_MS,
   );
+  const orcamentoLoteMs = lerInteiroPositivo(
+    env.CEMADEN_ORCAMENTO_LOTE_MS,
+    ORCAMENTO_TOTAL_LOTE_PADRAO_MS,
+  );
   const atrasoMs = lerInteiroPositivo(
     env.CEMADEN_ATRASO_RETENTATIVA_MS,
     ATRASO_RETENTATIVA_PADRAO_MS,
     true,
   );
 
+  const prazoLimiteMs = Date.now() + orcamentoLoteMs;
   const sucessos: SucessoUfBruto[] = [];
   const erros: ErroUfBruto[] = [];
 
   for (let i = 0; i < analise.ufs.length; i += CONCORRENCIA_MINILOTE_UFS) {
+    const restanteInicioMs = prazoLimiteMs - Date.now();
+    if (restanteInicioMs <= MARGEM_MINIMA_ORCAMENTO_MS) {
+      for (const ufRest of analise.ufs.slice(i)) {
+        erros.push({
+          uf: ufRest,
+          motivo: "Orçamento de tempo do lote excedido no proxy.",
+        });
+      }
+      break;
+    }
+
     const minilote = analise.ufs.slice(i, i + CONCORRENCIA_MINILOTE_UFS);
-    const resultados = await Promise.all(
+    const timeoutTentativa1 = Math.min(timeoutMs, restanteInicioMs);
+    const resultadosTentativa1 = await Promise.all(
       minilote.map(async (uf) => ({
         uf,
-        resultado: await buscarUfCemadenComRetentativa(
+        resultado: await buscarUfCemadenUmaTentativa(
           urlBase,
           uf,
-          timeoutMs,
-          atrasoMs,
+          timeoutTentativa1,
         ),
       })),
     );
-    for (const { uf, resultado } of resultados) {
+
+    const todasFalhasTransporte =
+      sucessos.length === 0 &&
+      minilote.length >= 2 &&
+      resultadosTentativa1.every(
+        ({ resultado }) => !resultado.ok && resultado.falhaTransporte,
+      );
+
+    if (todasFalhasTransporte) {
+      for (const { uf, resultado } of resultadosTentativa1) {
+        if (!resultado.ok) {
+          erros.push({ uf, motivo: resultado.motivo });
+        }
+      }
+      for (const ufRest of analise.ufs.slice(i + minilote.length)) {
+        erros.push({
+          uf: ufRest,
+          motivo:
+            "Abortado pelo circuit-breaker do proxy após falha total no mini-lote anterior.",
+        });
+      }
+      break;
+    }
+
+    const pendentesRetentativa: Array<{ uf: string; motivoAnterior: string }> =
+      [];
+
+    for (const { uf, resultado } of resultadosTentativa1) {
       if (resultado.ok) {
         sucessos.push({ uf, bytesArrayJson: resultado.bytesArrayJson });
+      } else if (resultado.retentavel && MAX_TENTATIVAS_UPSTREAM > 1) {
+        pendentesRetentativa.push({ uf, motivoAnterior: resultado.motivo });
       } else {
         erros.push({ uf, motivo: resultado.motivo });
       }
+    }
+
+    if (pendentesRetentativa.length > 0) {
+      const restanteParaRetryMs = prazoLimiteMs - Date.now();
+      if (restanteParaRetryMs > atrasoMs + MARGEM_MINIMA_ORCAMENTO_MS) {
+        await aguardarMs(atrasoMs);
+        const timeoutTentativa2 = Math.min(
+          timeoutMs,
+          Math.max(1, prazoLimiteMs - Date.now()),
+        );
+        const resultadosTentativa2 = await Promise.all(
+          pendentesRetentativa.map(async ({ uf }) => ({
+            uf,
+            resultado: await buscarUfCemadenUmaTentativa(
+              urlBase,
+              uf,
+              timeoutTentativa2,
+            ),
+          })),
+        );
+        for (const { uf, resultado } of resultadosTentativa2) {
+          if (resultado.ok) {
+            sucessos.push({ uf, bytesArrayJson: resultado.bytesArrayJson });
+          } else {
+            erros.push({ uf, motivo: resultado.motivo });
+          }
+        }
+      } else {
+        for (const { uf, motivoAnterior } of pendentesRetentativa) {
+          erros.push({ uf, motivo: motivoAnterior });
+        }
+      }
+    }
+
+    if (
+      sucessos.length === 0 &&
+      minilote.length >= 2 &&
+      i + minilote.length < analise.ufs.length
+    ) {
+      for (const ufRest of analise.ufs.slice(i + minilote.length)) {
+        erros.push({
+          uf: ufRest,
+          motivo:
+            "Abortado pelo circuit-breaker do proxy após falha total no mini-lote anterior.",
+        });
+      }
+      break;
     }
   }
 
@@ -403,6 +497,9 @@ export default Sentry.withSentry(
         delete event.request.headers["authorization"];
         delete event.request.headers["cookie"];
         delete event.request.headers["x-api-key"];
+        delete event.request.headers["cf-access-client-id"];
+        delete event.request.headers["cf-access-client-secret"];
+        delete event.request.headers["cf-access-jwt-assertion"];
       }
       return event;
     },

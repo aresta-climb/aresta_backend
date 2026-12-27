@@ -333,3 +333,163 @@ Deno.test("cemaden-proxy: trata timeout real de upstream no lote e no cadastro c
     await servidorLento.shutdown();
   }
 });
+
+Deno.test("cemaden-proxy: circuit-breaker intra-lote aborta imediatamente em falha de transporte no 1o mini-lote e apos retentativa em 503", async () => {
+  const encerramentos: Array<() => void> = [];
+  const ufsChamadasTimeout: string[] = [];
+  const servidorTravado = Deno.serve(
+    { port: 0, hostname: "127.0.0.1", onListen: () => {} },
+    (req) => {
+      const uf = new URL(req.url).searchParams.get("uf") ?? "";
+      ufsChamadasTimeout.push(uf);
+      return new Promise<Response>((resolve) => {
+        let resolvido = false;
+        const finalizar = () => {
+          if (resolvido) return;
+          resolvido = true;
+          clearTimeout(id);
+          resolve(new Response("[]", { status: 200 }));
+        };
+        const id = setTimeout(finalizar, 1500);
+        encerramentos.push(finalizar);
+      });
+    },
+  );
+
+  const ufsChamadas503: string[] = [];
+  const servidor503 = Deno.serve(
+    { port: 0, hostname: "127.0.0.1", onListen: () => {} },
+    (req) => {
+      const uf = new URL(req.url).searchParams.get("uf") ?? "";
+      ufsChamadas503.push(uf);
+      return new Response("indisponivel", { status: 503 });
+    },
+  );
+
+  try {
+    const relator = new RelatorSentryFake();
+
+    // 1. Timeout total no 1o mini-lote (AC,AL,AM): pula retentativa e aborta as outras 6 UFs sem chama-las
+    const resTimeout = await processarRequisicao(
+      new Request(
+        `${URL_SERVIDOR_PADRAO}${ROTA_COLETAR_LOTE_UFS_CEMADEN}?ufs=AC,AL,AM,AP,BA,CE,DF,ES,GO`,
+        { headers: { Authorization: "Bearer token-ok" } },
+      ),
+      {
+        CEMADEN_PROXY_TOKEN: "token-ok",
+        CEMADEN_URL_LEITURAS_UF_BASE:
+          `http://127.0.0.1:${servidorTravado.addr.port}/getJson2.php`,
+        CEMADEN_TIMEOUT_UF_MS: "40",
+        CEMADEN_ATRASO_RETENTATIVA_MS: "0",
+        relatorSentry: relator,
+        SENTRY_DSN: "https://fake@sentry.io/1",
+      },
+    );
+    assertEquals(resTimeout.status, 502);
+    const corpoTimeout = await resTimeout.json();
+    assertEquals(corpoTimeout.ok, {});
+    assertEquals(Object.keys(corpoTimeout.erros).sort(), [
+      "AC",
+      "AL",
+      "AM",
+      "AP",
+      "BA",
+      "CE",
+      "DF",
+      "ES",
+      "GO",
+    ]);
+    // Apenas 1 tentativa das 3 primeiras UFs (sem retry e sem tocar nos mini-lotes 2 e 3)
+    assertEquals(ufsChamadasTimeout.sort(), ["AC", "AL", "AM"]);
+    assertStringIncludes(corpoTimeout.erros.GO, "circuit-breaker");
+
+    // 2. HTTP 503 total no 1o mini-lote: tenta 2x no mini-lote 1 (6 reqs) e aborta mini-lotes 2 e 3
+    const res503 = await processarRequisicao(
+      new Request(
+        `${URL_SERVIDOR_PADRAO}${ROTA_COLETAR_LOTE_UFS_CEMADEN}?ufs=AC,AL,AM,AP,BA,CE,DF,ES,GO`,
+        { headers: { Authorization: "Bearer token-ok" } },
+      ),
+      {
+        CEMADEN_PROXY_TOKEN: "token-ok",
+        CEMADEN_URL_LEITURAS_UF_BASE:
+          `http://127.0.0.1:${servidor503.addr.port}/getJson2.php`,
+        CEMADEN_TIMEOUT_UF_MS: "200",
+        CEMADEN_ATRASO_RETENTATIVA_MS: "0",
+        relatorSentry: relator,
+        SENTRY_DSN: "https://fake@sentry.io/1",
+      },
+    );
+    assertEquals(res503.status, 502);
+    const corpo503 = await res503.json();
+    assertEquals(corpo503.ok, {});
+    assertEquals(ufsChamadas503.length, 6);
+    assertEquals(
+      ufsChamadas503.every((uf) => ["AC", "AL", "AM"].includes(uf)),
+      true,
+    );
+    assertStringIncludes(corpo503.erros.GO, "circuit-breaker");
+  } finally {
+    for (const finalizar of encerramentos) finalizar();
+    await servidorTravado.shutdown();
+    await servidor503.shutdown();
+  }
+});
+
+Deno.test("cemaden-proxy: respeita orcamento total do lote (CEMADEN_ORCAMENTO_LOTE_MS) devolvendo 200 parcial antes do cliente expirar", async () => {
+  const encerramentos: Array<() => void> = [];
+  const ufsChamadas: string[] = [];
+  const servidor = Deno.serve(
+    { port: 0, hostname: "127.0.0.1", onListen: () => {} },
+    (req) => {
+      const uf = new URL(req.url).searchParams.get("uf") ?? "";
+      ufsChamadas.push(uf);
+      if (uf === "AC") {
+        return new Response(
+          JSON.stringify([{ idestacao: 1, cidade: "Rio Branco", ultimovalor: 0 }]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Promise<Response>((resolve) => {
+        let resolvido = false;
+        const finalizar = () => {
+          if (resolvido) return;
+          resolvido = true;
+          clearTimeout(id);
+          resolve(new Response("[]", { status: 200 }));
+        };
+        const id = setTimeout(finalizar, 1500);
+        encerramentos.push(finalizar);
+      });
+    },
+  );
+
+  try {
+    const res = await processarRequisicao(
+      new Request(
+        `${URL_SERVIDOR_PADRAO}${ROTA_COLETAR_LOTE_UFS_CEMADEN}?ufs=AC,AL,AM,AP,BA,CE`,
+        { headers: { Authorization: "Bearer token-ok" } },
+      ),
+      {
+        CEMADEN_PROXY_TOKEN: "token-ok",
+        CEMADEN_URL_LEITURAS_UF_BASE: `http://127.0.0.1:${servidor.addr.port}/getJson2.php`,
+        CEMADEN_TIMEOUT_UF_MS: "80",
+        CEMADEN_ORCAMENTO_LOTE_MS: "90",
+        CEMADEN_ATRASO_RETENTATIVA_MS: "5",
+      },
+    );
+
+    assertEquals(res.status, 200);
+    const corpo = await res.json();
+    assertEquals(Object.keys(corpo.ok), ["AC"]);
+    assertEquals(Object.keys(corpo.erros).sort(), ["AL", "AM", "AP", "BA", "CE"]);
+    // Mini-lote 2 nao deve nem ser disparado depois que o orcamento ja esgotou
+    assertEquals(
+      ufsChamadas.every((uf) => ["AC", "AL", "AM"].includes(uf)),
+      true,
+    );
+    assertStringIncludes(corpo.erros.CE, "Orçamento de tempo");
+  } finally {
+    for (const finalizar of encerramentos) finalizar();
+    await servidor.shutdown();
+  }
+});

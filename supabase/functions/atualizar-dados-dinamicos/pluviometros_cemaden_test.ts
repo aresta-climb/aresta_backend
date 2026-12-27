@@ -11,6 +11,8 @@ import {
   calcularHashPicosCemaden,
   coletarPluviometrosCemadenAoVivo,
   interpolarChuvaPluviometrosCemaden,
+  TIMEOUT_CADASTRO_PROXY_CEMADEN_MS,
+  TIMEOUT_LOTE_PROXY_CEMADEN_MS,
   UFS_BRASIL_27,
 } from "./pluviometros_cemaden.ts";
 import { RegistroSaudeFontes } from "./saude_fontes.ts";
@@ -1758,6 +1760,283 @@ test(
       assert.match(relator.eventos[0].mensagem, /HTTP 401/);
     } finally {
       await servidorProxyQuebrado.shutdown();
+      await servidorDireto.shutdown();
+    }
+  },
+);
+
+test(
+  "Pluviômetros CEMADEN (Proxy Cloudflare): HTTP 502 no /cadastro reaproveita cache anterior sem culpar proxy nem desligar proxy para os lotes",
+  async () => {
+    const chamadasProxy: string[] = [];
+    let chamadasDiretas = 0;
+
+    const servidorProxy = Deno.serve(
+      { port: 0, hostname: "127.0.0.1", onListen: () => {} },
+      (req) => {
+        const u = new URL(req.url);
+        chamadasProxy.push(u.pathname);
+        if (u.pathname === "/v1/cemaden/cadastro") {
+          return new Response(
+            JSON.stringify({ erro: "Falha ao consultar cadastro CEMADEN: Signal timed out." }),
+            { status: 502, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (u.pathname === "/v1/cemaden/lote") {
+          const ufs = (u.searchParams.get("ufs") ?? "").split(",").filter(Boolean);
+          const ok: Record<string, unknown[]> = {};
+          for (const uf of ufs) {
+            ok[uf] = uf === "MG"
+              ? [{
+                idestacao: 9410,
+                uf: "MG",
+                cidade: "SANTA LUZIA",
+                nomeestacao: "Carreira",
+                ultimovalor: 0.4,
+                acc1hr: 0.8,
+                acc24hr: 4.0,
+                datahoraUltimovalor: "26/12/26 11:55",
+              }]
+              : [];
+          }
+          return new Response(JSON.stringify({ ok, erros: {} }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response("not found", { status: 404 });
+      },
+    );
+
+    const servidorDireto = Deno.serve(
+      { port: 0, hostname: "127.0.0.1", onListen: () => {} },
+      () => {
+        chamadasDiretas++;
+        return new Response("nao-deveria-chamar", { status: 500 });
+      },
+    );
+
+    try {
+      const picos: PicoCoordenada[] = [
+        { id: "santa_luzia", latitude: -19.77, longitude: -43.85 },
+      ];
+      const cacheExpirado = {
+        atualizado_em: "2026-12-20T10:00:00Z",
+        hash_picos: calcularHashPicosCemaden(picos),
+        ufs_alvo: ["MG", "RJ"],
+        estacoes: [[9410, -19.77, -43.85, "MG", "Carreira"]] as Array<
+          [number, number, number, string, string]
+        >,
+      };
+
+      const saude = new RegistroSaudeFontes();
+      const relator = new RelatorSentryFake();
+
+      const coleta = await coletarPluviometrosCemadenAoVivo(picos, {
+        urlCadastroJsonp: `http://127.0.0.1:${servidorDireto.addr.port}/311_24.json`,
+        urlLeiturasUfBase: `http://127.0.0.1:${servidorDireto.addr.port}/getJson2.php`,
+        urlProxyBase: `http://127.0.0.1:${servidorProxy.addr.port}`,
+        tokenProxy: "tok",
+        ufsAlvoOverride: ["MG", "RJ"],
+        agoraUtc: new Date("2026-12-26T12:00:00Z"),
+        saude,
+        cacheCadastroAnterior: cacheExpirado,
+        relatorSentry: relator,
+        dsnSentry: "https://fake@sentry.io/1",
+        atrasoRetentativaMs: 0,
+      });
+
+      assert.equal(chamadasDiretas, 0);
+      assert.deepEqual(chamadasProxy, ["/v1/cemaden/cadastro", "/v1/cemaden/lote"]);
+      assert.equal(coleta.validas.length, 1);
+      assert.deepEqual(coleta.ufsFalhas, []);
+      assert.equal(saude.paraJson()["cemaden"].status, "parcial");
+      assert.match(
+        saude.paraJson()["cemaden"].detalhe ?? "",
+        /cache anterior reutilizado.*HTTP 502/,
+      );
+      // Zero alertas falsos de queda do proxy Cloudflare no Sentry!
+      assert.equal(relator.eventos.length, 0);
+    } finally {
+      await servidorProxy.shutdown();
+      await servidorDireto.shutdown();
+    }
+  },
+);
+
+test(
+  "Pluviômetros CEMADEN (Zero Trust + Timeouts): envia cabeçalhos CF-Access ao proxy, bloqueia redirect 302 sem vazar segredos ao fallback direto e garante folga de timeout acima do Worker",
+  async () => {
+    assert.equal(TIMEOUT_CADASTRO_PROXY_CEMADEN_MS >= 25_000, true);
+    assert.equal(TIMEOUT_LOTE_PROXY_CEMADEN_MS >= 26_000, true);
+
+    let modo: "ok" | "redirect_access" = "ok";
+    const headersRecebidosProxy: Array<{
+      rota: string;
+      auth: string | null;
+      cfId: string | null;
+      cfSecret: string | null;
+    }> = [];
+    const headersRecebidosDireto: Array<{
+      auth: string | null;
+      cfId: string | null;
+      cfSecret: string | null;
+    }> = [];
+
+    const servidorProxy = Deno.serve(
+      { port: 0, hostname: "127.0.0.1", onListen: () => {} },
+      (req) => {
+        const u = new URL(req.url);
+        headersRecebidosProxy.push({
+          rota: u.pathname,
+          auth: req.headers.get("authorization"),
+          cfId: req.headers.get("cf-access-client-id"),
+          cfSecret: req.headers.get("cf-access-client-secret"),
+        });
+        if (modo === "redirect_access") {
+          return new Response(null, {
+            status: 302,
+            headers: { Location: "https://aresta.cloudflareaccess.com/cdn-cgi/access/login" },
+          });
+        }
+        if (u.pathname === "/v1/cemaden/cadastro") {
+          return new Response(
+            "estacoes(" +
+              JSON.stringify([{
+                estacao: [{
+                  idestacao: 9410,
+                  uf: "MG",
+                  nomeestacao: "Carreira",
+                  latitude: -19.77,
+                  longitude: -43.85,
+                  status: 0,
+                }],
+              }]) +
+              ");",
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            ok: {
+              MG: [{
+                idestacao: 9410,
+                uf: "MG",
+                nomeestacao: "Carreira",
+                ultimovalor: 0.2,
+                acc1hr: 0.2,
+                acc24hr: 0.2,
+                datahoraUltimovalor: "26/12/26 11:55",
+              }],
+            },
+            erros: {},
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      },
+    );
+
+    const servidorDireto = Deno.serve(
+      { port: 0, hostname: "127.0.0.1", onListen: () => {} },
+      (req) => {
+        headersRecebidosDireto.push({
+          auth: req.headers.get("authorization"),
+          cfId: req.headers.get("cf-access-client-id"),
+          cfSecret: req.headers.get("cf-access-client-secret"),
+        });
+        const u = new URL(req.url);
+        if (u.pathname === "/311_24.json") {
+          return new Response(
+            "estacoes(" +
+              JSON.stringify([{
+                estacao: [{
+                  idestacao: 9410,
+                  uf: "MG",
+                  nomeestacao: "Carreira",
+                  latitude: -19.77,
+                  longitude: -43.85,
+                  status: 0,
+                }],
+              }]) +
+              ");",
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify([{
+            idestacao: 9410,
+            uf: "MG",
+            nomeestacao: "Carreira",
+            ultimovalor: 0.2,
+            acc1hr: 0.2,
+            acc24hr: 0.2,
+            datahoraUltimovalor: "26/12/26 11:55",
+          }]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      },
+    );
+
+    try {
+      const picos: PicoCoordenada[] = [
+        { id: "santa_luzia", latitude: -19.77, longitude: -43.85 },
+      ];
+
+      // 1. Fluxo saudável: ambos cabeçalhos CF-Access e Bearer chegam no cadastro e no lote
+      const resOk = await coletarPluviometrosCemadenAoVivo(picos, {
+        urlCadastroJsonp: `http://127.0.0.1:${servidorDireto.addr.port}/311_24.json`,
+        urlLeiturasUfBase: `http://127.0.0.1:${servidorDireto.addr.port}/getJson2.php`,
+        urlProxyBase: `http://127.0.0.1:${servidorProxy.addr.port}`,
+        tokenProxy: "segredo-bearer",
+        cfAccessClientId: "cid.access",
+        cfAccessClientSecret: "csec-123",
+        ufsAlvoOverride: ["MG"],
+        agoraUtc: new Date("2026-12-26T12:00:00Z"),
+        atrasoRetentativaMs: 0,
+      });
+      assert.equal(resOk.validas.length, 1);
+      assert.equal(headersRecebidosDireto.length, 0);
+      assert.deepEqual(headersRecebidosProxy, [
+        {
+          rota: "/v1/cemaden/cadastro",
+          auth: "Bearer segredo-bearer",
+          cfId: "cid.access",
+          cfSecret: "csec-123",
+        },
+        {
+          rota: "/v1/cemaden/lote",
+          auth: "Bearer segredo-bearer",
+          cfId: "cid.access",
+          cfSecret: "csec-123",
+        },
+      ]);
+
+      // 2. Redirect 302 do Access (ex.: Service Token incorreto): não segue redirect, reporta Sentry e cai no direto sem cabeçalhos privados
+      modo = "redirect_access";
+      const relator = new RelatorSentryFake();
+      const resFallback = await coletarPluviometrosCemadenAoVivo(picos, {
+        urlCadastroJsonp: `http://127.0.0.1:${servidorDireto.addr.port}/311_24.json`,
+        urlLeiturasUfBase: `http://127.0.0.1:${servidorDireto.addr.port}/getJson2.php`,
+        urlProxyBase: `http://127.0.0.1:${servidorProxy.addr.port}`,
+        tokenProxy: "segredo-bearer",
+        cfAccessClientId: "cid.access",
+        cfAccessClientSecret: "csec-123",
+        ufsAlvoOverride: ["MG"],
+        agoraUtc: new Date("2026-12-26T12:00:00Z"),
+        relatorSentry: relator,
+        dsnSentry: "https://fake@sentry.io/1",
+        atrasoRetentativaMs: 0,
+      });
+      assert.equal(resFallback.validas.length, 1);
+      assert.equal(relator.eventos.length, 1);
+      assert.match(relator.eventos[0].mensagem, /HTTP 302/);
+      assert.equal(headersRecebidosDireto.length, 2);
+      assert.equal(
+        headersRecebidosDireto.every((h) => h.auth === null && h.cfId === null && h.cfSecret === null),
+        true,
+      );
+    } finally {
+      await servidorProxy.shutdown();
       await servidorDireto.shutdown();
     }
   },

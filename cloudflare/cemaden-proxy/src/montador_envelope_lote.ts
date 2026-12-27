@@ -7,38 +7,12 @@
  * na borda para manter o consumo de CPU abaixo de 2 ms no plano gratuito do Cloudflare Workers.
  */
 
+import { UFS_BRASIL } from "../../../aresta_api/openapi/generated/ts/ufs_brasil.ts";
+
 export const MAX_UFS_POR_LOTE_PROXY = 15;
 export const TAMANHO_MAXIMO_PAYLOAD_UF_BYTES = 4 * 1024 * 1024;
 
-export const UFS_BRASIL_VALIDAS: ReadonlySet<string> = new Set([
-  "AC",
-  "AL",
-  "AM",
-  "AP",
-  "BA",
-  "CE",
-  "DF",
-  "ES",
-  "GO",
-  "MA",
-  "MG",
-  "MS",
-  "MT",
-  "PA",
-  "PB",
-  "PE",
-  "PI",
-  "PR",
-  "RJ",
-  "RN",
-  "RO",
-  "RR",
-  "RS",
-  "SC",
-  "SE",
-  "SP",
-  "TO",
-]);
+export const UFS_BRASIL_VALIDAS: ReadonlySet<string> = new Set(UFS_BRASIL);
 
 export type ResultadoAnaliseUfs =
   | { ok: true; ufs: string[] }
