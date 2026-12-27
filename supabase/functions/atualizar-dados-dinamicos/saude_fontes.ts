@@ -21,10 +21,11 @@ export const INTERVALO_BATIMENTO_PERSISTENCIA_SENTRY_MS = 6 * 60 * 60 * 1000;
  * - `cemaden` e `inmet_avisos` (APIs federais `gov.br`) exigem `3` ciclos reais consecutivos
  *   (~`30–40 min` contínuos em falha considerando o backoff anti-drift `9 -> 19 min`), absorvendo
  *   oscilações/timeouts pontuais do `gov.br` sem comprometer o monitoramento de quedas reais.
- * - `pardig`, `weathernext_3`, `arquivamento_r2_historico` e leituras internas de snapshots
- *   estáticos no PostgREST exigem `2` ciclos seguidos, evitando ruído de *flapping* e duplicação
- *   com alertas diretos (como fechamento incompleto, lacuna permanente ou falha de upload R2)
- *   sem mascarar indisponibilidades reais.
+ * - `pardig`, `weathernext_3`, `arquivamento_r2_historico`, os 6 modelos `open_meteo_*` e
+ *   leituras internas de snapshots estáticos no PostgREST exigem `2` ciclos reais seguidos,
+ *   evitando ruído de *flapping* e oscilações pontuais de rede sem mascarar indisponibilidades
+ *   reais (coletas `falha` e `parcial` de `open_meteo_*` entram em backoff automático para
+ *   re-coleta rápida).
  */
 export const CICLOS_MINIMOS_ALERTA_SENTRY_POR_FONTE: Readonly<
   Record<string, number>
@@ -36,6 +37,12 @@ export const CICLOS_MINIMOS_ALERTA_SENTRY_POR_FONTE: Readonly<
   arquivamento_r2_historico: 2,
   leitura_altimetria_supabase: 2,
   leitura_malha_viaria_supabase: 2,
+  open_meteo_ecmwf_ifs: 2,
+  open_meteo_ecmwf_aifs: 2,
+  open_meteo_gfs: 2,
+  open_meteo_icon: 2,
+  open_meteo_ukmo: 2,
+  open_meteo_gem: 2,
 };
 
 const PESO_STATUS: Record<StatusFonte, number> = { ok: 0, parcial: 1, falha: 2 };

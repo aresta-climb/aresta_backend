@@ -725,3 +725,92 @@ test(
     assert.equal(sentryFake.eventos[0].extras["falhas_consecutivas"], 3);
   },
 );
+
+test(
+  "reportarTransicoesSaudeSentry exige 2 ciclos consecutivos reais para alertar qualquer modelo open_meteo_*",
+  async () => {
+    const modelosOpenMeteo = [
+      "open_meteo_ecmwf_ifs",
+      "open_meteo_ecmwf_aifs",
+      "open_meteo_gfs",
+      "open_meteo_icon",
+      "open_meteo_ukmo",
+      "open_meteo_gem",
+    ] as const;
+
+    const sentryFake = new RelatorSentryFake();
+    const dsn = "https://chave@o1.ingest.sentry.io/999";
+    const t0 = new Date("2026-12-27T05:53:00.000Z");
+    const tPropagado = new Date("2026-12-27T06:03:00.000Z");
+    const t1 = new Date("2026-12-27T06:53:00.000Z");
+
+    // 1ª falha/parcial isolada em cada modelo: absorvida sem abrir issue no Sentry
+    const saudeAnteriorOk: Record<
+      string,
+      { status: "ok"; verificado_em: string; detalhe: string }
+    > = {};
+    const saude1 = new RegistroSaudeFontes(() => t0);
+    for (const modelo of modelosOpenMeteo) {
+      saudeAnteriorOk[modelo] = {
+        status: "ok",
+        verificado_em: "2026-12-26T17:53:00.000Z",
+        detalhe: "67 células",
+      };
+      saude1.registrarParcial(
+        modelo,
+        "42/67 células coletadas (lote 1/3: Signal timed out.)",
+      );
+    }
+
+    const enviados1 = await reportarTransicoesSaudeSentry({
+      saudeAtual: saude1,
+      saudeAnterior: saudeAnteriorOk,
+      relator: sentryFake,
+      dsn,
+      agora: t0,
+    });
+    assert.equal(enviados1, 0);
+    assert.equal(sentryFake.eventos.length, 0);
+    for (const modelo of modelosOpenMeteo) {
+      assert.match(
+        saude1.paraJson()[modelo].detalhe ?? "",
+        /\[falhas_consecutivas=1\]/,
+      );
+    }
+
+    // Ciclo intermediário propagado (backoff/slot) não infla falhas_consecutivas nem dispara alerta
+    const saudeProp = new RegistroSaudeFontes(() => tPropagado);
+    saudeProp.propagarNaoExecutadas(saude1.paraJson(), [...modelosOpenMeteo]);
+    const enviadosProp = await reportarTransicoesSaudeSentry({
+      saudeAtual: saudeProp,
+      saudeAnterior: saude1.paraJson(),
+      relator: sentryFake,
+      dsn,
+      agora: tPropagado,
+    });
+    assert.equal(enviadosProp, 0);
+    assert.equal(sentryFake.eventos.length, 0);
+
+    // 2º ciclo real consecutivo degradado dispara alerta real para cada modelo persistente
+    const saude2 = new RegistroSaudeFontes(() => t1);
+    for (const modelo of modelosOpenMeteo) {
+      saude2.registrarParcial(
+        modelo,
+        "42/67 células coletadas (lote 1/3: Signal timed out.)",
+      );
+    }
+    const enviados2 = await reportarTransicoesSaudeSentry({
+      saudeAtual: saude2,
+      saudeAnterior: saudeProp.paraJson(),
+      relator: sentryFake,
+      dsn,
+      agora: t1,
+    });
+    assert.equal(enviados2, modelosOpenMeteo.length);
+    assert.equal(sentryFake.eventos.length, modelosOpenMeteo.length);
+    for (const ev of sentryFake.eventos) {
+      assert.equal(ev.tags["transicao"], "queda");
+      assert.equal(ev.extras["falhas_consecutivas"], 2);
+    }
+  },
+);

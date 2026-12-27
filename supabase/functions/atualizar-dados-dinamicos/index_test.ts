@@ -2156,3 +2156,319 @@ test(
     }
   },
 );
+
+test(
+  "index (Issue #100): coleta parcial Open-Meteo persiste células obtidas, entra em backoff sem avançar ultima_atualizacao_por_fonte e recupera no retry seguinte",
+  async () => {
+    const sentryFake = new RelatorSentryFake();
+    const cronsFake = new RelatorSentryCronsFake();
+    const r2Fake = new PublicadorR2Fake();
+    const pngVazio = await gerarPngRgba256(0, 0, 0, 0);
+    // 26 picos em células distintas de 0.15° -> fatiados em 2 lotes (25 + 1) no open_meteo_gem
+    const picos26 = Array.from({ length: 26 }, (_, i) => {
+      const lat = Number((-15 - i * 0.25).toFixed(2));
+      const lon = -44.0;
+      return {
+        id: `br_mg_pico_${String(i).padStart(2, "0")}`,
+        latE7: Math.round(lat * 1e7),
+        lonE7: Math.round(lon * 1e7),
+        latitude: lat,
+        longitude: lon,
+      };
+    });
+    const indiceBytes = construirIndiceBinaryPb(picos26);
+    const hashViario = calcularHashCatalogoViario(picos26);
+
+    const estadoCelulasBanco = new Map<string, LinhaEstadoCelulaClima>();
+    const ultimaRodadaGemAnterior = "2026-12-26T17:53:00.000Z";
+    const atualizacaoRecenteOutras = "2026-12-27T05:43:00.000Z";
+    // Pré-popula 1 célula por fonte pública (exceto o próprio gem já populado na rodada anterior)
+    // para que apenas open_meteo_gem esteja vencido no slot 5 (:53)
+    for (
+      const [fid, grade] of [
+        ["open_meteo_ecmwf_ifs", 0.09],
+        ["open_meteo_ecmwf_aifs", 0.25],
+        ["open_meteo_gfs", 0.125],
+        ["open_meteo_icon", 0.125],
+        ["open_meteo_ukmo", 0.09],
+        ["met_norway", 0.09],
+        ["open_meteo_gem", 0.15],
+      ] as const
+    ) {
+      estadoCelulasBanco.set(`${fid}::g${grade}:-15.000,-44.000`, {
+        fonte_id: fid,
+        celula_id: `g${grade}:-15.000,-44.000`,
+        grade_graus: grade,
+        latitude_celula: -15.0,
+        longitude_celula: -44.0,
+        altitude_modelo_m: 900,
+        rodada_modelo_utc: null,
+        serie_120h: {
+          fonte_id: fid,
+          nome_fonte: fid,
+          coletado_em: fid === "open_meteo_gem"
+            ? ultimaRodadaGemAnterior
+            : atualizacaoRecenteOutras,
+          rodada_modelo_utc: "",
+          inicio_utc: "2026-12-26T18:00:00Z",
+          passo_horas: 1,
+          horizonte_horas: 1,
+          resolucao_nativa_horas: 3,
+          temp_c: [20],
+        },
+      });
+    }
+
+    let estadoOrq: Record<string, unknown> = {
+      chave: "principal",
+      ultima_atualizacao_por_fonte: {
+        open_meteo_ecmwf_ifs: atualizacaoRecenteOutras,
+        open_meteo_ecmwf_aifs: atualizacaoRecenteOutras,
+        open_meteo_gfs: atualizacaoRecenteOutras,
+        open_meteo_icon: atualizacaoRecenteOutras,
+        open_meteo_ukmo: atualizacaoRecenteOutras,
+        met_norway: atualizacaoRecenteOutras,
+        open_meteo_gem: ultimaRodadaGemAnterior,
+        nasa_firms_inpe: atualizacaoRecenteOutras,
+        inmet_avisos: atualizacaoRecenteOutras,
+        leitura_altimetria_supabase: atualizacaoRecenteOutras,
+        leitura_malha_viaria_supabase: atualizacaoRecenteOutras,
+      },
+      ultimo_quadro_pardig_utc: "2026-12-27T05:50:00.000Z",
+      ultima_data_arquivada_utc: "2026-12-26",
+      backoff_por_fonte: {},
+      saude_fontes: {
+        open_meteo_gem: {
+          status: "ok",
+          verificado_em: ultimaRodadaGemAnterior,
+          detalhe: "26 células (240 h, 2 lotes)",
+        },
+        leitura_altimetria_supabase: {
+          status: "ok",
+          verificado_em: atualizacaoRecenteOutras,
+          detalhe: "ok",
+        },
+        leitura_malha_viaria_supabase: {
+          status: "ok",
+          verificado_em: atualizacaoRecenteOutras,
+          detalhe: "ok",
+        },
+        overpass_osm: {
+          status: "ok",
+          verificado_em: atualizacaoRecenteOutras,
+          detalhe: "ok",
+        },
+      },
+      cache_met_norway_por_pico: {},
+      cache_estado_tempo_real: {
+        ultimo_hash_limpeza_celulas_orfas: hashViario,
+        altimetria_verificada_em: atualizacaoRecenteOutras,
+        altimetria_hash_picos: hashViario,
+        altitudes_por_pico: Object.fromEntries(picos26.map((p) => [p.id, 900])),
+        malha_viaria_verificada_em: atualizacaoRecenteOutras,
+        malha_viaria_hash_picos: hashViario,
+      },
+      estado_picos: {},
+    };
+
+    let modoGem: "lote1_falha" | "tudo_ok" = "lote1_falha";
+    let lotesGemNoTick = 0;
+
+    const servidor = http.createServer(async (req, res) => {
+      const u = new URL(req.url ?? "/", "http://127.0.0.1");
+      const json = (corpo: unknown, status = 200) => {
+        res.writeHead(status, { "content-type": "application/json" });
+        res.end(JSON.stringify(corpo));
+      };
+      if (u.pathname === "/v4/indice.binarypb") {
+        res.writeHead(200).end(indiceBytes);
+        return;
+      }
+      if (u.pathname === ROTA_ESTADO_ORQUESTRADOR_CLIMA) {
+        json([estadoOrq]);
+        return;
+      }
+      if (u.pathname === ROTA_ESTADO_CELULAS_CLIMA) {
+        servirPaginadoRange(req, res, [...estadoCelulasBanco.values()]);
+        return;
+      }
+      if (u.pathname === ROTA_RPC_UPSERT_ESTADO_CELULAS) {
+        const p = JSON.parse(await lerCorpoHttp(req)) as {
+          p_linhas: LinhaEstadoCelulaClima[];
+        };
+        for (const l of p.p_linhas) {
+          estadoCelulasBanco.set(`${l.fonte_id}::${l.celula_id}`, l);
+        }
+        res.writeHead(200).end(String(p.p_linhas.length));
+        return;
+      }
+      if (u.pathname === ROTA_RPC_SALVAR_ESTADO_ORQUESTRADOR) {
+        const p = JSON.parse(await lerCorpoHttp(req));
+        estadoOrq = {
+          chave: "principal",
+          ultima_atualizacao_por_fonte: p.p_ultima_atualizacao_por_fonte,
+          ultimo_quadro_pardig_utc: p.p_ultimo_quadro_pardig_utc,
+          ultima_data_arquivada_utc: p.p_ultima_data_arquivada_utc,
+          backoff_por_fonte: p.p_backoff_por_fonte,
+          saude_fontes: p.p_saude_fontes,
+          cache_met_norway_por_pico: p.p_cache_met_norway_por_pico,
+          cache_estado_tempo_real: p.p_cache_estado_tempo_real,
+          estado_picos: p.p_estado_picos,
+        };
+        res.writeHead(204).end();
+        return;
+      }
+      if (
+        u.pathname === ROTA_PONTOS_CALIBRACAO_PRIVADOS ||
+        u.pathname === ROTA_CACHE_CADASTRO_CEMADEN ||
+        u.pathname === ROTA_CONSULTAR_HISTORICO_CHUVA_PICOS ||
+        u.pathname === ROTA_PICOS_COMUNIDADE_PENDENTES
+      ) {
+        json([]);
+        return;
+      }
+      if (u.pathname === ROTA_RPC_AUDITAR_SAUDE_INFRA_CLIMA) {
+        json({ tamanho_banco_bytes: 1024, maior_id_http_response: 1, falhas_http: [] });
+        return;
+      }
+      if (u.pathname.startsWith("/rest/v1/rpc/")) {
+        await lerCorpoHttp(req);
+        res.writeHead(200).end("0");
+        return;
+      }
+      if (u.pathname === "/public/weather-maps.json") {
+        json({ host: base, radar: { past: [{ time: 1798350000, path: "/v2/radar/1" }] } });
+        return;
+      }
+      if (u.pathname.startsWith("/v2/radar/")) {
+        res.writeHead(200, { "content-type": "image/png" }).end(pngVazio);
+        return;
+      }
+      if (u.pathname === "/cemaden/cadastro.json") {
+        res.writeHead(200).end('estacoes([{"estacao":[]}]);');
+        return;
+      }
+      if (u.pathname === "/cemaden/leituras.php") {
+        json([]);
+        return;
+      }
+      if (u.pathname === "/open-meteo/v1/forecast") {
+        lotesGemNoTick++;
+        const lats = (u.searchParams.get("latitude") ?? "").split(",").filter(Boolean);
+        if (modoGem === "lote1_falha" && lotesGemNoTick === 1) {
+          res.writeHead(504).end("Upstream Timeout");
+          return;
+        }
+        const montar = () => ({
+          elevation: 900,
+          hourly: {
+            time: ["2026-12-27T06:00"],
+            temperature_2m: [21.0],
+            precipitation: [0.0],
+          },
+        });
+        json(lats.length > 1 ? lats.map(() => montar()) : montar());
+        return;
+      }
+      res.writeHead(404).end();
+    });
+
+    await new Promise<void>((r) => servidor.listen(0, "127.0.0.1", r));
+    const base = `http://127.0.0.1:${(servidor.address() as { port: number }).port}`;
+
+    try {
+      let relogioAtual = new Date("2026-12-27T05:53:00.000Z"); // slot 5, 720 min desde 17:53Z
+      const vars: Record<string, string> = {
+        SUPABASE_URL: base,
+        SUPABASE_SERVICE_ROLE_KEY: "sr",
+        ARESTA_SERVING_INDICE_URL: `${base}/v4/indice.binarypb`,
+        NASA_FIRMS_MAP_KEY: "",
+        SENTRY_DSN: "https://pub@o1.ingest.sentry.io/777",
+      };
+      const executar = () =>
+        criarManipuladorAtualizarDadosDinamicos({
+          obterVariavelAmbiente: (k) => vars[k],
+          relatorSentry: sentryFake,
+          relatorSentryCrons: cronsFake,
+          publicadorR2: r2Fake,
+          relogio: () => relogioAtual,
+          urlRainViewerMapas: `${base}/public/weather-maps.json`,
+          urlCemadenCadastroJsonp: `${base}/cemaden/cadastro.json`,
+          urlCemadenLeiturasUfBase: `${base}/cemaden/leituras.php`,
+          urlBaseOpenMeteo: `${base}/open-meteo/v1/forecast`,
+          urlBaseMetNorway: `${base}/met-norway/complete`,
+          urlAlertasInmet: `${base}/inmet/avisos`,
+          urlBasePardig: `${base}/pardig`,
+        })(
+          new Request(`${base}/sync`, {
+            method: "POST",
+            headers: { Authorization: "Bearer sr" },
+          }),
+        );
+
+      // Tick 1 (05:53Z): Lote 1 falha, Lote 2 (1 célula) passa -> status "parcial"
+      // Deve persistir a célula recebida, entrar em backoff SEM avançar ultima_atualizacao_por_fonte e SEM alertar Sentry na 1ª falha
+      lotesGemNoTick = 0;
+      const r1 = await executar();
+      assert.equal(r1.status, 200);
+      const j1 = await r1.json();
+      assert.equal(j1.saude_fontes.open_meteo_gem.status, "parcial");
+      assert.equal(lotesGemNoTick, 2);
+      assert.equal(
+        (estadoOrq.ultima_atualizacao_por_fonte as Record<string, string>)
+          .open_meteo_gem,
+        ultimaRodadaGemAnterior,
+      );
+      const backoff1 = (
+        estadoOrq.backoff_por_fonte as Record<
+          string,
+          { falhas_consecutivas: number; proximo_retry_em: string }
+        >
+      ).open_meteo_gem;
+      assert.ok(backoff1, "open_meteo_gem parcial deve entrar em backoff");
+      assert.equal(backoff1.falhas_consecutivas, 1);
+      assert.equal(backoff1.proximo_retry_em, "2026-12-27T06:02:00.000Z");
+      assert.equal(
+        sentryFake.eventos.filter((e) => e.tags?.fonte === "open_meteo_gem").length,
+        0,
+      );
+
+      // Tick 2 (06:53Z, 1 h depois — slot 5 / atraso severo): continua parcial -> 2º ciclo real dispara alerta no Sentry!
+      lotesGemNoTick = 0;
+      relogioAtual = new Date("2026-12-27T06:53:00.000Z");
+      const r2 = await executar();
+      assert.equal(r2.status, 200);
+      assert.equal(lotesGemNoTick, 2);
+      assert.equal(
+        (estadoOrq.ultima_atualizacao_por_fonte as Record<string, string>)
+          .open_meteo_gem,
+        ultimaRodadaGemAnterior,
+      );
+      assert.equal(
+        sentryFake.eventos.filter((e) => e.tags?.fonte === "open_meteo_gem").length,
+        1,
+      );
+
+      // Tick 3 (07:13Z, após backoff de 19 min expirar e já em atraso severo): recupera 26/26 células -> ok, avança ultima_atualizacao e limpa backoff!
+      modoGem = "tudo_ok";
+      lotesGemNoTick = 0;
+      relogioAtual = new Date("2026-12-27T07:13:00.000Z");
+      const r3 = await executar();
+      assert.equal(r3.status, 200);
+      const j3 = await r3.json();
+      assert.equal(j3.saude_fontes.open_meteo_gem.status, "ok");
+      assert.equal(lotesGemNoTick, 2);
+      assert.equal(
+        (estadoOrq.ultima_atualizacao_por_fonte as Record<string, string>)
+          .open_meteo_gem,
+        "2026-12-27T07:13:00.000Z",
+      );
+      assert.equal(
+        (estadoOrq.backoff_por_fonte as Record<string, unknown>).open_meteo_gem,
+        undefined,
+      );
+    } finally {
+      servidor.close();
+    }
+  },
+);
