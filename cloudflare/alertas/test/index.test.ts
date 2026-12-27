@@ -3465,3 +3465,92 @@ Deno.test("alertas-worker: ClienteWahaHttp envia cabecalhos CF-Access-Client-Id 
   assertEquals(cabecalhosCapturados[0].get("CF-Access-Client-Secret"), "client-secret-xyz");
   assertEquals(cabecalhosCapturados[0].get("X-Api-Key"), "waha-key");
 });
+
+Deno.test("alertas-worker: workflow_run inclui display_title e event no alerta e na GitHub Issue quando presentes", async () => {
+  const discordFake = new ClienteDiscordFake();
+  const ntfyFake = new ClienteNtfyFake();
+  const githubFake = new ClienteGithubAppFake();
+  const resendFake = new ClienteResendFake();
+  const env = criarAmbientePadrao(undefined, resendFake, discordFake);
+  env.CANAL_ALERTAS_ATIVO = "discord";
+  env.ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID = "app-id";
+  env.ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY = "key";
+  env.ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID = "123";
+  env.clienteNtfy = ntfyFake;
+  env.clienteGithubApp = githubFake;
+  githubFake.definirStepsFalhosWorkflowRun(51235844094, ["Obter Arquivos Alterados"]);
+
+  const corpoComContexto = JSON.stringify({
+    action: "completed",
+    repository: { full_name: "aresta-climb/aresta_db" },
+    workflow_run: {
+      id: 51235844094,
+      name: "Integrador de Pull Requests",
+      path: ".github/workflows/pr-integrator.yml",
+      head_branch: "main",
+      event: "issue_comment",
+      display_title: "feat(i18n): tradução piloto completa (PEA-0023 Fase 3)",
+      conclusion: "failure",
+      html_url: "https://github.com/aresta-climb/aresta_db/actions/runs/51235844094",
+      head_commit: {
+        message: "Merge pull request #151 from aresta-climb/feat/pea-0023",
+        author: { name: "aresta-climb-bot[bot]" },
+      },
+    },
+  });
+  const sig1 = await assinarHmacSha256Hex(env.GITHUB_WEBHOOK_SECRET, corpoComContexto);
+  const res1 = await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/github", {
+      method: "POST",
+      headers: { "x-github-event": "workflow_run", "x-hub-signature-256": `sha256=${sig1}` },
+      body: corpoComContexto,
+    }),
+    env,
+  );
+  assertEquals(res1.status, 200);
+  const textoDiscord1 = discordFake.mensagensEnviadas[0].texto;
+  assertStringIncludes(
+    textoDiscord1,
+    "• *Execução:* feat(i18n): tradução piloto completa (PEA-0023 Fase 3)",
+  );
+  assertStringIncludes(textoDiscord1, "• *Evento:* `issue_comment`");
+
+  const issue1 = githubFake.issuesCriadas[0];
+  assertStringIncludes(
+    issue1.corpo,
+    "- **Execução:** feat(i18n): tradução piloto completa (PEA-0023 Fase 3)",
+  );
+  assertStringIncludes(issue1.corpo, "- **Evento:** `issue_comment`");
+
+  // Sem display_title nem event no payload, omite as linhas opcionais sem gerar campos vazios
+  githubFake.definirStepsFalhosWorkflowRun(51235844095, ["Checkout do Repositório"]);
+  const corpoSemContexto = JSON.stringify({
+    action: "completed",
+    repository: { full_name: "aresta-climb/aresta_db" },
+    workflow_run: {
+      id: 51235844095,
+      name: "Deploy para Cloudflare R2 e D1",
+      path: ".github/workflows/deploy.yml",
+      head_branch: "main",
+      conclusion: "failure",
+      html_url: "https://github.com/aresta-climb/aresta_db/actions/runs/51235844095",
+      head_commit: { message: "feat: atualiza catalogo", author: { name: "Renato" } },
+    },
+  });
+  const sig2 = await assinarHmacSha256Hex(env.GITHUB_WEBHOOK_SECRET, corpoSemContexto);
+  const res2 = await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/github", {
+      method: "POST",
+      headers: { "x-github-event": "workflow_run", "x-hub-signature-256": `sha256=${sig2}` },
+      body: corpoSemContexto,
+    }),
+    env,
+  );
+  assertEquals(res2.status, 200);
+  const textoDiscord2 = discordFake.mensagensEnviadas[1].texto;
+  assertEquals(textoDiscord2.includes("*Execução:*"), false);
+  assertEquals(textoDiscord2.includes("*Evento:*"), false);
+  const issue2 = githubFake.issuesCriadas[1];
+  assertEquals(issue2.corpo.includes("**Execução:**"), false);
+  assertEquals(issue2.corpo.includes("**Evento:**"), false);
+});
