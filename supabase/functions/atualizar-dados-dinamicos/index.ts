@@ -98,6 +98,10 @@ import {
   acumularCotaMensalBigQuery,
   coletarPrevisaoWeatherNext,
 } from "./coletor_previsao_weathernext.ts";
+import {
+  enviarSaudeClimaPainel,
+  montarPayloadSaudeClimaPainel,
+} from "./emissor_saude_clima_painel.ts";
 import { filtrarPicosElegiveisWeatherNext } from "./filtro_paises_restritos.ts";
 import { coletarContornosChuvaAoVivo } from "./fusao_contornos_chuva.ts";
 import {
@@ -213,6 +217,8 @@ export interface OpcoesManipuladorAtualizarDadosDinamicos {
   urlAlertasInmet?: string;
   urlBasePardig?: string;
   urlBaseBigQuery?: string;
+  urlBasePainelIngestao?: string;
+  fetchIngestaoPainel?: typeof fetch;
   endpointsOverpass?: ReadonlyArray<string>;
 }
 
@@ -1051,6 +1057,7 @@ export function criarManipuladorAtualizarDadosDinamicos(
         }
       }
 
+      const fontesComColetaNoTick = new Set<string>();
       const coletaCemaden = executarSet.has("cemaden")
         ? await coletarPluviometrosCemadenAoVivo(picos, {
           urlCadastroJsonp: opcoes.urlCemadenCadastroJsonp,
@@ -1074,6 +1081,7 @@ export function criarManipuladorAtualizarDadosDinamicos(
         };
 
       if (executarSet.has("cemaden")) {
+        fontesComColetaNoTick.add("cemaden");
         if (coletaCemaden.cacheCadastroAtualizado) {
           try {
             await salvarCacheCadastroCemadenSupabase(
@@ -1152,6 +1160,7 @@ export function criarManipuladorAtualizarDadosDinamicos(
           );
         } else {
           radarValidoNoTick = true;
+          fontesComColetaNoTick.add("rainviewer");
           estadoOrq.ultima_atualizacao_por_fonte.rainviewer = geradoEm;
           estadoOrq.backoff_por_fonte = limparBackoffFonte(
             estadoOrq.backoff_por_fonte,
@@ -1212,6 +1221,7 @@ export function criarManipuladorAtualizarDadosDinamicos(
               `${bolhasIncendio.length} bolhas de incêndio ativas`,
             );
           }
+          fontesComColetaNoTick.add("nasa_firms_inpe");
           estadoOrq.ultima_atualizacao_por_fonte.nasa_firms_inpe = geradoEm;
           estadoOrq.backoff_por_fonte = limparBackoffFonte(
             estadoOrq.backoff_por_fonte,
@@ -1407,6 +1417,7 @@ export function criarManipuladorAtualizarDadosDinamicos(
           saude,
         });
         if (resInmet.ok) {
+          fontesComColetaNoTick.add("inmet_avisos");
           estadoOrq.ultima_atualizacao_por_fonte.inmet_avisos = geradoEm;
           estadoOrq.backoff_por_fonte = limparBackoffFonte(
             estadoOrq.backoff_por_fonte,
@@ -1573,6 +1584,7 @@ export function criarManipuladorAtualizarDadosDinamicos(
           });
           estadoOrq.cache_met_norway_por_pico = resMet.cacheAtualizado;
           if (resMet.atualizadosNaRodada > 0) {
+            fontesComColetaNoTick.add("met_norway");
             await persistirCelulasPublicasEArquivarV2(
               resMet.seriesAtualizadasPorCelula,
             );
@@ -1624,6 +1636,7 @@ export function criarManipuladorAtualizarDadosDinamicos(
           ambienteSentry,
         });
         if (Object.keys(resOm.seriesPorCelula).length > 0) {
+          fontesComColetaNoTick.add(fontePublicaId);
           await persistirCelulasPublicasEArquivarV2(resOm.seriesPorCelula);
         }
         // Coletas "parcial" preservam as células já obtidas acima, mas entram em backoff sem
@@ -1669,6 +1682,7 @@ export function criarManipuladorAtualizarDadosDinamicos(
           // Avança apenas sobre eventuais lacunas permanentes (> 12h) puladas sem quadros a gravar
           estadoOrq.ultimo_quadro_pardig_utc = resPardig.ultimoQuadroPardigUtc;
         } else {
+          fontesComColetaNoTick.add("pardig");
           for (const quadro of resPardig.quadrosColetados) {
             try {
               await publicarMicroArquivoPardigV2(ctxDataLake, {
@@ -2000,6 +2014,7 @@ export function criarManipuladorAtualizarDadosDinamicos(
               resWn.ultimoInitCandidatoUtc;
           }
         } else {
+          fontesComColetaNoTick.add("weathernext_3");
           for (const rodada of resWn.rodadasColetadas) {
             const { publicas, calibracao } = separarSeriesPorEscopo(
               rodada.previsoesPorCelula,
@@ -2258,9 +2273,43 @@ export function criarManipuladorAtualizarDadosDinamicos(
         }
       }
 
-      const duracaoSegundos =
-        Math.max(0, (opcoes.agoraWallClockMs ?? Date.now)() - inicioWallMs) /
-        1000;
+      const duracaoWallMs = Math.max(
+        0,
+        (opcoes.agoraWallClockMs ?? Date.now)() - inicioWallMs,
+      );
+      const mesAtualUtc = geradoEm.slice(0, 7);
+      const bytesMesBigQuery =
+        estadoOrq.cache_estado_tempo_real.mes_cota_bigquery_utc === mesAtualUtc
+          ? estadoOrq.cache_estado_tempo_real.bytes_cobrados_bigquery_mes ?? null
+          : null;
+      await enviarSaudeClimaPainel({
+        urlBase: opcoes.urlBasePainelIngestao ??
+          obterEnv("PAINEL_INGESTAO_URL"),
+        token: obterEnv("PAINEL_INGESTAO_CLIMA_TOKEN"),
+        payload: montarPayloadSaudeClimaPainel({
+          geradoEm,
+          duracaoMs: duracaoWallMs,
+          cpuMs: guardaOrcamento.cpuDecorridaMs(),
+          saudeAtual: saude,
+          fontesComColetaNoTick,
+          ultimaAtualizacaoPorFonte: estadoOrq.ultima_atualizacao_por_fonte,
+          ultimoQuadroPardigUtc: estadoOrq.ultimo_quadro_pardig_utc ?? null,
+          ultimoInitWeatherNextUtc:
+            estadoOrq.cache_estado_tempo_real.ultimo_init_weathernext_utc ??
+              null,
+          bytesMesBigQuery,
+          ufsFalhasCemaden: executarSet.has("cemaden")
+            ? coletaCemaden.ufsFalhas
+            : [],
+        }),
+        fetchFn: opcoes.fetchIngestaoPainel,
+        relatorSentry: opcoes.relatorSentry,
+        dsnSentry,
+        ambienteSentry,
+        servicoSentry: NOME_SERVICO_SENTRY,
+      });
+
+      const duracaoSegundos = duracaoWallMs / 1000;
       await enviarCheckInSentryCrons(
         {
           dsn: dsnSentry,
