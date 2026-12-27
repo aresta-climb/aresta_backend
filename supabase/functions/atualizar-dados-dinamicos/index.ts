@@ -1617,6 +1617,7 @@ export function criarManipuladorAtualizarDadosDinamicos(
           tokenProxy: tokenProxyOpenMeteo,
           cfAccessClientId: cfAccessClientIdProxyOpenMeteo,
           cfAccessClientSecret: cfAccessClientSecretProxyOpenMeteo,
+          guardaOrcamento,
           saude,
           relatorSentry: opcoes.relatorSentry,
           dsnSentry,

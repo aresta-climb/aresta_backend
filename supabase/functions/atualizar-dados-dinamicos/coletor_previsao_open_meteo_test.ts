@@ -6,10 +6,12 @@ import http from "node:http";
 import { RelatorSentryFake } from "../compartilhado/relator_sentry_fake.ts";
 import {
   coletarPrevisaoOpenMeteo,
+  MAX_FALHAS_CONSECUTIVAS_LOTES_OPEN_METEO,
   TAMANHO_LOTE_OPEN_METEO_PADRAO,
   TIMEOUT_OPEN_METEO_PADRAO_MS,
 } from "./coletor_previsao_open_meteo.ts";
 import type { CelulaGradeClima } from "./grade_celulas_clima.ts";
+import { GuardaOrcamentoExecucao } from "./registro_fontes_clima.ts";
 import { RegistroSaudeFontes } from "./saude_fontes.ts";
 
 const CELULAS_GFS: CelulaGradeClima[] = [
@@ -552,4 +554,193 @@ Deno.test("coletor_previsao_open_meteo: timeout ou truncamento durante leitura d
     servidor.closeAllConnections?.();
     servidor.close();
   }
+});
+
+Deno.test("coletor_previsao_open_meteo: desativa proxy no mesmo tick após 1ª falha (1 evento Sentry) e aciona circuit-breaker após 2 lotes falhos consecutivos", async () => {
+  assertEquals(MAX_FALHAS_CONSECUTIVAS_LOTES_OPEN_METEO, 2);
+
+  const celulas4: CelulaGradeClima[] = [
+    ...CELULAS_GFS,
+    { celulaId: "g0.25:-25.500,-49.250", gradeGraus: 0.25, latitude: -25.5, longitude: -49.25 },
+  ];
+
+  let chamadasProxy = 0;
+  let chamadasDiretas = 0;
+  let modoDireto: "ok" | "falha_tudo" | "ok_so_lote1" = "ok";
+
+  const fetchFake: typeof fetch = (input) => {
+    const u = new URL(String(input));
+    if (u.pathname.startsWith("/proxy")) {
+      chamadasProxy++;
+      return Promise.resolve(new Response("Proxy timeout", { status: 504 }));
+    }
+    chamadasDiretas++;
+    if (
+      modoDireto === "falha_tudo" ||
+      (modoDireto === "ok_so_lote1" && chamadasDiretas > 1)
+    ) {
+      return Promise.resolve(new Response("Upstream timeout", { status: 504 }));
+    }
+    return Promise.resolve(
+      new Response(
+        JSON.stringify({
+          elevation: 900,
+          hourly: {
+            time: ["2026-12-27T18:00"],
+            temperature_2m: [22.0],
+            precipitation: [0.0],
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+  };
+
+  const agora = new Date("2026-12-27T18:53:00.000Z");
+  const sentryFake = new RelatorSentryFake();
+  const dsn = "https://pub@o1.ingest.sentry.io/999";
+
+  // 1. Proxy cai no lote 1, direto saudável -> proxy não é reconsultado nos lotes 2..4 (1 único evento Sentry)
+  const rProxyOff = await coletarPrevisaoOpenMeteo({
+    fonteId: "open_meteo_gem",
+    celulas: celulas4,
+    agora,
+    tamanhoLote: 1,
+    urlBase: "https://direto.local/v1/forecast",
+    urlProxy: "https://proxy.local/proxy/v1/forecast",
+    tokenProxy: "tok",
+    relatorSentry: sentryFake,
+    dsnSentry: dsn,
+    fetchFn: fetchFake,
+  });
+  assertEquals(rProxyOff.status, "ok");
+  assertEquals(rProxyOff.usouFallbackDireto, true);
+  assertEquals(chamadasProxy, 1);
+  assertEquals(chamadasDiretas, 4);
+  assertEquals(sentryFake.eventos.length, 1);
+
+  // 2. Proxy e direto falham -> circuit-breaker interrompe após 2 lotes falhos (sem varrer lotes 3 e 4)
+  chamadasProxy = 0;
+  chamadasDiretas = 0;
+  modoDireto = "falha_tudo";
+  sentryFake.limpar();
+  const saudeCbFalha = new RegistroSaudeFontes(() => agora);
+  const rCbFalha = await coletarPrevisaoOpenMeteo({
+    fonteId: "open_meteo_gem",
+    celulas: celulas4,
+    agora,
+    tamanhoLote: 1,
+    urlBase: "https://direto.local/v1/forecast",
+    urlProxy: "https://proxy.local/proxy/v1/forecast",
+    tokenProxy: "tok",
+    saude: saudeCbFalha,
+    relatorSentry: sentryFake,
+    dsnSentry: dsn,
+    fetchFn: fetchFake,
+  });
+  assertEquals(rCbFalha.status, "falha");
+  assertEquals(chamadasProxy, 1);
+  assertEquals(chamadasDiretas, 2);
+  assertEquals(sentryFake.eventos.length, 1);
+  assertStringIncludes(rCbFalha.erroResumo ?? "", "circuit-breaker");
+
+  // 3. Lote 1 OK, lotes 2 e 3 falham -> circuit-breaker pula lote 4 e devolve parcial 1/4
+  chamadasProxy = 0;
+  chamadasDiretas = 0;
+  modoDireto = "ok_so_lote1";
+  const saudeCbParcial = new RegistroSaudeFontes(() => agora);
+  const rCbParcial = await coletarPrevisaoOpenMeteo({
+    fonteId: "open_meteo_gem",
+    celulas: celulas4,
+    agora,
+    tamanhoLote: 1,
+    urlBase: "https://direto.local/v1/forecast",
+    saude: saudeCbParcial,
+    fetchFn: fetchFake,
+  });
+  assertEquals(rCbParcial.status, "parcial");
+  assertEquals(chamadasDiretas, 3);
+  assertEquals(Object.keys(rCbParcial.seriesPorCelula).length, 1);
+  assertStringIncludes(
+    saudeCbParcial.paraJson().open_meteo_gem.detalhe ?? "",
+    "1/4 células coletadas",
+  );
+  assertStringIncludes(rCbParcial.erroResumo ?? "", "circuit-breaker");
+});
+
+Deno.test("coletor_previsao_open_meteo: respeita GuardaOrcamentoExecucao entre lotes e antes do fallback direto", async () => {
+  const agora = new Date("2026-12-27T18:53:00.000Z");
+
+  // 1. Estoura orçamento após lote 1 OK -> interrompe lotes 2 e 3 sem HTTP extra
+  let relogioMs = 0;
+  const guardaEntreLotes = new GuardaOrcamentoExecucao({
+    limiteWallClockMs: 1_000,
+    agoraMs: () => relogioMs,
+    lerCpuMs: () => 0,
+  });
+  let chamadas = 0;
+  const rParcialOrc = await coletarPrevisaoOpenMeteo({
+    fonteId: "open_meteo_gem",
+    celulas: CELULAS_GFS,
+    agora,
+    tamanhoLote: 1,
+    guardaOrcamento: guardaEntreLotes,
+    fetchFn: () => {
+      chamadas++;
+      relogioMs += 1_200;
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            elevation: 900,
+            hourly: {
+              time: ["2026-12-27T18:00"],
+              temperature_2m: [22.0],
+              precipitation: [0.0],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+      );
+    },
+  });
+  assertEquals(chamadas, 1);
+  assertEquals(rParcialOrc.status, "parcial");
+  assertEquals(Object.keys(rParcialOrc.seriesPorCelula).length, 1);
+  assertStringIncludes(rParcialOrc.erroResumo ?? "", "guarda de orçamento (wall_clock)");
+
+  // 2. Estoura orçamento durante tentativa do proxy -> não gasta mais tempo no fallback direto
+  let relogioProxyMs = 0;
+  const guardaAntesDireto = new GuardaOrcamentoExecucao({
+    limiteWallClockMs: 1_000,
+    agoraMs: () => relogioProxyMs,
+    lerCpuMs: () => 0,
+  });
+  let chamadasProxy = 0;
+  let chamadasDiretas = 0;
+  const rSemDireto = await coletarPrevisaoOpenMeteo({
+    fonteId: "open_meteo_gem",
+    celulas: CELULAS_GFS,
+    agora,
+    tamanhoLote: 1,
+    urlBase: "https://direto.local/v1/forecast",
+    urlProxy: "https://proxy.local/proxy/v1/forecast",
+    tokenProxy: "tok",
+    guardaOrcamento: guardaAntesDireto,
+    relatorSentry: new RelatorSentryFake(),
+    dsnSentry: "https://pub@o1.ingest.sentry.io/999",
+    fetchFn: (input) => {
+      const u = new URL(String(input));
+      if (u.pathname.startsWith("/proxy")) {
+        chamadasProxy++;
+        relogioProxyMs += 1_500;
+        return Promise.resolve(new Response("timeout", { status: 504 }));
+      }
+      chamadasDiretas++;
+      return Promise.resolve(new Response("ok", { status: 200 }));
+    },
+  });
+  assertEquals(chamadasProxy, 1);
+  assertEquals(chamadasDiretas, 0);
+  assertEquals(rSemDireto.status, "falha");
+  assertStringIncludes(rSemDireto.erroResumo ?? "", "guarda de orçamento (wall_clock)");
 });

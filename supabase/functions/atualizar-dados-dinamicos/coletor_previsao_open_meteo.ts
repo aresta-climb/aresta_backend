@@ -15,6 +15,7 @@ import {
 } from "../compartilhado/relator_sentry.ts";
 import type { CelulaGradeClima } from "./grade_celulas_clima.ts";
 import {
+  type GuardaOrcamentoExecucao,
   type IdFonteOpenMeteo,
   obterDefinicaoFonte,
 } from "./registro_fontes_clima.ts";
@@ -23,6 +24,8 @@ import type { RegistroSaudeFontes } from "./saude_fontes.ts";
 export const URL_BASE_OPEN_METEO = "https://api.open-meteo.com/v1/forecast";
 export const TAMANHO_LOTE_OPEN_METEO_PADRAO = 25;
 export const TIMEOUT_OPEN_METEO_PADRAO_MS = 20_000;
+/** Interrompe lotes restantes do mesmo tick após falhas consecutivas para evitar estouro de wall-clock. */
+export const MAX_FALHAS_CONSECUTIVAS_LOTES_OPEN_METEO = 2;
 const NOME_SERVICO_SENTRY = "supabase-atualizar-dados-dinamicos";
 const VARIAVEIS_HORARIAS_BASE = [
   "temperature_2m",
@@ -56,6 +59,8 @@ export interface OpcoesColetaOpenMeteo {
   cfAccessClientSecret?: string;
   /** Máximo de células por requisição multi-coordenadas sequencial (padrão `25`). */
   tamanhoLote?: number;
+  /** Guarda preventiva de orçamento (wall-clock / CPU) para interromper novos lotes antes do hard-kill. */
+  guardaOrcamento?: GuardaOrcamentoExecucao;
   saude?: RegistroSaudeFontes;
   timeoutMs?: number;
   fetchFn?: typeof fetch;
@@ -186,10 +191,12 @@ export async function coletarPrevisaoOpenMeteo(
   const lotes = fatiarLotesCelulas(opcoes.celulas, tamanhoLote);
   const seriesPorCelula: Record<string, SerieCelulaPrevisaoR2> = {};
   let falhas = 0;
+  let falhasConsecutivas = 0;
   let abortadoPorCota = false;
   let ultimoErro = "";
   let retryAfterSegundos: number | undefined;
   let usouFallbackDireto = false;
+  let proxyDesativadoNoTick = false;
 
   type ResultadoRequisicaoLote =
     | { tipo: "ok"; json: unknown }
@@ -234,7 +241,7 @@ export async function coletarPrevisaoOpenMeteo(
       "User-Agent": "ArestaClimb/1.0 (+https://arestaclimb.com)",
     };
 
-    if (!urlProxy) {
+    if (!urlProxy || proxyDesativadoNoTick) {
       return await buscarDireto(queryString, cabecalhosBase);
     }
 
@@ -284,7 +291,9 @@ export async function coletarPrevisaoOpenMeteo(
         : String(erroProxy);
     }
 
-    // Contingência explícita autorizada: reporta falha do proxy ao Sentry e segue direto ao Open-Meteo
+    // Contingência explícita autorizada: desativa proxy nos lotes restantes do mesmo tick,
+    // reporta uma única falha ao Sentry e segue direto ao Open-Meteo (se houver orçamento)
+    proxyDesativadoNoTick = true;
     usouFallbackDireto = true;
     await relatarErroSentry(
       new Error(
@@ -310,12 +319,23 @@ export async function coletarPrevisaoOpenMeteo(
       opcoes.relatorSentry,
     );
 
+    if (opcoes.guardaOrcamento && !opcoes.guardaOrcamento.possuiOrcamento()) {
+      const motivo = opcoes.guardaOrcamento.motivoEstouro() ?? "wall_clock";
+      throw new Error(`interrompido por guarda de orçamento (${motivo})`);
+    }
+
     return await buscarDireto(queryString, cabecalhosBase);
   };
 
   for (let idxLote = 0; idxLote < lotes.length; idxLote++) {
     const lote = lotes[idxLote];
     const rotuloLote = `lote ${idxLote + 1}/${lotes.length}`;
+    if (opcoes.guardaOrcamento && !opcoes.guardaOrcamento.possuiOrcamento()) {
+      const motivo = opcoes.guardaOrcamento.motivoEstouro() ?? "wall_clock";
+      for (let k = idxLote; k < lotes.length; k++) falhas += lotes[k].length;
+      ultimoErro = `${rotuloLote}: interrompido por guarda de orçamento (${motivo})`;
+      break;
+    }
     const params = new URLSearchParams({
       latitude: lote.map((c) => String(c.latitude)).join(","),
       longitude: lote.map((c) => String(c.longitude)).join(","),
@@ -475,10 +495,29 @@ export async function coletarPrevisaoOpenMeteo(
 
         seriesPorCelula[celula.celulaId] = serie;
       }
+      falhasConsecutivas = 0;
     } catch (erro) {
       falhas += lote.length;
+      falhasConsecutivas++;
       const msgErro = erro instanceof Error ? erro.message : String(erro);
       ultimoErro = `${rotuloLote}: ${msgErro}`;
+      if (opcoes.guardaOrcamento && !opcoes.guardaOrcamento.possuiOrcamento()) {
+        for (let k = idxLote + 1; k < lotes.length; k++) {
+          falhas += lotes[k].length;
+        }
+        break;
+      }
+      if (
+        falhasConsecutivas >= MAX_FALHAS_CONSECUTIVAS_LOTES_OPEN_METEO &&
+        idxLote + 1 < lotes.length
+      ) {
+        for (let k = idxLote + 1; k < lotes.length; k++) {
+          falhas += lotes[k].length;
+        }
+        ultimoErro =
+          `${ultimoErro} (circuit-breaker após ${falhasConsecutivas} lotes falhos consecutivos)`;
+        break;
+      }
     }
   }
 
