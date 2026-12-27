@@ -4,7 +4,11 @@
 import { assert, assertEquals, assertStringIncludes } from "@std/assert";
 import http from "node:http";
 import { RelatorSentryFake } from "../compartilhado/relator_sentry_fake.ts";
-import { coletarPrevisaoOpenMeteo } from "./coletor_previsao_open_meteo.ts";
+import {
+  coletarPrevisaoOpenMeteo,
+  TAMANHO_LOTE_OPEN_METEO_PADRAO,
+  TIMEOUT_OPEN_METEO_PADRAO_MS,
+} from "./coletor_previsao_open_meteo.ts";
 import type { CelulaGradeClima } from "./grade_celulas_clima.ts";
 import { RegistroSaudeFontes } from "./saude_fontes.ts";
 
@@ -395,6 +399,156 @@ Deno.test("coletor_previsao_open_meteo: usa proxy autenticado com fallback diret
     assertEquals(chamadasDiretas, 0);
     assertEquals(sentryFake.eventos.length, 0);
   } finally {
+    servidor.closeAllConnections?.();
+    servidor.close();
+  }
+});
+
+Deno.test("coletor_previsao_open_meteo: fatia 67 células em lotes padrão de 25 (timeout padrão 20 s) e inclui número do lote em falha parcial sem vazar celula_id", async () => {
+  assertEquals(TAMANHO_LOTE_OPEN_METEO_PADRAO, 25);
+  assertEquals(TIMEOUT_OPEN_METEO_PADRAO_MS, 20_000);
+
+  const celulas67: CelulaGradeClima[] = Array.from({ length: 67 }, (_, i) => {
+    const lat = Number((-10 - i * 0.15).toFixed(3));
+    const lon = Number((-40 - (i % 7) * 0.15).toFixed(3));
+    return {
+      celulaId: `g0.15:${lat.toFixed(3)},${lon.toFixed(3)}`,
+      gradeGraus: 0.15,
+      latitude: lat,
+      longitude: lon,
+    };
+  });
+
+  const tamanhosLotesRecebidos: number[] = [];
+  let falharPrimeiroLote = false;
+  const servidor = http.createServer((req, res) => {
+    const u = new URL(req.url ?? "/", "http://127.0.0.1");
+    const lats = (u.searchParams.get("latitude") ?? "").split(",").filter(Boolean);
+    tamanhosLotesRecebidos.push(lats.length);
+    if (falharPrimeiroLote && tamanhosLotesRecebidos.length === 1) {
+      res.writeHead(504).end("Gateway Timeout");
+      return;
+    }
+    const montarItem = () => ({
+      elevation: 900,
+      hourly: {
+        time: ["2026-12-27T06:00"],
+        temperature_2m: [24.0],
+        precipitation: [0.0],
+      },
+    });
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(
+      JSON.stringify(
+        lats.length > 1 ? lats.map(() => montarItem()) : montarItem(),
+      ),
+    );
+  });
+  await new Promise<void>((r) => servidor.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${(servidor.address() as { port: number }).port}`;
+
+  try {
+    const agora = new Date("2026-12-27T06:53:00.000Z");
+    const saudeOk = new RegistroSaudeFontes(() => agora);
+    const resOk = await coletarPrevisaoOpenMeteo({
+      fonteId: "open_meteo_gem",
+      celulas: celulas67,
+      agora,
+      urlBase: `${base}/v1/forecast`,
+      saude: saudeOk,
+    });
+    assertEquals(resOk.status, "ok");
+    assertEquals(Object.keys(resOk.seriesPorCelula).length, 67);
+    assertEquals(tamanhosLotesRecebidos, [25, 25, 17]);
+    assertStringIncludes(
+      saudeOk.paraJson().open_meteo_gem.detalhe ?? "",
+      "67 células (240 h, 3 lotes)",
+    );
+
+    // Falha apenas no lote 1/3 -> parcial identificando o lote sem vazar celula_id ou coordenadas
+    tamanhosLotesRecebidos.length = 0;
+    falharPrimeiroLote = true;
+    const saudeParcial = new RegistroSaudeFontes(() => agora);
+    const resParcial = await coletarPrevisaoOpenMeteo({
+      fonteId: "open_meteo_gem",
+      celulas: celulas67,
+      agora,
+      urlBase: `${base}/v1/forecast`,
+      saude: saudeParcial,
+    });
+    assertEquals(resParcial.status, "parcial");
+    assertEquals(Object.keys(resParcial.seriesPorCelula).length, 42);
+    const detalheParcial = saudeParcial.paraJson().open_meteo_gem.detalhe ?? "";
+    assertStringIncludes(detalheParcial, "42/67 células coletadas");
+    assertStringIncludes(detalheParcial, "lote 1/3");
+    assert(!detalheParcial.includes(celulas67[0].celulaId));
+    assert(!detalheParcial.includes("-10.000"));
+  } finally {
+    servidor.closeAllConnections?.();
+    servidor.close();
+  }
+});
+
+Deno.test("coletor_previsao_open_meteo: timeout ou truncamento durante leitura do corpo HTTP 200 do proxy aciona fallback direto reportado ao Sentry", async () => {
+  let chamadasProxy = 0;
+  let chamadasDiretas = 0;
+  const encerradoresStream: Array<() => void> = [];
+  const servidor = http.createServer((req, res) => {
+    const u = new URL(req.url ?? "/", "http://127.0.0.1");
+    if (u.pathname === "/proxy/v1/forecast") {
+      chamadasProxy++;
+      // Devolve headers HTTP 200 imediatamente, mas segura o corpo além de timeoutMs
+      res.writeHead(200, { "content-type": "application/json" });
+      res.write('{"elevation":900,"hourly":');
+      encerradoresStream.push(() => {
+        if (!res.writableEnded) res.end();
+      });
+      return;
+    }
+    if (u.pathname === "/direto/v1/forecast") {
+      chamadasDiretas++;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          elevation: 900,
+          hourly: {
+            time: ["2026-12-27T06:00"],
+            temperature_2m: [23.1],
+            precipitation: [0.0],
+          },
+        }),
+      );
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise<void>((r) => servidor.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${(servidor.address() as { port: number }).port}`;
+
+  try {
+    const agora = new Date("2026-12-27T06:53:00.000Z");
+    const sentryFake = new RelatorSentryFake();
+    const res = await coletarPrevisaoOpenMeteo({
+      fonteId: "open_meteo_gem",
+      celulas: [CELULAS_GFS[0]],
+      agora,
+      urlBase: `${base}/direto/v1/forecast`,
+      urlProxy: `${base}/proxy/v1/forecast`,
+      tokenProxy: "segredo-vm",
+      timeoutMs: 120,
+      relatorSentry: sentryFake,
+      dsnSentry: "https://pub@o1.ingest.sentry.io/999",
+    });
+
+    assertEquals(res.status, "ok");
+    assertEquals(res.usouFallbackDireto, true);
+    assertEquals(chamadasProxy, 1);
+    assertEquals(chamadasDiretas, 1);
+    assertEquals(res.seriesPorCelula[CELULAS_GFS[0].celulaId].temp_c, [23.1]);
+    assertEquals(sentryFake.eventos.length, 1);
+    assertEquals(sentryFake.eventos[0].fingerprint, ["open-meteo-proxy-fallback"]);
+  } finally {
+    for (const encerrar of encerradoresStream) encerrar();
     servidor.closeAllConnections?.();
     servidor.close();
   }

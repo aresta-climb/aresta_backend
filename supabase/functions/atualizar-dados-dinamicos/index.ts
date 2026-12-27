@@ -1590,12 +1590,15 @@ export function criarManipuladorAtualizarDadosDinamicos(
         if (Object.keys(resOm.seriesPorCelula).length > 0) {
           await persistirCelulasPublicasEArquivarV2(resOm.seriesPorCelula);
         }
-        if (resOm.status === "falha") {
+        // Coletas "parcial" preservam as células já obtidas acima, mas entram em backoff sem
+        // avançar `ultima_atualizacao_por_fonte` para re-coletar os lotes faltantes sem esperar
+        // o ciclo completo de 6–12 h.
+        if (resOm.status !== "ok") {
           estadoOrq.backoff_por_fonte = atualizarBackoffAposFalha(
             estadoOrq.backoff_por_fonte,
             fontePublicaId,
             agora,
-            resOm.erroResumo ?? "Open-Meteo falhou",
+            resOm.erroResumo ?? "Open-Meteo degradado",
             { retryAfterSegundos: resOm.retryAfterSegundos },
           );
         } else {

@@ -3,7 +3,7 @@
 
 /**
  * Coletor de previsões horárias (horizonte nativo, UTC) dos 6 modelos determinísticos globais
- * via Open-Meteo deduplicados por célula da grade espacial nativa (até 50 células por requisição,
+ * via Open-Meteo deduplicados por célula da grade espacial nativa (até 25 células por requisição,
  * sem `elevation` individual, capturando `elevation` retornado pela API em `altitude_modelo_m`),
  * com suporte a proxy dedicado + fallback direto explícito reportado ao Sentry.
  */
@@ -21,7 +21,8 @@ import {
 import type { RegistroSaudeFontes } from "./saude_fontes.ts";
 
 export const URL_BASE_OPEN_METEO = "https://api.open-meteo.com/v1/forecast";
-export const TAMANHO_LOTE_OPEN_METEO_PADRAO = 50;
+export const TAMANHO_LOTE_OPEN_METEO_PADRAO = 25;
+export const TIMEOUT_OPEN_METEO_PADRAO_MS = 20_000;
 const NOME_SERVICO_SENTRY = "supabase-atualizar-dados-dinamicos";
 const VARIAVEIS_HORARIAS_BASE = [
   "temperature_2m",
@@ -53,7 +54,7 @@ export interface OpcoesColetaOpenMeteo {
   cfAccessClientId?: string;
   /** Client Secret opcional de Cloudflare Access Service Token para Zero Trust no proxy. */
   cfAccessClientSecret?: string;
-  /** Máximo de células por requisição multi-coordenadas sequencial (padrão `50`). */
+  /** Máximo de células por requisição multi-coordenadas sequencial (padrão `25`). */
   tamanhoLote?: number;
   saude?: RegistroSaudeFontes;
   timeoutMs?: number;
@@ -170,7 +171,7 @@ export async function coletarPrevisaoOpenMeteo(
   const cfAccessClientId = opcoes.cfAccessClientId?.trim() || undefined;
   const cfAccessClientSecret = opcoes.cfAccessClientSecret?.trim() || undefined;
   const fetchFn = opcoes.fetchFn ?? fetch;
-  const timeoutMs = opcoes.timeoutMs ?? 12_000;
+  const timeoutMs = opcoes.timeoutMs ?? TIMEOUT_OPEN_METEO_PADRAO_MS;
   const tamanhoLote = Math.max(
     1,
     opcoes.tamanhoLote ?? TAMANHO_LOTE_OPEN_METEO_PADRAO,
@@ -190,18 +191,51 @@ export async function coletarPrevisaoOpenMeteo(
   let retryAfterSegundos: number | undefined;
   let usouFallbackDireto = false;
 
-  const requisitarComFallbackProxy = async (
+  type ResultadoRequisicaoLote =
+    | { tipo: "ok"; json: unknown }
+    | {
+      tipo: "cota";
+      status: number;
+      motivo: string;
+      retryAfterSegundos?: number;
+    };
+
+  const buscarDireto = async (
     queryString: string,
-  ): Promise<Response> => {
+    cabecalhosBase: Record<string, string>,
+  ): Promise<ResultadoRequisicaoLote> => {
+    const resp = await fetchFn(`${urlBase}?${queryString}`, {
+      headers: cabecalhosBase,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (resp.status === 429 || resp.status === 403) {
+      return {
+        tipo: "cota",
+        status: resp.status,
+        motivo: await extrairMotivoErroHttp(resp),
+        retryAfterSegundos: analisarRetryAfterSegundos(
+          resp.headers.get("retry-after"),
+          agoraMs,
+        ),
+      };
+    }
+    if (!resp.ok) {
+      const motivo = await extrairMotivoErroHttp(resp);
+      throw new Error(`HTTP ${resp.status}${motivo ? `: ${motivo}` : ""}`);
+    }
+    return { tipo: "ok", json: await resp.json() };
+  };
+
+  const buscarJsonLoteComFallbackProxy = async (
+    queryString: string,
+    rotuloLote: string,
+  ): Promise<ResultadoRequisicaoLote> => {
     const cabecalhosBase: Record<string, string> = {
       "User-Agent": "ArestaClimb/1.0 (+https://arestaclimb.com)",
     };
 
     if (!urlProxy) {
-      return await fetchFn(`${urlBase}?${queryString}`, {
-        headers: cabecalhosBase,
-        signal: AbortSignal.timeout(timeoutMs),
-      });
+      return await buscarDireto(queryString, cabecalhosBase);
     }
 
     const cabecalhosProxy: Record<string, string> = {
@@ -222,9 +256,22 @@ export async function coletarPrevisaoOpenMeteo(
         headers: cabecalhosProxy,
         signal: AbortSignal.timeout(timeoutMs),
       });
-      // HTTP 200 (sucesso) ou 429 (cota vinda do próprio Open-Meteo): devolve sem fallback
-      if (respProxy.ok || respProxy.status === 429) {
-        return respProxy;
+      // HTTP 429 vem do próprio Open-Meteo (cota esgotada): devolve sem acionar fallback direto
+      if (respProxy.status === 429) {
+        return {
+          tipo: "cota",
+          status: 429,
+          motivo: await extrairMotivoErroHttp(respProxy),
+          retryAfterSegundos: analisarRetryAfterSegundos(
+            respProxy.headers.get("retry-after"),
+            agoraMs,
+          ),
+        };
+      }
+      if (respProxy.ok) {
+        // Consome o JSON ainda dentro do escopo do proxy para que timeout ou corte no streaming
+        // do corpo também acione o fallback direto reportado ao Sentry.
+        return { tipo: "ok", json: await respProxy.json() };
       }
       statusProxy = respProxy.status;
       const detalheCorpo = await extrairMotivoErroHttp(respProxy);
@@ -241,7 +288,7 @@ export async function coletarPrevisaoOpenMeteo(
     usouFallbackDireto = true;
     await relatarErroSentry(
       new Error(
-        `Proxy Open-Meteo indisponível para '${def.fonteId}' (${motivoFalhaProxy}); fallback direto acionado.`,
+        `Proxy Open-Meteo indisponível para '${def.fonteId}' (${rotuloLote}: ${motivoFalhaProxy}); fallback direto acionado.`,
       ),
       {
         dsn: opcoes.dsnSentry,
@@ -254,6 +301,7 @@ export async function coletarPrevisaoOpenMeteo(
           origem_falha: "proxy_vm",
         },
         extras: {
+          lote: rotuloLote,
           status_proxy: statusProxy ?? null,
           motivo_proxy: motivoFalhaProxy,
           url_proxy: urlProxy,
@@ -262,14 +310,12 @@ export async function coletarPrevisaoOpenMeteo(
       opcoes.relatorSentry,
     );
 
-    return await fetchFn(`${urlBase}?${queryString}`, {
-      headers: cabecalhosBase,
-      signal: AbortSignal.timeout(timeoutMs),
-    });
+    return await buscarDireto(queryString, cabecalhosBase);
   };
 
-  for (const lote of lotes) {
-    if (abortadoPorCota) break;
+  for (let idxLote = 0; idxLote < lotes.length; idxLote++) {
+    const lote = lotes[idxLote];
+    const rotuloLote = `lote ${idxLote + 1}/${lotes.length}`;
     const params = new URLSearchParams({
       latitude: lote.map((c) => String(c.latitude)).join(","),
       longitude: lote.map((c) => String(c.longitude)).join(","),
@@ -280,26 +326,21 @@ export async function coletarPrevisaoOpenMeteo(
     });
 
     try {
-      const resp = await requisitarComFallbackProxy(params.toString());
-      if (resp.status === 429 || resp.status === 403) {
-        const motivo = await extrairMotivoErroHttp(resp);
-        retryAfterSegundos = analisarRetryAfterSegundos(
-          resp.headers.get("retry-after"),
-          agoraMs,
-        );
+      const resultadoLote = await buscarJsonLoteComFallbackProxy(
+        params.toString(),
+        rotuloLote,
+      );
+      if (resultadoLote.tipo === "cota") {
+        retryAfterSegundos = resultadoLote.retryAfterSegundos;
         abortadoPorCota = true;
-        ultimoErro = `HTTP ${resp.status} (cota/bloqueio)${
-          motivo ? `: ${motivo}` : ""
+        ultimoErro = `${rotuloLote}: HTTP ${resultadoLote.status} (cota/bloqueio)${
+          resultadoLote.motivo ? `: ${resultadoLote.motivo}` : ""
         }`;
         falhas += lote.length;
         break;
       }
-      if (!resp.ok) {
-        const motivo = await extrairMotivoErroHttp(resp);
-        throw new Error(`HTTP ${resp.status}${motivo ? `: ${motivo}` : ""}`);
-      }
 
-      const json = await resp.json();
+      const json = resultadoLote.json;
       const listaRespostas = (
         Array.isArray(json) ? json : [json]
       ) as Array<{ elevation?: unknown; hourly?: Record<string, unknown> }>;
@@ -436,7 +477,8 @@ export async function coletarPrevisaoOpenMeteo(
       }
     } catch (erro) {
       falhas += lote.length;
-      ultimoErro = erro instanceof Error ? erro.message : String(erro);
+      const msgErro = erro instanceof Error ? erro.message : String(erro);
+      ultimoErro = `${rotuloLote}: ${msgErro}`;
     }
   }
 
