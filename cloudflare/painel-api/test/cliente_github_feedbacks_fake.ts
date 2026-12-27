@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 /**
- * Contrato e biblioteca Fake determinística do cliente de Feedbacks abertos `[Croqui]`
+ * Biblioteca Fake determinística do cliente de Feedbacks abertos `[Croqui]`
  * na GitHub REST API (`aresta-climb/aresta_db`).
  */
 
@@ -10,10 +10,7 @@ import type {
   FeedbackAbertoCroqui,
   RespostaFeedbacksCroqui,
 } from "../../../aresta_api/openapi/generated/ts/painel.ts";
-
-export interface InterfaceClienteGithubFeedbacks {
-  listarFeedbacksAbertosCroqui(croquiId: string): Promise<RespostaFeedbacksCroqui>;
-}
+import type { InterfaceClienteGithubFeedbacks } from "../src/cliente_github_feedbacks.ts";
 
 /**
  * Fake determinístico em memória para testes do roteador e jornada ponta a ponta

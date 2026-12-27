@@ -13,7 +13,14 @@ import {
   type CredencialOAuthGoogle,
   ProvedorTokenGoogle,
 } from "./autenticacao_google.ts";
-import type { InterfaceClienteGoogleDrive } from "./cliente_google_drive_fake.ts";
+
+export interface InterfaceClienteGoogleDrive {
+  baixarIntervaloTar(
+    driveFileId: string,
+    offsetDados: number,
+    tamanhoBytes: number,
+  ): Promise<Uint8Array>;
+}
 
 export const TIMEOUT_GOOGLE_DRIVE_MS = 10_000;
 

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 /**
- * Contrato e biblioteca Fake determinística do cliente live de Analytics
+ * Biblioteca Fake determinística do cliente live de Analytics
  * (GA4 Data API `/v1beta/` + Umami Web) do Worker `aresta-painel-api`.
  */
 
@@ -10,23 +10,10 @@ import type {
   RespostaAnalyticsCroqui,
   RespostaAnalyticsPanorama,
 } from "../../../aresta_api/openapi/generated/ts/painel.ts";
-
-export interface ParametrosConsultaAnalyticsInterno {
-  inicio: string;
-  fim: string;
-  normalizarHistorico: boolean;
-  papel: "admin" | "dev" | "autor_croqui";
-}
-
-export interface InterfaceClienteAnalyticsPainel {
-  consultarPanorama(
-    params: ParametrosConsultaAnalyticsInterno,
-  ): Promise<RespostaAnalyticsPanorama>;
-  consultarCroqui(
-    croquiId: string,
-    params: ParametrosConsultaAnalyticsInterno,
-  ): Promise<RespostaAnalyticsCroqui>;
-}
+import type {
+  InterfaceClienteAnalyticsPainel,
+  ParametrosConsultaAnalyticsInterno,
+} from "../src/cliente_ga4_umami.ts";
 
 /**
  * Fake determinístico em memória para testes do roteador e jornada ponta a ponta

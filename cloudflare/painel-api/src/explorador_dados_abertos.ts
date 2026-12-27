@@ -10,8 +10,8 @@ import type {
   ObjetoDadosAbertos,
   RespostaListarDadosAbertos,
 } from "../../../aresta_api/openapi/generated/ts/painel.ts";
-import { ErroDominioPainel } from "./cliente_supabase_painel_fake.ts";
-import type { BucketR2Compativel } from "./repositorio_logs_r2_fake.ts";
+import { ErroDominioPainel } from "./cliente_supabase_painel.ts";
+import type { BucketR2Compativel } from "./repositorio_logs_r2.ts";
 import { CABECALHOS_SEGURANCA_PAINEL } from "./seguranca.ts";
 
 export type NomeBucketDadosAbertos = "serving" | "dinamico";

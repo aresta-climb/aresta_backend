@@ -21,9 +21,9 @@ import {
 } from "../../../aresta_api/openapi/generated/ts/painel.ts";
 import { RelatorSentryFake } from "../../../supabase/functions/compartilhado/relator_sentry_fake.ts";
 import { RelatorSentryCronsFake } from "../../../supabase/functions/compartilhado/sentry_crons_fake.ts";
-import { ClienteAnalyticsPainelFake } from "../src/cliente_ga4_umami_fake.ts";
-import { ClienteGithubFeedbacksFake } from "../src/cliente_github_feedbacks_fake.ts";
-import { ClienteGoogleDriveFake } from "../src/cliente_google_drive_fake.ts";
+import { ClienteAnalyticsPainelFake } from "./cliente_ga4_umami_fake.ts";
+import { ClienteGithubFeedbacksFake } from "./cliente_github_feedbacks_fake.ts";
+import { ClienteGoogleDriveFake } from "./cliente_google_drive_fake.ts";
 import { ClienteSentryApiFake } from "./cliente_sentry_api_fake.ts";
 import { ClienteSupabasePainelFake } from "./cliente_supabase_painel_fake.ts";
 import { BucketR2PainelFake } from "./repositorio_logs_r2_fake.ts";

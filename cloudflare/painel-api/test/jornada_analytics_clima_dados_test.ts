@@ -27,12 +27,12 @@ import { codificarPrevisaoPicoDetalhada } from "../../../aresta_api/proto/genera
 import { codificarIndice } from "../../../aresta_api/proto/generated/ts/indice.ts";
 import { RelatorSentryFake } from "../../../supabase/functions/compartilhado/relator_sentry_fake.ts";
 import { ProvedorTokenGoogle } from "../src/autenticacao_google.ts";
-import { ClienteAnalyticsPainelFake } from "../src/cliente_ga4_umami_fake.ts";
-import { ClienteGithubFeedbacksFake } from "../src/cliente_github_feedbacks_fake.ts";
+import { ClienteAnalyticsPainelFake } from "./cliente_ga4_umami_fake.ts";
+import { ClienteGithubFeedbacksFake } from "./cliente_github_feedbacks_fake.ts";
 import { ClienteGoogleDriveHttp } from "../src/cliente_google_drive.ts";
-import { ClienteGoogleDriveFake } from "../src/cliente_google_drive_fake.ts";
-import { ClienteSupabasePainelFake } from "../src/cliente_supabase_painel_fake.ts";
-import { BucketR2PainelFake } from "../src/repositorio_logs_r2_fake.ts";
+import { ClienteGoogleDriveFake } from "./cliente_google_drive_fake.ts";
+import { ClienteSupabasePainelFake } from "./cliente_supabase_painel_fake.ts";
+import { BucketR2PainelFake } from "./repositorio_logs_r2_fake.ts";
 import {
   type AmbientePainelApi,
   processarRequisicaoPainel,

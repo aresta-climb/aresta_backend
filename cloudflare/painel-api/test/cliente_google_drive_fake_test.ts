@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { assertEquals, assertRejects } from "@std/assert";
-import { ClienteGoogleDriveFake } from "../src/cliente_google_drive_fake.ts";
+import { ClienteGoogleDriveFake } from "./cliente_google_drive_fake.ts";
 
 Deno.test("cliente_google_drive_fake: fatia intervalo exato por offset e tamanho e respeita erroForcado", async () => {
   const fake = new ClienteGoogleDriveFake();

@@ -62,12 +62,18 @@ import {
   obterConteudoEpochClima,
   obterSaudeClimaPainel,
 } from "./cliente_clima_epochs.ts";
-import { ClienteGa4UmamiHttp } from "./cliente_ga4_umami.ts";
-import type { InterfaceClienteAnalyticsPainel } from "./cliente_ga4_umami_fake.ts";
-import { ClienteGithubFeedbacksHttp } from "./cliente_github_feedbacks.ts";
-import type { InterfaceClienteGithubFeedbacks } from "./cliente_github_feedbacks_fake.ts";
-import { ClienteGoogleDriveHttp } from "./cliente_google_drive.ts";
-import type { InterfaceClienteGoogleDrive } from "./cliente_google_drive_fake.ts";
+import {
+  ClienteGa4UmamiHttp,
+  type InterfaceClienteAnalyticsPainel,
+} from "./cliente_ga4_umami.ts";
+import {
+  ClienteGithubFeedbacksHttp,
+  type InterfaceClienteGithubFeedbacks,
+} from "./cliente_github_feedbacks.ts";
+import {
+  ClienteGoogleDriveHttp,
+  type InterfaceClienteGoogleDrive,
+} from "./cliente_google_drive.ts";
 import {
   type CacheVolatilPainel,
   ClienteSentryApiHttp,

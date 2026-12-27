@@ -8,7 +8,7 @@ import {
   issueCorrespondeAoCroqui,
   sanitizarLabelGithubFeedback,
 } from "../src/cliente_github_feedbacks.ts";
-import { CacheVolatilPainelFake } from "../src/cliente_sentry_api_fake.ts";
+import { CacheVolatilPainelFake } from "./cliente_sentry_api_fake.ts";
 
 Deno.test("cliente_github_feedbacks: sanitizarLabel reproduz truncamento de 50 chars de app-feedback e exige casamento exato delimitado", () => {
   const slugLongoA = "br_mg_ouro_preto_setor_muito_extenso_com_slug_acima_50_a";

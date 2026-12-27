@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { assertEquals, assertRejects } from "@std/assert";
-import { ClienteAnalyticsPainelFake } from "../src/cliente_ga4_umami_fake.ts";
+import { ClienteAnalyticsPainelFake } from "./cliente_ga4_umami_fake.ts";
 
 Deno.test("cliente_ga4_umami_fake: retorna panorama e croqui respeitando normalizarHistorico e erroForcado", async () => {
   const fake = new ClienteAnalyticsPainelFake();

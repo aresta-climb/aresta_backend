@@ -2,17 +2,11 @@
 // SPDX-License-Identifier: MPL-2.0
 
 /**
- * Contrato e biblioteca Fake determinística da fronteira externa Google Drive API v3
+ * Biblioteca Fake determinística da fronteira externa Google Drive API v3
  * (`GET Range` sobre arquivos `.tar` no Cold Storage da PEA-0040).
  */
 
-export interface InterfaceClienteGoogleDrive {
-  baixarIntervaloTar(
-    driveFileId: string,
-    offsetDados: number,
-    tamanhoBytes: number,
-  ): Promise<Uint8Array>;
-}
+import type { InterfaceClienteGoogleDrive } from "../src/cliente_google_drive.ts";
 
 /**
  * Fake determinístico em memória fiel à leitura por intervalo de bytes (`Range`)

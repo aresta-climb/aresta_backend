@@ -17,8 +17,11 @@ import type {
   FeedbackAbertoCroqui,
   RespostaFeedbacksCroqui,
 } from "../../../aresta_api/openapi/generated/ts/painel.ts";
-import type { InterfaceClienteGithubFeedbacks } from "./cliente_github_feedbacks_fake.ts";
-import type { CacheVolatilPainel } from "./cliente_sentry_api_fake.ts";
+import type { CacheVolatilPainel } from "./cliente_sentry_api.ts";
+
+export interface InterfaceClienteGithubFeedbacks {
+  listarFeedbacksAbertosCroqui(croquiId: string): Promise<RespostaFeedbacksCroqui>;
+}
 
 export const REPOSITORIO_FEEDBACKS_PADRAO = "aresta-climb/aresta_db";
 export const TIMEOUT_GITHUB_FEEDBACKS_MS = 8_000;

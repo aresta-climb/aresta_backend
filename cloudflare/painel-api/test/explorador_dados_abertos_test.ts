@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { assertEquals, assertRejects } from "@std/assert";
-import { ErroDominioPainel } from "../src/cliente_supabase_painel_fake.ts";
+import { ErroDominioPainel } from "../src/cliente_supabase_painel.ts";
 import {
   listarObjetosDadosAbertos,
   obterObjetoDadosAbertos,
@@ -10,7 +10,7 @@ import {
   validarChaveObjetoDadosAbertos,
   validarPrefixoDadosAbertos,
 } from "../src/explorador_dados_abertos.ts";
-import { BucketR2PainelFake } from "../src/repositorio_logs_r2_fake.ts";
+import { BucketR2PainelFake } from "./repositorio_logs_r2_fake.ts";
 
 Deno.test("explorador_dados_abertos: valida bucket, prefixo e chave rejeitando path traversal e pasta em /objeto", async () => {
   assertEquals(validarBucketDadosAbertos("serving"), "serving");

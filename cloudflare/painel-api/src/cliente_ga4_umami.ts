@@ -34,12 +34,25 @@ import {
   ESCOPO_GA4_READONLY,
   ProvedorTokenGoogle,
 } from "./autenticacao_google.ts";
-import type {
-  InterfaceClienteAnalyticsPainel,
-  ParametrosConsultaAnalyticsInterno,
-} from "./cliente_ga4_umami_fake.ts";
-import type { CacheVolatilPainel } from "./cliente_sentry_api_fake.ts";
+import type { CacheVolatilPainel } from "./cliente_sentry_api.ts";
 import { formatarDataUtc } from "./seguranca.ts";
+
+export interface ParametrosConsultaAnalyticsInterno {
+  inicio: string;
+  fim: string;
+  normalizarHistorico: boolean;
+  papel: "admin" | "dev" | "autor_croqui";
+}
+
+export interface InterfaceClienteAnalyticsPainel {
+  consultarPanorama(
+    params: ParametrosConsultaAnalyticsInterno,
+  ): Promise<RespostaAnalyticsPanorama>;
+  consultarCroqui(
+    croquiId: string,
+    params: ParametrosConsultaAnalyticsInterno,
+  ): Promise<RespostaAnalyticsCroqui>;
+}
 
 export const TIMEOUT_ANALYTICS_MS = 10_000;
 export const TTL_CACHE_ANALYTICS_SEGUNDOS = 300;

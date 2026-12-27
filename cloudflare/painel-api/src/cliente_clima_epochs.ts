@@ -33,16 +33,16 @@ import {
   type InterfaceRelatorSentry,
   relatarErroSentry,
 } from "../../../supabase/functions/compartilhado/relator_sentry.ts";
-import type { InterfaceClienteGoogleDrive } from "./cliente_google_drive_fake.ts";
+import type { InterfaceClienteGoogleDrive } from "./cliente_google_drive.ts";
 import {
   ErroDominioPainel,
   type InterfaceClienteSupabasePainel,
-} from "./cliente_supabase_painel_fake.ts";
-import { lerLinhasPeriodoR2 } from "./repositorio_logs_r2.ts";
-import type {
-  BucketR2Compativel,
-  MetadadosObjetoListadoR2,
-} from "./repositorio_logs_r2_fake.ts";
+} from "./cliente_supabase_painel.ts";
+import {
+  type BucketR2Compativel,
+  lerLinhasPeriodoR2,
+  type MetadadosObjetoListadoR2,
+} from "./repositorio_logs_r2.ts";
 import {
   CABECALHOS_SEGURANCA_PAINEL,
   formatarDataUtc,

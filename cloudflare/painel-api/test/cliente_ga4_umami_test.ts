@@ -11,7 +11,7 @@ import {
   ehVersaoDuplicadaGa4,
   extrairNumeroUmami,
 } from "../src/cliente_ga4_umami.ts";
-import { CacheVolatilPainelFake } from "../src/cliente_sentry_api_fake.ts";
+import { CacheVolatilPainelFake } from "./cliente_sentry_api_fake.ts";
 
 Deno.test("cliente_ga4_umami: ehVersaoDuplicadaGa4 identifica exatamente 0.6.* e 0.7.0-0.7.3", () => {
   assertEquals(ehVersaoDuplicadaGa4("0.6.0"), true);

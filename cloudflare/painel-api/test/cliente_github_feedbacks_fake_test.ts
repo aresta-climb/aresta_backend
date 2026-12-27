@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { assertEquals, assertRejects } from "@std/assert";
-import { ClienteGithubFeedbacksFake } from "../src/cliente_github_feedbacks_fake.ts";
+import { ClienteGithubFeedbacksFake } from "./cliente_github_feedbacks_fake.ts";
 
 Deno.test("cliente_github_feedbacks_fake: retorna feedbacks por croqui e respeita erroForcado", async () => {
   const fake = new ClienteGithubFeedbacksFake();

@@ -23,13 +23,13 @@ import {
   obterConteudoEpochClima,
   obterSaudeClimaPainel,
 } from "../src/cliente_clima_epochs.ts";
-import { ClienteGoogleDriveFake } from "../src/cliente_google_drive_fake.ts";
+import { ClienteGoogleDriveFake } from "./cliente_google_drive_fake.ts";
 import {
   ClienteSupabasePainelFake,
   ErroDominioPainel,
-} from "../src/cliente_supabase_painel_fake.ts";
+} from "./cliente_supabase_painel_fake.ts";
 import { anexarLinhaNdjsonR2 } from "../src/repositorio_logs_r2.ts";
-import { BucketR2PainelFake } from "../src/repositorio_logs_r2_fake.ts";
+import { BucketR2PainelFake } from "./repositorio_logs_r2_fake.ts";
 
 async function comprimirJsonGzip(valor: unknown): Promise<Uint8Array> {
   const stream = new Blob([JSON.stringify(valor)])
