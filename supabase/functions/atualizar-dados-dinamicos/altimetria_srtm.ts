@@ -10,13 +10,21 @@ import {
   ZOOM_TERRARIUM,
 } from "./tipos_clima.ts";
 
+export interface OpcoesExtracaoSrtm {
+  urlBaseTerrarium?: string;
+  fetchFn?: typeof fetch;
+}
+
 /**
  * Amostra a altimetria real de `30m` (`NASA SRTM` via AWS Open Data Terrarium `z=12`)
  * para os picos informados, extraindo base, cume e malha DEM `13x13`.
  */
 export async function extrairCotasSrtm30m(
   picos: PicoCoordenada[],
+  opcoes: OpcoesExtracaoSrtm = {},
 ): Promise<Record<string, CotaAltimetricaDem>> {
+  const urlBase = (opcoes.urlBaseTerrarium ?? URL_BASE_TERRARIUM).replace(/\/+$/, "");
+  const executarFetch = opcoes.fetchFn ?? fetch;
   const cacheTiles = new Map<string, Float64Array>();
 
   async function amostrarElevacao(lat: number, lon: number): Promise<number> {
@@ -35,7 +43,7 @@ export async function extrairCotasSrtm30m(
 
     let gradeTile = cacheTiles.get(chave);
     if (!gradeTile) {
-      const resp = await fetch(`${URL_BASE_TERRARIUM}/${chave}.png`, {
+      const resp = await executarFetch(`${urlBase}/${chave}.png`, {
         signal: AbortSignal.timeout(8_000),
       });
       if (!resp.ok) {

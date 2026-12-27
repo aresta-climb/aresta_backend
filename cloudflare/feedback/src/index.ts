@@ -12,6 +12,14 @@ import {
 } from "../../../supabase/functions/compartilhado/relator_sentry.ts";
 
 /**
+ * Interface mínima de Cache de Borda (`caches.default`) do Cloudflare Workers.
+ */
+export interface CacheBordaFeedback {
+  match(requisicao: Request): Promise<Response | undefined>;
+  put(requisicao: Request, resposta: Response): Promise<void>;
+}
+
+/**
  * Interface com as variáveis de ambiente injetadas pelo Cloudflare Workers.
  */
 export interface AmbienteFeedback {
@@ -19,6 +27,8 @@ export interface AmbienteFeedback {
   SUPABASE_DASHBOARD_URL?: string;
   SENTRY_DSN?: string;
   relatorSentry?: InterfaceRelatorSentry;
+  fetchFn?: typeof fetch;
+  cacheBorda?: CacheBordaFeedback;
 }
 
 /**
@@ -139,11 +149,13 @@ export async function processarRequisicao(
     const baseUrlStorage = env.SUPABASE_STORAGE_URL || URL_STORAGE_PADRAO;
     const urlOrigem = `${baseUrlStorage}/${caminhoAnexo}`;
 
-    // Tenta obter do cache nativo do Cloudflare Edge (se disponível no ambiente)
-    const cache =
-      typeof (globalThis as any).caches !== "undefined"
+    // Tenta obter do cache nativo do Cloudflare Edge (ou implementação injetada)
+    const cache: CacheBordaFeedback | null =
+      env.cacheBorda ??
+      (typeof (globalThis as any).caches !== "undefined"
         ? (globalThis as any).caches.default
-        : null;
+        : null);
+    const executarFetch = env.fetchFn ?? fetch;
 
     if (cache && req.method === "GET") {
       try {
@@ -169,7 +181,7 @@ export async function processarRequisicao(
 
     try {
       // Subrequest com instrução explícita para o Cloudflare Edge Cache
-      const respostaOrigem = await fetch(urlOrigem, {
+      const respostaOrigem = await executarFetch(urlOrigem, {
         method: req.method,
         headers: {
           ...(req.headers.has("if-none-match")
