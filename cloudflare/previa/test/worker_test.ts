@@ -5,10 +5,12 @@ import { assertEquals, assertExists, assertStringIncludes } from "@std/assert";
 import { RelatorSentryFake } from "../../../supabase/functions/compartilhado/relator_sentry_fake.ts";
 import { GerenciadorSessao } from "../src/gerenciador_sessao.ts";
 import worker, {
-  gerenciador,
+  obterGerenciadorPadrao,
   sanitizarEventoSentryPrevia,
   SessaoDurableObject,
 } from "../src/index.ts";
+
+const gerenciador = obterGerenciadorPadrao();
 import {
   criarAmbientePreviaFake,
   criarJwtSintaticoTeste,

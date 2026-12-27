@@ -6,14 +6,18 @@ import {
   assertStringIncludes,
 } from "@std/assert";
 import workerDefault, {
-  CABECALHO_CACHE_PAGINA_LINK,
-  CABECALHO_CACHE_REDIRECIONAMENTO_HOST_PRIVADO,
-  CABECALHO_CACHE_REDIRECIONAMENTO_LONGO,
-  CABECALHO_CACHE_THUMBNAIL_OG,
-  CABECALHO_CACHE_WELL_KNOWN,
   criarOpcoesSentry,
   processarRequisicao,
 } from "../src/index.ts";
+
+const CABECALHO_CACHE_WELL_KNOWN = "public, max-age=86400, s-maxage=31536000";
+const CABECALHO_CACHE_PAGINA_LINK =
+  "public, max-age=14400, s-maxage=604800, stale-while-revalidate=86400";
+const CABECALHO_CACHE_REDIRECIONAMENTO_LONGO =
+  "public, max-age=86400, s-maxage=2592000, stale-while-revalidate=86400";
+const CABECALHO_CACHE_REDIRECIONAMENTO_HOST_PRIVADO = "private, max-age=86400";
+const CABECALHO_CACHE_THUMBNAIL_OG =
+  "public, max-age=86400, s-maxage=604800, stale-while-revalidate=86400";
 import { BancoD1Fake } from "./banco_d1_fake.ts";
 import { BucketR2MidiaFake } from "./bucket_r2_midia_fake.ts";
 import { VerificadorPerfilSupabaseFake } from "./verificador_perfil_supabase_fake.ts";

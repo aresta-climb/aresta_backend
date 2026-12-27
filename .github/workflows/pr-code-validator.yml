@@ -86,14 +86,26 @@ jobs:
         with:
           deno-version: v2.x
 
-      - name: Testar Conformidade SPDX e Worker (${{ matrix.worker }})
+      - name: Configurar Node.js para Wrangler e Workerd
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: cloudflare/${{ matrix.worker }}/package-lock.json
+
+      - name: Testar Conformidade SPDX, Bundle Wrangler, Workerd e Suíte Deno (${{ matrix.worker }})
         run: |
           COV_DIR="${RUNNER_TEMP}/cov-wk-${{ matrix.worker }}"
-          rm -rf "$COV_DIR"
+          DIST_DIR="${RUNNER_TEMP}/dist-wk-${{ matrix.worker }}"
+          rm -rf "$COV_DIR" "$DIST_DIR"
           cd "cloudflare/${{ matrix.worker }}"
-          npm clean-install --dry-run
+          npm ci
           npm audit --audit-level=high
+          WRANGLER_HIDE_BANNER=true npx --no-install wrangler deploy --dry-run --outdir="$DIST_DIR"
           cd ../..
+          ARESTA_WORKER_ALVO="${{ matrix.worker }}" \
+          ARESTA_WORKERD_BUNDLE_DIR="$DIST_DIR" \
+            node --test scripts/workerd/executor_workerd_test.mjs scripts/workerd/integracao_workers_workerd_test.mjs
           deno test -A --config supabase/functions/deno.json \
             --filter "/escopo worker ${{ matrix.worker }}|todos os arquivos/" \
             supabase/functions/compartilhado/validador_cabecalhos_spdx_test.ts

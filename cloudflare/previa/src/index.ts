@@ -20,7 +20,12 @@ import {
 } from "../../../supabase/functions/compartilhado/relator_sentry.ts";
 import * as Sentry from "@sentry/cloudflare";
 
-export const gerenciador = new GerenciadorSessao();
+const gerenciador = new GerenciadorSessao();
+
+/** Retorna a instância padrão do gerenciador em memória do Worker `previa`. */
+export function obterGerenciadorPadrao(): GerenciadorSessao {
+  return gerenciador;
+}
 let ultimoContextoAuditoriaGlobal: ContextoWorker | undefined;
 
 // Configura callback automático de auditoria para encerramento de sessões

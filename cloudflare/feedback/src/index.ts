@@ -54,7 +54,7 @@ const REGEX_CAMINHO_ANEXO_SEGURO =
   /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/(screenshot\.(?:png|webp|jpg|jpeg)|indice\.binarypb|compilado\.binarypb)$/i;
 const TIMEOUT_ORIGEM_FEEDBACK_MS = 15_000;
 
-export const cabecalhosCors = {
+const cabecalhosCors = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type",
@@ -70,7 +70,7 @@ export const cabecalhosCors = {
  * - s-maxage=31536000: 1 ano no cache do Cloudflare CDN (Edge).
  * - immutable: diz ao navegador para nunca emitir requisições de revalidação (304).
  */
-export const CABECALHO_CACHE_IMUTAVEL = `public, max-age=${TTL_CACHE_SEGUNDOS}, s-maxage=${TTL_CACHE_SEGUNDOS}, immutable`;
+const CABECALHO_CACHE_IMUTAVEL = `public, max-age=${TTL_CACHE_SEGUNDOS}, s-maxage=${TTL_CACHE_SEGUNDOS}, immutable`;
 
 /**
  * Roteador principal do Worker de Feedback.

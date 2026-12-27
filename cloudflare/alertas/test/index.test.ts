@@ -42,7 +42,6 @@ import worker, {
   executarCronAlertas,
   processarFilaRetentativas,
   sanitizarEventoProprioSentry,
-  TIMEOUT_HTTP_ALERTAS_PADRAO_MS,
 } from "../src/index.ts";
 
 function criarAmbientePadrao(
@@ -3099,7 +3098,6 @@ Deno.test("alertas-worker: guarda anti-cascata impede resolver Sentry ao fechar 
 });
 
 Deno.test("alertas-worker: clientes HTTP externos aplicam AbortSignal.timeout e evitam travamento do cron em destino lento", async () => {
-  assertEquals(TIMEOUT_HTTP_ALERTAS_PADRAO_MS, 10_000);
   const sinaisCapturados: Array<AbortSignal | null | undefined> = [];
   const fetchCapturandoSinal: typeof fetch = (_input, init) => {
     sinaisCapturados.push(init?.signal);

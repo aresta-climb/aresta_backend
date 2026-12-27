@@ -3,11 +3,13 @@
 
 import { assertEquals } from "@std/assert";
 import workerDefault, {
-  CABECALHO_CACHE_IMUTAVEL,
   condensarDeltas,
   processarRequisicao,
   RegistroDeltaD1,
 } from "../src/index.ts";
+
+const CABECALHO_CACHE_IMUTAVEL =
+  "public, max-age=31536000, s-maxage=31536000, immutable";
 import { RelatorSentryFake } from "../../../supabase/functions/compartilhado/relator_sentry_fake.ts";
 import { BancoD1CatalogoFake } from "./banco_d1_fake.ts";
 
