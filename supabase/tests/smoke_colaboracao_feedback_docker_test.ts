@@ -215,12 +215,12 @@ Deno.test("smoke_colaboracao_feedback_docker: app-feedback valida idempotencia 2
       ipOrigem: string,
     ): Request => {
       const form = new FormData();
+      form.append("description", "Relato real de smoke Docker");
       form.append(
         "metadata",
         JSON.stringify({
-          feedback_id: id,
+          feedbackId: id,
           tipo_feedback: "app",
-          description: "Relato real de smoke Docker",
           appVersion: "1.9.0-smoke",
           os: "Android",
           osVersion: "15",
