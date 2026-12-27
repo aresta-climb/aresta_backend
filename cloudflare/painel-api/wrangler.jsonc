@@ -7,7 +7,7 @@
     "nodejs_compat"
   ],
   "workers_dev": false,
-  "previews_enabled": false,
+  "preview_urls": false,
   "upload_source_maps": true,
   "vars": {
     "SUPABASE_URL": "https://yzkhiaoqtxvvcyyuwmqg.supabase.co",

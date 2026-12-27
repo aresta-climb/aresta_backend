@@ -13,7 +13,45 @@ import type {
   LinhaLogUptimeBackends,
   ResumoDisponibilidadeAlvo,
 } from "../../../aresta_api/openapi/generated/ts/painel.ts";
-import type { BucketR2Compativel } from "./repositorio_logs_r2_fake.ts";
+export interface ObjetoLeituraR2 {
+  key: string;
+  size: number;
+  etag: string;
+  uploaded: Date;
+  body: ReadableStream<Uint8Array> | null;
+  text(): Promise<string>;
+  arrayBuffer(): Promise<ArrayBuffer>;
+}
+
+export interface MetadadosObjetoListadoR2 {
+  key: string;
+  size: number;
+  etag: string;
+  uploaded: Date;
+}
+
+export interface ResultadoListagemR2 {
+  objects: MetadadosObjetoListadoR2[];
+  delimitedPrefixes?: string[];
+  truncated: boolean;
+  cursor?: string;
+}
+
+export interface BucketR2Compativel {
+  get(chave: string): Promise<ObjetoLeituraR2 | null>;
+  put(
+    chave: string,
+    valor: string | Uint8Array | ArrayBuffer,
+    opcoes?: { httpMetadata?: { contentType?: string } },
+  ): Promise<unknown>;
+  delete(chaves: string | string[]): Promise<void>;
+  list(opcoes?: {
+    prefix?: string;
+    delimiter?: string;
+    cursor?: string;
+    limit?: number;
+  }): Promise<ResultadoListagemR2>;
+}
 
 export type SerieLogSaude = "uptime_backends" | "vm_gcp" | "saude_clima";
 

@@ -14,9 +14,9 @@ import {
 } from "../../../aresta_api/openapi/generated/ts/painel.ts";
 import { RelatorSentryFake } from "../../../supabase/functions/compartilhado/relator_sentry_fake.ts";
 import { RelatorSentryCronsFake } from "../../../supabase/functions/compartilhado/sentry_crons_fake.ts";
-import { ClienteSentryApiFake } from "../src/cliente_sentry_api_fake.ts";
-import { ClienteSupabasePainelFake } from "../src/cliente_supabase_painel_fake.ts";
-import { BucketR2PainelFake } from "../src/repositorio_logs_r2_fake.ts";
+import { ClienteSentryApiFake } from "./cliente_sentry_api_fake.ts";
+import { ClienteSupabasePainelFake } from "./cliente_supabase_painel_fake.ts";
+import { BucketR2PainelFake } from "./repositorio_logs_r2_fake.ts";
 import {
   type AmbientePainelApi,
   executarCronUptimePainel,
@@ -256,12 +256,37 @@ Deno.test("roteador_painel: PUT /admin/contas rejeita payload malformado com HTT
   assertEquals(res400.status, 400);
 });
 
-Deno.test("roteador_painel: executarCronUptimePainel envia Sentry Crons in_progress->ok e reporta erro com check-in error em falha R2", async () => {
+Deno.test("roteador_painel: executarCronUptimePainel envia Sentry Crons in_progress->ok, propaga CF Access nos proxies e reporta erro com check-in error em falha R2", async () => {
   const { env, r2, relatorSentry, relatorCrons } = criarAmbienteTeste();
+  const cabecalhosPorUrl = new Map<string, Record<string, string>>();
+  env.CEMADEN_PROXY_CF_ACCESS_CLIENT_ID = "cid-cemaden";
+  env.CEMADEN_PROXY_CF_ACCESS_CLIENT_SECRET = "csec-cemaden";
+  env.OPEN_METEO_PROXY_CF_ACCESS_CLIENT_ID = "cid-om";
+  env.OPEN_METEO_PROXY_CF_ACCESS_CLIENT_SECRET = "csec-om";
+  env.fetchSondas = (entrada, init) => {
+    const h: Record<string, string> = {};
+    new Headers(init?.headers).forEach((v, k) => {
+      h[k.toLowerCase()] = v;
+    });
+    cabecalhosPorUrl.set(String(entrada), h);
+    return Promise.resolve(new Response("ok", { status: 200 }));
+  };
 
   await executarCronUptimePainel(env);
   assertEquals(relatorCrons.checkIns.map((c) => c.status), ["in_progress", "ok"]);
   assertEquals(relatorCrons.checkIns[0].monitorSlug, "aresta-painel-uptime-cron");
+  assertEquals(
+    cabecalhosPorUrl.get("https://cemaden-proxy.arestaclimb.com/health")?.[
+      "cf-access-client-id"
+    ],
+    "cid-cemaden",
+  );
+  assertEquals(
+    cabecalhosPorUrl.get("https://open-meteo-proxy.arestaclimb.com/health")?.[
+      "cf-access-client-secret"
+    ],
+    "csec-om",
+  );
 
   // Falha no R2 -> reporta ao Sentry, envia check-in error e relança exceção (Fail-Fast)
   r2.falharProximaOperacao = "Falha R2 simulada";

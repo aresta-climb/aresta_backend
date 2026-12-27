@@ -257,7 +257,6 @@ Deno.test("validador_cabecalhos_spdx: workflow deploy-gcp.yml valida testes, smo
   assertStringIncludes(conteudoWorkflow, "docker compose up -d --build --remove-orphans --wait --wait-timeout 90");
   assertStringIncludes(conteudoWorkflow, "docker-socket-proxy");
   assertStringIncludes(conteudoWorkflow, "cliente_ingestao_painel.ts");
-  assertStringIncludes(conteudoWorkflow, "cliente_ingestao_painel_fake.ts");
   assertStringIncludes(conteudoWorkflow, "{{.State.Status}}");
 
   const conteudoPrValidator = await Deno.readTextFile(

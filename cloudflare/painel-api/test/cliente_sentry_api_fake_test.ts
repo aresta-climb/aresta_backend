@@ -5,7 +5,7 @@ import { assertEquals, assertRejects } from "@std/assert";
 import {
   CacheVolatilPainelFake,
   ClienteSentryApiFake,
-} from "../src/cliente_sentry_api_fake.ts";
+} from "./cliente_sentry_api_fake.ts";
 
 Deno.test("cliente_sentry_api_fake: filtra por projeto, servico e ambiente e simula falhas deterministicas", async () => {
   const fake = new ClienteSentryApiFake();

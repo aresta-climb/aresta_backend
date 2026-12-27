@@ -4,8 +4,8 @@
 import { assertEquals } from "@std/assert";
 import { ROTA_OBTER_SAUDE_PAINEL_API } from "../../../aresta_api/openapi/generated/ts/painel.ts";
 import { criarOpcoesSentry, manipuladorWorkerPainel } from "../src/index.ts";
-import { ClienteSupabasePainelFake } from "../src/cliente_supabase_painel_fake.ts";
-import { BucketR2PainelFake } from "../src/repositorio_logs_r2_fake.ts";
+import { ClienteSupabasePainelFake } from "./cliente_supabase_painel_fake.ts";
+import { BucketR2PainelFake } from "./repositorio_logs_r2_fake.ts";
 import { RelatorSentryCronsFake } from "../../../supabase/functions/compartilhado/sentry_crons_fake.ts";
 
 Deno.test("index: criarOpcoesSentry sanitiza cabecalhos sensiveis no beforeSend e manipulador delega fetch/scheduled", async () => {
@@ -18,6 +18,9 @@ Deno.test("index: criarOpcoesSentry sanitiza cabecalhos sensiveis no beforeSend 
         authorization: "Bearer segredo",
         cookie: "sid=123",
         "x-api-key": "chave",
+        "cf-access-client-id": "cid",
+        "cf-access-client-secret": "csec",
+        "cf-access-jwt-assertion": "jwt",
         accept: "application/json",
       },
     },
@@ -26,6 +29,9 @@ Deno.test("index: criarOpcoesSentry sanitiza cabecalhos sensiveis no beforeSend 
   assertEquals("authorization" in sanitizado.request!.headers!, false);
   assertEquals("cookie" in sanitizado.request!.headers!, false);
   assertEquals("x-api-key" in sanitizado.request!.headers!, false);
+  assertEquals("cf-access-client-id" in sanitizado.request!.headers!, false);
+  assertEquals("cf-access-client-secret" in sanitizado.request!.headers!, false);
+  assertEquals("cf-access-jwt-assertion" in sanitizado.request!.headers!, false);
   assertEquals(sanitizado.request!.headers!["accept"], "application/json");
 
   const tarefasBg: Promise<unknown>[] = [];

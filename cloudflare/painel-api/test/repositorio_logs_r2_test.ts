@@ -3,7 +3,7 @@
 
 import { assertEquals } from "@std/assert";
 import type { LinhaLogUptimeBackends, LinhaLogVmGcp } from "../../../aresta_api/openapi/generated/ts/painel.ts";
-import { BucketR2PainelFake } from "../src/repositorio_logs_r2_fake.ts";
+import { BucketR2PainelFake } from "./repositorio_logs_r2_fake.ts";
 import {
   agregarDisponibilidadeAlvos,
   anexarLinhaNdjsonR2,

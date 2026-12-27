@@ -5,7 +5,7 @@ import { assertEquals, assertRejects } from "@std/assert";
 import {
   ClienteSupabasePainelFake,
   ErroDominioPainel,
-} from "../src/cliente_supabase_painel_fake.ts";
+} from "./cliente_supabase_painel_fake.ts";
 
 Deno.test("cliente_supabase_painel_fake: valida JWT, vincula primeiro login confirmado e protege contra account takeover", async () => {
   const fake = new ClienteSupabasePainelFake();

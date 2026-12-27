@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { assertEquals, assertRejects } from "@std/assert";
-import { CacheVolatilPainelFake } from "../src/cliente_sentry_api_fake.ts";
-import { ErroDominioPainel } from "../src/cliente_supabase_painel_fake.ts";
+import { CacheVolatilPainelFake } from "./cliente_sentry_api_fake.ts";
+import { ErroDominioPainel } from "../src/cliente_supabase_painel.ts";
 import {
   ClienteSentryApiHttp,
   expandirAmbientesSentry,

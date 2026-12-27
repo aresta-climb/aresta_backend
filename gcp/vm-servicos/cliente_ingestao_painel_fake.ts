@@ -2,46 +2,16 @@
 // SPDX-License-Identifier: MPL-2.0
 
 /**
- * Contrato e biblioteca Fake determinística do cliente HTTP que envia snapshots de
- * métricas da VM GCP para `POST /api/v1/painel/ingestao/vm-gcp` (PEA-0044).
+ * Biblioteca Fake determinística do cliente HTTP que envia snapshots de métricas da
+ * VM GCP para `POST /api/v1/painel/ingestao/vm-gcp` (PEA-0044).
  */
 
-export interface ContainerDegradadoIngestaoVm {
-  nome: string;
-  estado: string;
-  detalhe?: string | null;
-}
-
-export interface SnapshotIngestaoVmPainel {
-  ts?: string;
-  ram_pct: number;
-  disco_pct: number;
-  load_1m: number;
-  load_5m: number;
-  load_15m: number;
-  containers_saudaveis: number;
-  containers_degradados: ContainerDegradadoIngestaoVm[];
-}
-
-export interface OpcoesEnvioIngestaoPainel {
-  urlDestino: string;
-  token: string;
-  snapshot: SnapshotIngestaoVmPainel;
-  fetchFn?: typeof fetch;
-  timeoutMs?: number;
-}
-
-export interface ResultadoEnvioIngestaoPainel {
-  enviado: boolean;
-  statusHttp: number | null;
-  erro: string | null;
-}
-
-export interface InterfaceClienteIngestaoPainel {
-  enviarSnapshot(
-    opcoes: OpcoesEnvioIngestaoPainel,
-  ): Promise<ResultadoEnvioIngestaoPainel>;
-}
+import type {
+  InterfaceClienteIngestaoPainel,
+  OpcoesEnvioIngestaoPainel,
+  ResultadoEnvioIngestaoPainel,
+  SnapshotIngestaoVmPainel,
+} from "./cliente_ingestao_painel.ts";
 
 /** Fake determinístico em memória para testes de `monitor_saude.ts`. */
 export class ClienteIngestaoPainelFake implements InterfaceClienteIngestaoPainel {

@@ -10,19 +10,42 @@
  * em tempo de teste por `cliente_ingestao_painel_test.ts`.
  */
 
-import type {
-  InterfaceClienteIngestaoPainel,
-  OpcoesEnvioIngestaoPainel,
-  ResultadoEnvioIngestaoPainel,
-  SnapshotIngestaoVmPainel,
-} from "./cliente_ingestao_painel_fake.ts";
+export interface ContainerDegradadoIngestaoVm {
+  nome: string;
+  estado: string;
+  detalhe?: string | null;
+}
 
-export type {
-  InterfaceClienteIngestaoPainel,
-  OpcoesEnvioIngestaoPainel,
-  ResultadoEnvioIngestaoPainel,
-  SnapshotIngestaoVmPainel,
-};
+export interface SnapshotIngestaoVmPainel {
+  ts?: string;
+  ram_pct: number;
+  disco_pct: number;
+  load_1m: number;
+  load_5m: number;
+  load_15m: number;
+  containers_saudaveis: number;
+  containers_degradados: ContainerDegradadoIngestaoVm[];
+}
+
+export interface OpcoesEnvioIngestaoPainel {
+  urlDestino: string;
+  token: string;
+  snapshot: SnapshotIngestaoVmPainel;
+  fetchFn?: typeof fetch;
+  timeoutMs?: number;
+}
+
+export interface ResultadoEnvioIngestaoPainel {
+  enviado: boolean;
+  statusHttp: number | null;
+  erro: string | null;
+}
+
+export interface InterfaceClienteIngestaoPainel {
+  enviarSnapshot(
+    opcoes: OpcoesEnvioIngestaoPainel,
+  ): Promise<ResultadoEnvioIngestaoPainel>;
+}
 
 export const URL_INGESTAO_VM_PAINEL_PADRAO =
   "https://painel.arestaclimb.com/api/v1/painel/ingestao/vm-gcp";

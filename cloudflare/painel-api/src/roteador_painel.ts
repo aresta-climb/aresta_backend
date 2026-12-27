@@ -17,7 +17,6 @@ import {
   type LinhaLogUptimeBackends,
   type LinhaLogVmGcp,
   type ParametrosConsultaErrosSentry,
-  type RequisicaoIngestaoVmGcp,
   type RequisicaoSalvarContaPainel,
   type RespostaHealthPainelApi,
   type RespostaIngestaoOperacional,
@@ -43,25 +42,25 @@ import {
   gerarIdCheckInSentry,
   type InterfaceRelatorSentryCrons,
 } from "../../../supabase/functions/compartilhado/sentry_crons.ts";
-import { ClienteSentryApiHttp } from "./cliente_sentry_api.ts";
-import type {
-  CacheVolatilPainel,
-  InterfaceClienteSentryApi,
-} from "./cliente_sentry_api_fake.ts";
-import { ClienteSupabasePainelHttp } from "./cliente_supabase_painel.ts";
 import {
+  type CacheVolatilPainel,
+  ClienteSentryApiHttp,
+  type InterfaceClienteSentryApi,
+} from "./cliente_sentry_api.ts";
+import {
+  ClienteSupabasePainelHttp,
   ErroDominioPainel,
   type InterfaceClienteSupabasePainel,
   type ResultadoResolverSessaoDb,
   type UsuarioAutenticadoSupabase,
-} from "./cliente_supabase_painel_fake.ts";
+} from "./cliente_supabase_painel.ts";
 import {
   agregarDisponibilidadeAlvos,
   anexarLinhaNdjsonR2,
+  type BucketR2Compativel,
   compactarLogsDiaAnteriorR2,
   lerLinhasPeriodoR2,
 } from "./repositorio_logs_r2.ts";
-import type { BucketR2Compativel } from "./repositorio_logs_r2_fake.ts";
 import {
   compararSegredoTempoConstante,
   extrairBearerToken,
@@ -93,6 +92,10 @@ export interface AmbientePainelApi {
   SENTRY_API_TOKEN?: string;
   SENTRY_ENVIRONMENT?: string;
   PAINEL_INGESTAO_VM_TOKEN?: string;
+  CEMADEN_PROXY_CF_ACCESS_CLIENT_ID?: string;
+  CEMADEN_PROXY_CF_ACCESS_CLIENT_SECRET?: string;
+  OPEN_METEO_PROXY_CF_ACCESS_CLIENT_ID?: string;
+  OPEN_METEO_PROXY_CF_ACCESS_CLIENT_SECRET?: string;
   CLIMA_HISTORICO_BUCKET?: BucketR2Compativel;
   SERVING_BUCKET?: BucketR2Compativel;
   DINAMICO_BUCKET?: BucketR2Compativel;
@@ -575,10 +578,41 @@ export async function processarRequisicaoPainel(
   }
 }
 
+function construirCabecalhosAcessoSondas(
+  env: AmbientePainelApi,
+): Record<string, Record<string, string>> {
+  const mapa: Record<string, Record<string, string>> = {};
+  const pares: ReadonlyArray<
+    [string, string | undefined, string | undefined]
+  > = [
+    [
+      "aresta-cemaden-proxy",
+      env.CEMADEN_PROXY_CF_ACCESS_CLIENT_ID,
+      env.CEMADEN_PROXY_CF_ACCESS_CLIENT_SECRET,
+    ],
+    [
+      "open-meteo-proxy-vm",
+      env.OPEN_METEO_PROXY_CF_ACCESS_CLIENT_ID,
+      env.OPEN_METEO_PROXY_CF_ACCESS_CLIENT_SECRET,
+    ],
+  ];
+  for (const [alvoId, idBruto, segredoBruto] of pares) {
+    const id = idBruto?.trim() ?? "";
+    const segredo = segredoBruto?.trim() ?? "";
+    if (id && segredo) {
+      mapa[alvoId] = {
+        "CF-Access-Client-Id": id,
+        "CF-Access-Client-Secret": segredo,
+      };
+    }
+  }
+  return mapa;
+}
+
 /**
  * Executa o cron periódico de 5 minutos (`scheduled`) do Worker `aresta-painel-api`:
  * 1. Emite check-in `in_progress` no Sentry Crons (`aresta-painel-uptime-cron`);
- * 2. Sonda os 12 alvos canônicos e anexa o resultado no NDJSON do dia no R2 Privado;
+ * 2. Sonda os 13 alvos canônicos e anexa o resultado no NDJSON do dia no R2 Privado;
  * 3. Após `00:05 UTC`, compacta de forma não-destrutiva os logs `.ndjson` de `D-1` para `.ndjson.gz`;
  * 4. Emite check-in `ok` ou reporta ao Sentry + check-in `error` propagando a falha (Fail-Fast).
  */
@@ -606,9 +640,11 @@ export async function executarCronUptimePainel(
   try {
     const bucket = exigirBucketHistorico(env);
     const clienteSupabase = resolverClienteSupabase(env);
+    const cabecalhosPorAlvo = construirCabecalhosAcessoSondas(env);
     const linha = await executarSondasUptimeBackends({
       clienteSupabase,
       fetchFn: env.fetchSondas,
+      cabecalhosPorAlvo,
       agoraIso: () => agora.toISOString(),
     });
     await anexarLinhaNdjsonR2(bucket, "uptime_backends", linha);

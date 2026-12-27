@@ -3,7 +3,7 @@
 
 import { assertEquals, assertRejects } from "@std/assert";
 import { ClienteSupabasePainelHttp } from "../src/cliente_supabase_painel.ts";
-import { ErroDominioPainel } from "../src/cliente_supabase_painel_fake.ts";
+import { ErroDominioPainel } from "../src/cliente_supabase_painel.ts";
 
 Deno.test("cliente_supabase_painel: validarJwtUsuario extrai usuario confirmado, retorna null em 401 e lanca em 5xx", async () => {
   const requisicoes: Array<{ url: string; apikey: string | null; auth: string | null }> = [];

@@ -16,12 +16,33 @@ import type {
   PontoSerieErrosSentry,
   RespostaErrosSentry,
 } from "../../../aresta_api/openapi/generated/ts/painel.ts";
-import {
-  type CacheVolatilPainel,
-  type InterfaceClienteSentryApi,
-  SERVICOS_BACKEND_CANONICOS,
-} from "./cliente_sentry_api_fake.ts";
-import { ErroDominioPainel } from "./cliente_supabase_painel_fake.ts";
+import { ErroDominioPainel } from "./cliente_supabase_painel.ts";
+
+export interface CacheVolatilPainel {
+  match(chave: string | Request): Promise<Response | undefined>;
+  put(chave: string | Request, resposta: Response): Promise<void>;
+}
+
+export interface InterfaceClienteSentryApi {
+  consultarErros(params: ParametrosConsultaErrosSentry): Promise<RespostaErrosSentry>;
+}
+
+export const SERVICOS_BACKEND_CANONICOS: readonly string[] = [
+  "atualizar-dados-dinamicos",
+  "processar-exclusoes-agendadas",
+  "app-feedback",
+  "git-proxy",
+  "create-pr",
+  "aresta-alertas-worker",
+  "aresta-catalogo",
+  "aresta-app-links",
+  "cloudflare-cemaden-proxy",
+  "aresta-feedback-gateway",
+  "aresta-previa-relay",
+  "aresta-fixalog-worker",
+  "gcp-vm-servicos-monitor",
+  "painel-api",
+];
 
 export const TIMEOUT_SENTRY_API_MS = 8_000;
 export const TTL_CACHE_SENTRY_SEGUNDOS = 180;

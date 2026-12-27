@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 /**
- * Sonda concorrente de disponibilidade e latência dos 12 alvos canônicos do ecossistema
+ * Sonda concorrente de disponibilidade e latência dos 13 alvos canônicos do ecossistema
  * Aresta Climb executada a cada 5 minutos pelo Worker `aresta-painel-api`.
  */
 
@@ -11,6 +11,10 @@ import {
   URL_SERVIDOR_PADRAO as URL_CATALOGO_CANONICA,
 } from "../../../aresta_api/openapi/generated/ts/catalogo.ts";
 import { ROTA_VERIFICAR_SAUDE_APP_LINKS } from "../../../aresta_api/openapi/generated/ts/app_links.ts";
+import {
+  ROTA_VERIFICAR_SAUDE_CEMADEN_PROXY,
+  URL_SERVIDOR_PADRAO as URL_CEMADEN_PROXY_CANONICA,
+} from "../../../aresta_api/openapi/generated/ts/cemaden_proxy.ts";
 import { ROTA_VERIFICAR_SAUDE_FEEDBACK } from "../../../aresta_api/openapi/generated/ts/feedback.ts";
 import {
   ROTA_VERIFICAR_SAUDE_PREVIA,
@@ -30,7 +34,7 @@ import type {
   LinhaLogUptimeBackends,
   ResultadoSondaAlvo,
 } from "../../../aresta_api/openapi/generated/ts/painel.ts";
-import type { InterfaceClienteSupabasePainel } from "./cliente_supabase_painel_fake.ts";
+import type { InterfaceClienteSupabasePainel } from "./cliente_supabase_painel.ts";
 
 export const TIMEOUT_SONDA_UPTIME_MS = 5_000;
 
@@ -40,7 +44,7 @@ export interface DefinicaoAlvoSondaHttp {
   metodo: "GET" | "HEAD";
 }
 
-/** 11 alvos HTTP externos + 12º alvo autenticado (`supabase-postgres`) via RPC. */
+/** 12 alvos HTTP externos + 13º alvo autenticado (`supabase-postgres`) via RPC. */
 export const ALVOS_SONDA_HTTP_CANONICOS: readonly DefinicaoAlvoSondaHttp[] = [
   {
     id: "aresta-catalogo",
@@ -70,6 +74,11 @@ export const ALVOS_SONDA_HTTP_CANONICOS: readonly DefinicaoAlvoSondaHttp[] = [
   {
     id: "aresta-fixalog-worker",
     url: `${URL_FIXALOG_CANONICA}/health`,
+    metodo: "GET",
+  },
+  {
+    id: "aresta-cemaden-proxy",
+    url: `${URL_CEMADEN_PROXY_CANONICA}${ROTA_VERIFICAR_SAUDE_CEMADEN_PROXY}`,
     metodo: "GET",
   },
   {
@@ -103,6 +112,8 @@ export interface OpcoesSondaUptimeBackends {
   clienteSupabase: InterfaceClienteSupabasePainel;
   fetchFn?: typeof fetch;
   timeoutMs?: number;
+  /** Cabeçalhos opcionais por alvo (ex.: Cloudflare Access Service Token em proxies Zero Trust). */
+  cabecalhosPorAlvo?: Readonly<Record<string, Readonly<Record<string, string>>>>;
   agoraIso?: () => string;
   agoraMs?: () => number;
 }
@@ -112,11 +123,13 @@ async function sondarAlvoHttp(
   fetchFn: typeof fetch,
   timeoutMs: number,
   agoraMs: () => number,
+  cabecalhos?: Readonly<Record<string, string>>,
 ): Promise<[string, ResultadoSondaAlvo]> {
   const inicio = agoraMs();
   try {
     const resp = await fetchFn(alvo.url, {
       method: alvo.metodo,
+      ...(cabecalhos ? { headers: cabecalhos } : {}),
       signal: AbortSignal.timeout(timeoutMs),
     });
     await resp.body?.cancel();
@@ -161,7 +174,7 @@ async function sondarSupabasePostgres(
 }
 
 /**
- * Executa concorrentemente todas as 12 sondas de disponibilidade com timeout explícito,
+ * Executa concorrentemente todas as 13 sondas de disponibilidade com timeout explícito,
  * gravando `status: null` em erros de rede/timeout (sem valores sintéticos).
  */
 export async function executarSondasUptimeBackends(
@@ -175,7 +188,13 @@ export async function executarSondasUptimeBackends(
   const [resultadosHttp, resultadoSupabase] = await Promise.all([
     Promise.all(
       ALVOS_SONDA_HTTP_CANONICOS.map((alvo) =>
-        sondarAlvoHttp(alvo, fetchFn, timeoutMs, agoraMs)
+        sondarAlvoHttp(
+          alvo,
+          fetchFn,
+          timeoutMs,
+          agoraMs,
+          opcoes.cabecalhosPorAlvo?.[alvo.id],
+        )
       ),
     ),
     sondarSupabasePostgres(opcoes.clienteSupabase, agoraMs),

@@ -29,6 +29,9 @@ export function criarOpcoesSentry(env: AmbientePainelApi) {
         delete event.request.headers["authorization"];
         delete event.request.headers["cookie"];
         delete event.request.headers["x-api-key"];
+        delete event.request.headers["cf-access-client-id"];
+        delete event.request.headers["cf-access-client-secret"];
+        delete event.request.headers["cf-access-jwt-assertion"];
       }
       return event;
     },

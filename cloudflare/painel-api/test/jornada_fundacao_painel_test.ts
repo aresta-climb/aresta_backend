@@ -22,10 +22,10 @@ import {
 } from "../../../aresta_api/openapi/generated/ts/painel.ts";
 import { RelatorSentryFake } from "../../../supabase/functions/compartilhado/relator_sentry_fake.ts";
 import { RelatorSentryCronsFake } from "../../../supabase/functions/compartilhado/sentry_crons_fake.ts";
-import { ClienteSentryApiFake } from "../src/cliente_sentry_api_fake.ts";
-import { ClienteSupabasePainelFake } from "../src/cliente_supabase_painel_fake.ts";
+import { ClienteSentryApiFake } from "./cliente_sentry_api_fake.ts";
+import { ClienteSupabasePainelFake } from "./cliente_supabase_painel_fake.ts";
 import { anexarLinhaNdjsonR2, construirChaveLogSaude } from "../src/repositorio_logs_r2.ts";
-import { BucketR2PainelFake } from "../src/repositorio_logs_r2_fake.ts";
+import { BucketR2PainelFake } from "./repositorio_logs_r2_fake.ts";
 import {
   type AmbientePainelApi,
   executarCronUptimePainel,
@@ -152,7 +152,7 @@ Deno.test("jornada_fundacao_painel: fluxo E2E completo de primeiro login, gestao
   );
   assertEquals(resLockout.status, 409);
 
-  // 3. Cron de 5 min sonda 12 alvos (incluindo timeout com status: null), grava NDJSON e compacta D-1
+  // 3. Cron de 5 min sonda 13 alvos (incluindo aresta-cemaden-proxy e timeout com status: null), grava NDJSON e compacta D-1
   await executarCronUptimePainel(env);
   assertEquals(
     await r2.get(construirChaveLogSaude("vm_gcp", "2026-12-25", false)),
@@ -198,6 +198,7 @@ Deno.test("jornada_fundacao_painel: fluxo E2E completo de primeiro login, gestao
   assertEquals(resSaude.status, 200);
   const saude = (await resSaude.json()) as RespostaSaudeBackends;
   assertEquals(saude.logs_uptime.length, 1);
+  assertEquals(saude.logs_uptime[0].alvos["aresta-cemaden-proxy"].ok, true);
   assertEquals(saude.logs_uptime[0].alvos["ntfy-vm"].status, null);
   assertEquals(saude.logs_vm_gcp.length, 2);
   assertEquals(saude.banco_supabase?.tamanho_banco_bytes, 52_428_800);

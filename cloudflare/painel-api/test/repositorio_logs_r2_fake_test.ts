@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { assertEquals, assertRejects } from "@std/assert";
-import { BucketR2PainelFake } from "../src/repositorio_logs_r2_fake.ts";
+import { BucketR2PainelFake } from "./repositorio_logs_r2_fake.ts";
 
 Deno.test("repositorio_logs_r2_fake: put, get, list com delimiter/paginacao e delete preservam contrato R2", async () => {
   const bucket = new BucketR2PainelFake();

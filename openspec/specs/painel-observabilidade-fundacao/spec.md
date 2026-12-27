@@ -45,12 +45,12 @@ O Worker `aresta-painel-api` SHALL bloquear indexação em `GET /robots.txt`, ex
 - **THEN** `/robots.txt` SHALL responder `HTTP 200` com `User-agent: *\nDisallow: /` e `X-Robots-Tag: noindex, nofollow, noarchive`
 - **AND** `/health` SHALL responder `HTTP 200` JSON contendo `{ ok: true, servico: "aresta-painel-api", ts }` com `Cache-Control: no-store`
 
-### Requirement: Cron de uptime dos 12 backends, logs diários compactados no R2 Privado e ingestão da VM GCP
-O Worker `aresta-painel-api` SHALL executar a cada 5 minutos sondas HTTP com `AbortSignal.timeout` nos 12 alvos canônicos (usando URLs canônicas de `aresta_api` e `obter_snapshot_saude_banco_painel`), anexar NDJSON diário no R2 Privado, compactar `D-1` para `.ndjson.gz` sem sobrescrita destrutiva após `00:05 UTC`, emitir Sentry Crons (`aresta-painel-uptime-cron`) e aceitar `POST /api/v1/painel/ingestao/vm-gcp` com token em tempo constante.
+### Requirement: Cron de uptime dos 13 backends, logs diários compactados no R2 Privado e ingestão da VM GCP
+O Worker `aresta-painel-api` SHALL executar a cada 5 minutos sondas HTTP com `AbortSignal.timeout` nos 13 alvos canônicos (incluindo `aresta-cemaden-proxy`, usando URLs canônicas de `aresta_api`, cabeçalhos Cloudflare Access quando configurados e `obter_snapshot_saude_banco_painel`), anexar NDJSON diário no R2 Privado, compactar `D-1` para `.ndjson.gz` sem sobrescrita destrutiva após `00:05 UTC`, emitir Sentry Crons (`aresta-painel-uptime-cron`) e aceitar `POST /api/v1/painel/ingestao/vm-gcp` com token em tempo constante.
 
-#### Scenario: Execução agendada sonda os 12 alvos, grava NDJSON e envia check-ins Sentry Crons
+#### Scenario: Execução agendada sonda os 13 alvos, grava NDJSON e envia check-ins Sentry Crons
 - **WHEN** o gatilho `scheduled` (`*/5 * * * *`) do Worker `aresta-painel-api` executa
-- **THEN** o sistema SHALL enviar check-in `in_progress` para `aresta-painel-uptime-cron`, sondar todos os 12 alvos com timeout explícito (gravando `status: null` em erro de rede/timeout, jamais `0`), anexar a linha em `logs_saude/uptime_backends/ano=AAAA/mes=MM/uptime_AAAA-MM-DD.ndjson` e concluir com check-in `ok`
+- **THEN** o sistema SHALL enviar check-in `in_progress` para `aresta-painel-uptime-cron`, sondar todos os 13 alvos com timeout explícito (gravando `status: null` em erro de rede/timeout, jamais `0`), anexar a linha em `logs_saude/uptime_backends/ano=AAAA/mes=MM/uptime_AAAA-MM-DD.ndjson` e concluir com check-in `ok`
 
 #### Scenario: Compactação diária de `D-1` mescla com `.ndjson.gz` pré-existente antes de remover `.ndjson`
 - **WHEN** o cron executa após `00:05 UTC` e existe `.ndjson` de `D-1` (inclusive após chegada tardia de linha quando `.ndjson.gz` de `D-1` já havia sido gravado)

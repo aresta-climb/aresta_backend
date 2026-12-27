@@ -31,6 +31,8 @@ Cloudflare Worker privado acionado exclusivamente via **Cloudflare Service Bindi
   - `SENTRY_DSN`
   - `SENTRY_API_TOKEN` (Internal Integration read-only: `org:read`, `project:read`, `event:read`)
   - `PAINEL_INGESTAO_VM_TOKEN` (token aleatório 64 hex compartilhado com `gcp/vm-servicos/.env`)
+  - `CEMADEN_PROXY_CF_ACCESS_CLIENT_ID` / `CEMADEN_PROXY_CF_ACCESS_CLIENT_SECRET` *(opcionais — Service Token Zero Trust para sondar `cemaden-proxy.arestaclimb.com/health`)*
+  - `OPEN_METEO_PROXY_CF_ACCESS_CLIENT_ID` / `OPEN_METEO_PROXY_CF_ACCESS_CLIENT_SECRET` *(opcionais — Service Token Zero Trust para sondar `open-meteo-proxy.arestaclimb.com/health`)*
 
 ## Testes Locais
 

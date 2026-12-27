@@ -2,22 +2,24 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { assertEquals } from "@std/assert";
-import { ClienteSupabasePainelFake } from "../src/cliente_supabase_painel_fake.ts";
+import { ClienteSupabasePainelFake } from "./cliente_supabase_painel_fake.ts";
 import {
   ALVOS_SONDA_HTTP_CANONICOS,
   executarSondasUptimeBackends,
 } from "../src/sonda_uptime_backends.ts";
 
-Deno.test("sonda_uptime_backends: sonda todos os 12 alvos canonicos incluindo HEAD nas CDNs, timeout com status null e snapshot Supabase", async () => {
-  assertEquals(ALVOS_SONDA_HTTP_CANONICOS.length, 11);
+Deno.test("sonda_uptime_backends: sonda todos os 13 alvos canonicos (incluindo aresta-cemaden-proxy e CF Access), HEAD nas CDNs, timeout com status null e snapshot Supabase", async () => {
+  assertEquals(ALVOS_SONDA_HTTP_CANONICOS.length, 12);
 
   const metodosPorUrl = new Map<string, string>();
+  const cabecalhosPorUrl = new Map<string, Headers>();
   const clienteSupabase = new ClienteSupabasePainelFake();
   clienteSupabase.snapshotBanco.tamanho_banco_bytes = 60_000_000;
 
   const fetchFn: typeof fetch = (entrada, init) => {
     const url = String(entrada);
     metodosPorUrl.set(url, init?.method ?? "GET");
+    cabecalhosPorUrl.set(url, new Headers(init?.headers));
 
     if (url.includes("ntfy.arestaclimb.com")) {
       return Promise.reject(new DOMException("Tempo esgotado", "TimeoutError"));
@@ -32,6 +34,12 @@ Deno.test("sonda_uptime_backends: sonda todos os 12 alvos canonicos incluindo HE
   const linha = await executarSondasUptimeBackends({
     clienteSupabase,
     fetchFn,
+    cabecalhosPorAlvo: {
+      "aresta-cemaden-proxy": {
+        "CF-Access-Client-Id": "id-teste",
+        "CF-Access-Client-Secret": "segredo-teste",
+      },
+    },
     agoraIso: () => "2026-12-26T00:05:00Z",
     agoraMs: () => {
       relogio += 12;
@@ -40,10 +48,18 @@ Deno.test("sonda_uptime_backends: sonda todos os 12 alvos canonicos incluindo HE
   });
 
   assertEquals(linha.ts, "2026-12-26T00:05:00Z");
-  assertEquals(Object.keys(linha.alvos).length, 12);
+  assertEquals(Object.keys(linha.alvos).length, 13);
   assertEquals(linha.db_bytes, 60_000_000);
   assertEquals(linha.alvos["aresta-catalogo"].ok, true);
   assertEquals(linha.alvos["aresta-catalogo"].status, 200);
+  assertEquals(linha.alvos["aresta-cemaden-proxy"].ok, true);
+  assertEquals(linha.alvos["aresta-cemaden-proxy"].status, 200);
+  assertEquals(
+    cabecalhosPorUrl.get("https://cemaden-proxy.arestaclimb.com/health")?.get(
+      "cf-access-client-id",
+    ),
+    "id-teste",
+  );
   assertEquals(linha.alvos["supabase-postgres"].ok, true);
   assertEquals(linha.alvos["supabase-postgres"].status, 200);
 

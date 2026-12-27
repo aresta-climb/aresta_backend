@@ -17,12 +17,52 @@ import type {
 import {
   URL_SERVIDOR_PADRAO as URL_SUPABASE_CANONICA,
 } from "../../../aresta_api/openapi/generated/ts/perfil.ts";
-import {
-  ErroDominioPainel,
-  type InterfaceClienteSupabasePainel,
-  type ResultadoResolverSessaoDb,
-  type UsuarioAutenticadoSupabase,
-} from "./cliente_supabase_painel_fake.ts";
+export interface UsuarioAutenticadoSupabase {
+  userId: string;
+  email: string | null;
+  emailConfirmado: boolean;
+}
+
+export interface ResultadoResolverSessaoDb {
+  encontrado: boolean;
+  autorizado: boolean;
+  conta_id: string | null;
+  email_normalizado: string | null;
+  papel: "admin" | "dev" | "autor_croqui" | null;
+  croquis_permitidos: string[];
+}
+
+/** Erro de domínio tipado com código estável e status HTTP correspondente. */
+export class ErroDominioPainel extends Error {
+  public readonly codigo: string;
+  public readonly statusHttp: number;
+
+  constructor(codigo: string, statusHttp: number, mensagem: string) {
+    super(mensagem);
+    this.name = "ErroDominioPainel";
+    this.codigo = codigo;
+    this.statusHttp = statusHttp;
+  }
+}
+
+export interface InterfaceClienteSupabasePainel {
+  validarJwtUsuario(tokenBearer: string): Promise<UsuarioAutenticadoSupabase | null>;
+  resolverSessaoPainel(entrada: {
+    userId: string;
+    email: string | null;
+    emailConfirmado: boolean;
+  }): Promise<ResultadoResolverSessaoDb>;
+  listarContasEAuditoria(): Promise<RespostaListarContasPainel>;
+  salvarContaPainel(
+    atorUserId: string,
+    req: RequisicaoSalvarContaPainel,
+  ): Promise<ContaPainel>;
+  revogarContaPainel(
+    atorUserId: string,
+    contaId: string,
+  ): Promise<RespostaRevogarContaPainel>;
+  obterSnapshotSaudeBanco(): Promise<EstadoBancoSupabase>;
+}
 
 export const TIMEOUT_SUPABASE_PAINEL_MS = 8_000;
 

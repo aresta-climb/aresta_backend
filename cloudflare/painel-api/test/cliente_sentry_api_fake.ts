@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 /**
- * Interfaces e bibliotecas Fake determinísticas para o proxy live da Sentry Business REST API
+ * Bibliotecas Fake determinísticas para o proxy live da Sentry Business REST API
  * e para o cache volátil compatível com `caches.default` da Cloudflare.
  */
 
@@ -12,31 +12,11 @@ import type {
   PontoSerieErrosSentry,
   RespostaErrosSentry,
 } from "../../../aresta_api/openapi/generated/ts/painel.ts";
-
-export interface CacheVolatilPainel {
-  match(chave: string | Request): Promise<Response | undefined>;
-  put(chave: string | Request, resposta: Response): Promise<void>;
-}
-
-export interface InterfaceClienteSentryApi {
-  consultarErros(params: ParametrosConsultaErrosSentry): Promise<RespostaErrosSentry>;
-}
-
-export const SERVICOS_BACKEND_CANONICOS: readonly string[] = [
-  "atualizar-dados-dinamicos",
-  "processar-exclusoes-agendadas",
-  "app-feedback",
-  "git-proxy",
-  "create-pr",
-  "aresta-alertas-worker",
-  "aresta-catalogo",
-  "aresta-app-links",
-  "aresta-feedback-gateway",
-  "aresta-previa-relay",
-  "aresta-fixalog-worker",
-  "gcp-vm-servicos-monitor",
-  "painel-api",
-];
+import {
+  type CacheVolatilPainel,
+  type InterfaceClienteSentryApi,
+  SERVICOS_BACKEND_CANONICOS,
+} from "../src/cliente_sentry_api.ts";
 
 /**
  * Fake fiel ao comportamento do `caches.default` da Cloudflare: ignora silenciosamente
