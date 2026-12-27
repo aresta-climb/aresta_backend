@@ -1,0 +1,17 @@
+{
+  "name": "aresta-cemaden-proxy",
+  "version": "1.0.0",
+  "description": "Cloudflare Worker proxy autenticado com batching para coleta nacional do CEMADEN via DNS resiliente da Cloudflare",
+  "main": "src/index.ts",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "deno test -A --config ../../supabase/functions/deno.json test/"
+  },
+  "devDependencies": {
+    "wrangler": "^4.177.0"
+  },
+  "dependencies": {
+    "@sentry/cloudflare": "^11.29.0"
+  }
+}

@@ -3,6 +3,12 @@
 
 import type { EstacaoCadastroCemadenR2 } from "../../../aresta_api/openapi/generated/ts/clima_dinamico.ts";
 import {
+  type RespostaLoteUfsCemaden,
+  ROTA_COLETAR_LOTE_UFS_CEMADEN,
+  ROTA_OBTER_CADASTRO_CEMADEN,
+} from "../../../aresta_api/openapi/generated/ts/cemaden_proxy.ts";
+import { UFS_BRASIL } from "../../../aresta_api/openapi/generated/ts/ufs_brasil.ts";
+import {
   type InterfaceRelatorSentry,
   relatarErroSentry,
 } from "../compartilhado/relator_sentry.ts";
@@ -22,41 +28,16 @@ export const TTL_CACHE_CADASTRO_CEMADEN_MS = 24 * 60 * 60 * 1000;
 export const CONCORRENCIA_UFS_CEMADEN_PADRAO = 3;
 export const TIMEOUT_CADASTRO_CEMADEN_MS = 8_000;
 export const TIMEOUT_LEITURA_UF_CEMADEN_MS = 7_500;
+export const TAMANHO_LOTE_PROXY_CEMADEN_PADRAO = 9;
+export const TIMEOUT_LOTE_PROXY_CEMADEN_MS = 26_000;
+export const TIMEOUT_CADASTRO_PROXY_CEMADEN_MS = 25_000;
 export const ATRASO_RETENTATIVA_CEMADEN_MS = 300;
 export const JITTER_MAXIMO_RETENTATIVA_CEMADEN_MS = 250;
 const RAIO_COBERTURA_REGIONAL_PICO_GRAUS = 2.65;
 const NOME_SERVICO_SENTRY = "supabase-atualizar-dados-dinamicos";
 
-/** Lista canônica ordenada das 27 Unidades Federativas do Brasil consultadas no Data Lake v2 (PEA-0040). */
-export const UFS_BRASIL_27: ReadonlyArray<string> = [
-  "AC",
-  "AL",
-  "AM",
-  "AP",
-  "BA",
-  "CE",
-  "DF",
-  "ES",
-  "GO",
-  "MA",
-  "MG",
-  "MS",
-  "MT",
-  "PA",
-  "PB",
-  "PE",
-  "PI",
-  "PR",
-  "RJ",
-  "RN",
-  "RO",
-  "RR",
-  "RS",
-  "SC",
-  "SE",
-  "SP",
-  "TO",
-];
+/** Lista canônica ordenada das 27 Unidades Federativas do Brasil (`aresta_api/ufs_brasil`). */
+export const UFS_BRASIL_27: ReadonlyArray<string> = UFS_BRASIL;
 
 /** Leitura física validada e recente (`<= 75 min`) de um pluviômetro telemétrico do CEMADEN. */
 export interface EstacaoPluviometricaCemaden {
@@ -116,6 +97,20 @@ export interface ColetaPluviometrosCemaden {
 export interface OpcoesColetaCemaden {
   urlCadastroJsonp?: string;
   urlLeiturasUfBase?: string;
+  /** URL base opcional do Cloudflare Worker proxy do CEMADEN (ex.: `https://cemaden-proxy.arestaclimb.com`). */
+  urlProxyBase?: string;
+  /** Token Bearer opcional autenticado pelo Cloudflare Worker `aresta-cemaden-proxy`. */
+  tokenProxy?: string;
+  /** Client ID do Service Token Cloudflare Access Zero Trust (enviado em `CF-Access-Client-Id`). */
+  cfAccessClientId?: string;
+  /** Client Secret do Service Token Cloudflare Access Zero Trust (enviado em `CF-Access-Client-Secret`). */
+  cfAccessClientSecret?: string;
+  /** Quantidade de UFs por chamada ao proxy em lote (padrão `9` → 3 chamadas para as 27 UFs). */
+  tamanhoLoteProxy?: number;
+  /** Timeout em ms por chamada de lote ao proxy (padrão `26000`, acima do orçamento de `20000 ms` do Worker). */
+  timeoutLoteProxyMs?: number;
+  /** Timeout em ms para `/v1/cemaden/cadastro` via proxy (padrão `25000`, acima das 2 tentativas de `10000 ms` do Worker). */
+  timeoutCadastroProxyMs?: number;
   agoraUtc?: Date;
   saude?: RegistroSaudeFontes;
   maxTentativas?: number;
@@ -412,6 +407,172 @@ async function coletarLeiturasUfsEmLotes(params: {
   };
 }
 
+function ehEnvelopeLoteCemadenValido(
+  bruto: unknown,
+): bruto is RespostaLoteUfsCemaden {
+  if (!bruto || typeof bruto !== "object") return false;
+  const obj = bruto as Record<string, unknown>;
+  return Boolean(
+    obj.ok &&
+      typeof obj.ok === "object" &&
+      !Array.isArray(obj.ok) &&
+      obj.erros &&
+      typeof obj.erros === "object" &&
+      !Array.isArray(obj.erros),
+  );
+}
+
+function montarCabecalhosProxyCemaden(params: {
+  tokenProxy?: string;
+  cfAccessClientId?: string;
+  cfAccessClientSecret?: string;
+  aceitarJson?: boolean;
+}): Record<string, string> {
+  return {
+    "User-Agent": "ArestaSupabaseClimaSync/2.5",
+    ...(params.aceitarJson ? { Accept: "application/json" } : {}),
+    ...(params.tokenProxy
+      ? { Authorization: `Bearer ${params.tokenProxy}` }
+      : {}),
+    ...(params.cfAccessClientId && params.cfAccessClientSecret
+      ? {
+        "CF-Access-Client-Id": params.cfAccessClientId,
+        "CF-Access-Client-Secret": params.cfAccessClientSecret,
+      }
+      : {}),
+  };
+}
+
+async function coletarLeiturasUfsViaProxy(params: {
+  ufsAlvo: ReadonlyArray<string>;
+  urlProxyBase: string;
+  tokenProxy?: string;
+  cfAccessClientId?: string;
+  cfAccessClientSecret?: string;
+  tamanhoLoteProxy: number;
+  timeoutLoteProxyMs: number;
+  onFalhaProxy: (motivo: string) => Promise<void>;
+  coletarDiretoRestantes: (
+    ufsRestantes: ReadonlyArray<string>,
+  ) => Promise<ResultadoColetaUfs>;
+}): Promise<ResultadoColetaUfs> {
+  const {
+    ufsAlvo,
+    urlProxyBase,
+    tokenProxy,
+    cfAccessClientId,
+    cfAccessClientSecret,
+    tamanhoLoteProxy,
+    timeoutLoteProxyMs,
+    onFalhaProxy,
+    coletarDiretoRestantes,
+  } = params;
+
+  const baseLimpa = urlProxyBase.replace(/\/+$/, "");
+  const leiturasBrutas: Array<Record<string, unknown>> = [];
+  const falhasUfDetalhes: string[] = [];
+  const ufsFalhasSet = new Set<string>();
+  const ufsAbortadas: string[] = [];
+  let circuitBreakerAcionado = false;
+
+  const cabecalhos = montarCabecalhosProxyCemaden({
+    tokenProxy,
+    cfAccessClientId,
+    cfAccessClientSecret,
+    aceitarJson: true,
+  });
+
+  for (let i = 0; i < ufsAlvo.length; i += tamanhoLoteProxy) {
+    const lote = ufsAlvo.slice(i, i + tamanhoLoteProxy);
+    const urlLote =
+      `${baseLimpa}${ROTA_COLETAR_LOTE_UFS_CEMADEN}?ufs=${
+        encodeURIComponent(lote.join(","))
+      }`;
+
+    let envelope: RespostaLoteUfsCemaden | null = null;
+    let motivoFalhaProxy = "";
+
+    try {
+      const resp = await fetch(urlLote, {
+        headers: cabecalhos,
+        redirect: "manual",
+        signal: AbortSignal.timeout(timeoutLoteProxyMs),
+      });
+      if (resp.status === 200 || resp.status === 502) {
+        const parsed = await resp.json().catch(() => null);
+        if (ehEnvelopeLoteCemadenValido(parsed)) {
+          envelope = parsed;
+        } else {
+          motivoFalhaProxy =
+            `Proxy CEMADEN retornou HTTP ${resp.status} com envelope JSON inválido`;
+        }
+      } else {
+        const textoErro = (await resp.text().catch(() => "")).trim().slice(
+          0,
+          160,
+        );
+        motivoFalhaProxy = `Proxy CEMADEN retornou HTTP ${resp.status}${
+          textoErro ? `: ${textoErro}` : ""
+        }`;
+      }
+    } catch (erro) {
+      motivoFalhaProxy = erro instanceof Error ? erro.message : String(erro);
+    }
+
+    if (!envelope) {
+      await onFalhaProxy(motivoFalhaProxy);
+      const restanteDireto = await coletarDiretoRestantes(ufsAlvo.slice(i));
+      leiturasBrutas.push(...restanteDireto.leiturasBrutas);
+      falhasUfDetalhes.push(...restanteDireto.falhasUfDetalhes);
+      for (const uf of restanteDireto.ufsFalhas) ufsFalhasSet.add(uf);
+      ufsAbortadas.push(...restanteDireto.ufsAbortadas);
+      circuitBreakerAcionado = circuitBreakerAcionado ||
+        restanteDireto.circuitBreakerAcionado;
+      break;
+    }
+
+    let sucessosNoLote = 0;
+    for (const uf of lote) {
+      const itensUf = envelope.ok[uf];
+      if (Array.isArray(itensUf)) {
+        sucessosNoLote++;
+        for (const item of itensUf) {
+          if (item && typeof item === "object") {
+            leiturasBrutas.push(item as Record<string, unknown>);
+          }
+        }
+      } else {
+        const motivoUf = typeof envelope.erros[uf] === "string" &&
+            envelope.erros[uf].trim().length > 0
+          ? envelope.erros[uf].trim()
+          : "UF ausente na resposta do proxy";
+        falhasUfDetalhes.push(`${uf} (${motivoUf})`);
+        ufsFalhasSet.add(uf);
+      }
+    }
+
+    if (
+      sucessosNoLote === 0 &&
+      lote.length >= 2 &&
+      i + lote.length < ufsAlvo.length
+    ) {
+      circuitBreakerAcionado = true;
+      const restantes = ufsAlvo.slice(i + lote.length);
+      ufsAbortadas.push(...restantes);
+      for (const ufRest of restantes) ufsFalhasSet.add(ufRest);
+      break;
+    }
+  }
+
+  return {
+    leiturasBrutas,
+    falhasUfDetalhes,
+    ufsFalhas: Array.from(ufsFalhasSet).sort(),
+    ufsAbortadas,
+    circuitBreakerAcionado,
+  };
+}
+
 function hidratarMapaDoCache(
   cache: CacheCadastroCemaden,
 ): Map<
@@ -444,6 +605,27 @@ export async function coletarPluviometrosCemadenAoVivo(
 
   const urlCadastro = opcoes.urlCadastroJsonp ?? URL_CEMADEN_CADASTRO_JSONP;
   const urlUfBase = opcoes.urlLeiturasUfBase ?? URL_CEMADEN_LEITURAS_UF_BASE;
+  const urlProxyBase = opcoes.urlProxyBase?.trim()
+    ? opcoes.urlProxyBase.trim().replace(/\/+$/, "")
+    : undefined;
+  const tokenProxy = opcoes.tokenProxy?.trim() || undefined;
+  const cfAccessClientId = opcoes.cfAccessClientId?.trim() || undefined;
+  const cfAccessClientSecret = opcoes.cfAccessClientSecret?.trim() || undefined;
+  const tamanhoLoteProxy = Math.min(
+    15,
+    Math.max(
+      1,
+      Math.floor(opcoes.tamanhoLoteProxy ?? TAMANHO_LOTE_PROXY_CEMADEN_PADRAO),
+    ),
+  );
+  const timeoutLoteProxyMs = Math.max(
+    1,
+    opcoes.timeoutLoteProxyMs ?? TIMEOUT_LOTE_PROXY_CEMADEN_MS,
+  );
+  const timeoutCadastroProxyMs = Math.max(
+    1,
+    opcoes.timeoutCadastroProxyMs ?? TIMEOUT_CADASTRO_PROXY_CEMADEN_MS,
+  );
   const agora = opcoes.agoraUtc ?? new Date();
   const agoraMs = agora.getTime();
   const saude = opcoes.saude;
@@ -487,6 +669,40 @@ export async function coletarPluviometrosCemadenAoVivo(
     idadeCacheMs < ttlCacheMs;
 
   try {
+    let usarProxyNesteTick = Boolean(urlProxyBase);
+    let fallbackProxyReportado = false;
+
+    const reportarFallbackProxy = async (
+      etapa: "cadastro" | "lote",
+      motivo: string,
+    ): Promise<void> => {
+      usarProxyNesteTick = false;
+      if (fallbackProxyReportado) return;
+      fallbackProxyReportado = true;
+      await relatarErroSentry(
+        new Error(
+          `Proxy CEMADEN indisponível na etapa '${etapa}' (${motivo}); fallback direto acionado.`,
+        ),
+        {
+          dsn: opcoes.dsnSentry,
+          servico: NOME_SERVICO_SENTRY,
+          ambiente: opcoes.ambienteSentry,
+          nivel: "error",
+          fingerprint: ["cemaden-proxy-fallback"],
+          tags: {
+            fonte: "cemaden",
+            origem_falha: "proxy_cloudflare",
+            etapa,
+          },
+          extras: {
+            motivo_proxy: motivo,
+            url_proxy: urlProxyBase ?? null,
+          },
+        },
+        opcoes.relatorSentry,
+      );
+    };
+
     let coordsPorId: Map<
       number,
       { latitude: number; longitude: number; uf: string; nomeEstacao: string }
@@ -499,15 +715,68 @@ export async function coletarPluviometrosCemadenAoVivo(
       coordsPorId = hidratarMapaDoCache(cacheAnterior!);
     } else {
       try {
-        const respCad = await buscarCemadenComRetentativa(
-          urlCadastro,
-          timeoutCadastroMs,
-          maxTentativas,
-          atrasoRetentativaMs,
-          jitterMaximoMs,
-          aleatorio,
-          "Cadastro CEMADEN",
-        );
+        let respCad: Response | null = null;
+        if (usarProxyNesteTick && urlProxyBase) {
+          let falhaUpstreamCadastroProxy: string | null = null;
+          try {
+            const respProxyCad = await fetch(
+              `${urlProxyBase}${ROTA_OBTER_CADASTRO_CEMADEN}`,
+              {
+                headers: montarCabecalhosProxyCemaden({
+                  tokenProxy,
+                  cfAccessClientId,
+                  cfAccessClientSecret,
+                }),
+                redirect: "manual",
+                signal: AbortSignal.timeout(timeoutCadastroProxyMs),
+              },
+            );
+            if (respProxyCad.ok) {
+              respCad = respProxyCad;
+            } else if (respProxyCad.status === 502) {
+              // HTTP 502 indica falha do próprio upstream do CEMADEN já tratada pelo Worker:
+              // não culpa o proxy, não envia alerta falso ao Sentry e mantém o proxy ligado pros lotes.
+              const textoErro = (await respProxyCad.text().catch(() => ""))
+                .trim()
+                .slice(0, 160);
+              falhaUpstreamCadastroProxy =
+                `Cadastro CEMADEN indisponível no upstream via proxy (HTTP 502${
+                  textoErro ? `: ${textoErro}` : ""
+                })`;
+            } else {
+              const textoErro = (await respProxyCad.text().catch(() => ""))
+                .trim()
+                .slice(0, 160);
+              await reportarFallbackProxy(
+                "cadastro",
+                `Proxy CEMADEN retornou HTTP ${respProxyCad.status}${
+                  textoErro ? `: ${textoErro}` : ""
+                }`,
+              );
+            }
+          } catch (erroProxyCad) {
+            await reportarFallbackProxy(
+              "cadastro",
+              erroProxyCad instanceof Error
+                ? erroProxyCad.message
+                : String(erroProxyCad),
+            );
+          }
+          if (falhaUpstreamCadastroProxy) {
+            throw new Error(falhaUpstreamCadastroProxy);
+          }
+        }
+        if (!respCad) {
+          respCad = await buscarCemadenComRetentativa(
+            urlCadastro,
+            timeoutCadastroMs,
+            maxTentativas,
+            atrasoRetentativaMs,
+            jitterMaximoMs,
+            aleatorio,
+            "Cadastro CEMADEN",
+          );
+        }
         const textoJsonp = (await respCad.text()).trim();
         const extraido = extrairCadastroJsonpCompleto(textoJsonp);
         coordsPorId = extraido.ativasPorId;
@@ -585,22 +854,37 @@ export async function coletarPluviometrosCemadenAoVivo(
       }
     }
 
+    const coletarDireto = (ufsRestantes: ReadonlyArray<string>) =>
+      coletarLeiturasUfsEmLotes({
+        ufsAlvo: ufsRestantes,
+        urlUfBase,
+        timeoutMs: timeoutLeituraUfMs,
+        maxTentativas,
+        concorrenciaUfs,
+        atrasoRetentativaMs,
+        jitterMaximoMs,
+        aleatorio,
+      });
+
     const {
       leiturasBrutas,
       falhasUfDetalhes,
       ufsFalhas,
       ufsAbortadas,
       circuitBreakerAcionado,
-    } = await coletarLeiturasUfsEmLotes({
-      ufsAlvo,
-      urlUfBase,
-      timeoutMs: timeoutLeituraUfMs,
-      maxTentativas,
-      concorrenciaUfs,
-      atrasoRetentativaMs,
-      jitterMaximoMs,
-      aleatorio,
-    });
+    } = usarProxyNesteTick && urlProxyBase
+      ? await coletarLeiturasUfsViaProxy({
+        ufsAlvo,
+        urlProxyBase,
+        tokenProxy,
+        cfAccessClientId,
+        cfAccessClientSecret,
+        tamanhoLoteProxy,
+        timeoutLoteProxyMs,
+        onFalhaProxy: (motivo) => reportarFallbackProxy("lote", motivo),
+        coletarDiretoRestantes: coletarDireto,
+      })
+      : await coletarDireto(ufsAlvo);
 
     const totalUfsSemLeitura = ufsFalhas.length;
     const sufixoCircuitBreaker = circuitBreakerAcionado
