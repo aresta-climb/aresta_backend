@@ -7,6 +7,7 @@
     "nodejs_compat"
   ],
   "upload_source_maps": true,
+  "preview_urls": false,
   "d1_databases": [
     {
       "binding": "DB",

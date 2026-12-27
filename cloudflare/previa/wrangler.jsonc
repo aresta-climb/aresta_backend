@@ -7,6 +7,7 @@
     "nodejs_compat"
   ],
   "upload_source_maps": true,
+  "preview_urls": false,
   "durable_objects": {
     "bindings": [
       {

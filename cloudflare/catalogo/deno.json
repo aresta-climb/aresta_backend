@@ -1,6 +1,6 @@
 {
   "tasks": {
-    "test": "deno test -A"
+    "test": "deno test -A --config ../../supabase/functions/deno.json test/"
   },
   "compilerOptions": {
     "lib": ["deno.window", "dom"]

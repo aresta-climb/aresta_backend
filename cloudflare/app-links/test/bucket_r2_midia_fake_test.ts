@@ -4,7 +4,7 @@
 import {
   assertEquals,
   assertRejects,
-} from "https://deno.land/std@0.192.0/testing/asserts.ts";
+} from "@std/assert";
 import { BucketR2MidiaFake } from "./bucket_r2_midia_fake.ts";
 
 Deno.test("BucketR2MidiaFake: armazena objeto com metadados HTTP e recupera por chave", async () => {

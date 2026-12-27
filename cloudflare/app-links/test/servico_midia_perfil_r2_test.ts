@@ -5,7 +5,7 @@ import {
   assertEquals,
   assertMatch,
   assertRejects,
-} from "https://deno.land/std@0.192.0/testing/asserts.ts";
+} from "@std/assert";
 import {
   CODIGO_ERRO_CONTA_EXCLUSAO_AGENDADA,
   LIMITE_BYTES_AVATAR_WEBP,

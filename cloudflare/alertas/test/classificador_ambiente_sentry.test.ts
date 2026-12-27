@@ -4,7 +4,7 @@
 import {
   assertEquals,
   assertStringIncludes,
-} from "https://deno.land/std@0.224.0/assert/mod.ts";
+} from "@std/assert";
 import { VerificadorLojasPublicacaoFake } from "../src/verificador_lojas_publicacao_fake.ts";
 import {
   avaliarPromocaoMonotonicaIssue,
@@ -435,7 +435,7 @@ Deno.test("classificador_ambiente_sentry: extrai release quando Sentry API retor
 
 Deno.test("classificador_ambiente_sentry: resolve projeto em event_alert real via evento.url e evento.project (ID numerico), normaliza URL canonica e falha rapido sem projeto", async () => {
   const { assertRejects, assertThrows } = await import(
-    "https://deno.land/std@0.224.0/assert/mod.ts"
+    "@std/assert"
   );
 
   // 1. Payload fiel de event_alert do aresta-editor (sem issue e sem tag service/servico)

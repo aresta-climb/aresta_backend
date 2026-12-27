@@ -9,7 +9,7 @@
     "whoami": "wrangler whoami",
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
-    "test": "deno test -A test/worker.test.ts"
+    "test": "deno test -A --config ../../supabase/functions/deno.json test/"
   },
   "keywords": [
     "aresta",

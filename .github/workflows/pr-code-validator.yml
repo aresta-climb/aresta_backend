@@ -41,10 +41,13 @@ jobs:
 
       - name: Testar Migrações SQL, SPDX e ${{ matrix.function }}
         run: |
+          COV_DIR="${RUNNER_TEMP}/cov-fn-${{ matrix.function }}"
+          rm -rf "$COV_DIR"
           deno test -A --config supabase/functions/deno.json \
             --filter "/escopo migracoes SQL|escopo compartilhado|escopo function ${{ matrix.function }}/" \
             supabase/functions/compartilhado/validador_cabecalhos_spdx_test.ts
           deno test -A --config supabase/functions/deno.json \
+            --coverage="$COV_DIR" \
             --ignore=supabase/functions/compartilhado/validador_cabecalhos_spdx_test.ts \
             supabase/functions/compartilhado/ \
             "supabase/functions/${{ matrix.function }}/"
@@ -52,8 +55,9 @@ jobs:
           FUNCTION_UNDERSCORE="${FUNCTION_UNDERSCORE//-/_}"
           TESTE_INTEGRACAO="supabase/functions/integracao_${FUNCTION_UNDERSCORE}_test.ts"
           if [ -f "$TESTE_INTEGRACAO" ]; then
-            deno test -A --config supabase/functions/deno.json "$TESTE_INTEGRACAO"
+            deno test -A --config supabase/functions/deno.json --coverage="$COV_DIR" "$TESTE_INTEGRACAO"
           fi
+          deno coverage "$COV_DIR" --exclude="_test\.ts$|\.test\.ts$|_fake\.ts$|aresta_api"
 
   testar-cloudflare-workers:
     name: Testar Cloudflare Worker (${{ matrix.worker }})
@@ -83,6 +87,8 @@ jobs:
 
       - name: Testar Conformidade SPDX e Worker (${{ matrix.worker }})
         run: |
+          COV_DIR="${RUNNER_TEMP}/cov-wk-${{ matrix.worker }}"
+          rm -rf "$COV_DIR"
           cd "cloudflare/${{ matrix.worker }}"
           npm clean-install --dry-run
           cd ../..
@@ -90,7 +96,9 @@ jobs:
             --filter "/escopo worker ${{ matrix.worker }}|todos os arquivos/" \
             supabase/functions/compartilhado/validador_cabecalhos_spdx_test.ts
           deno test -A --config supabase/functions/deno.json \
+            --coverage="$COV_DIR" \
             "cloudflare/${{ matrix.worker }}/test/"
+          deno coverage "$COV_DIR" --exclude="_test\.ts$|\.test\.ts$|_fake\.ts$|aresta_api"
 
   testar-gcp-infra:
     name: Testar Infraestrutura GCP (gcp/vm-servicos)
@@ -108,10 +116,13 @@ jobs:
 
       - name: Testar SPDX, Monitor de Saúde, Docker Compose e Smoke Docker Real
         run: |
+          COV_DIR="${RUNNER_TEMP}/cov-gcp"
+          rm -rf "$COV_DIR"
           deno test -A --config supabase/functions/deno.json \
             --filter "/escopo gcp|deploy-gcp/" \
             supabase/functions/compartilhado/validador_cabecalhos_spdx_test.ts
-          deno test -A --config supabase/functions/deno.json gcp/vm-servicos/
+          deno test -A --config supabase/functions/deno.json --coverage="$COV_DIR" gcp/vm-servicos/
+          deno coverage "$COV_DIR" --exclude="_test\.ts$|\.test\.ts$|_fake\.ts$|aresta_api"
           docker compose \
             -f gcp/vm-servicos/docker-compose.yml \
             --env-file gcp/vm-servicos/.env.example \
@@ -174,10 +185,13 @@ jobs:
 
       - name: Testar SPDX, Workflows de Camada Fria e Suíte scripts/datalake
         run: |
+          COV_DIR="${RUNNER_TEMP}/cov-datalake"
+          rm -rf "$COV_DIR"
           deno test -A --config supabase/functions/deno.json \
             --filter "/escopo scripts\/datalake|workflows camada fria/" \
             supabase/functions/compartilhado/validador_cabecalhos_spdx_test.ts
-          deno test -A --config supabase/functions/deno.json scripts/datalake/
+          deno test -A --config supabase/functions/deno.json --coverage="$COV_DIR" scripts/datalake/
+          deno coverage "$COV_DIR" --exclude="_test\.ts$|\.test\.ts$|_fake\.ts$|aresta_api"
 
   validacao-geral:
     name: Validação Geral do Backend (PR)

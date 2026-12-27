@@ -4,7 +4,7 @@
 import {
   assertEquals,
   assertRejects,
-} from "https://deno.land/std@0.192.0/testing/asserts.ts";
+} from "@std/assert";
 import {
   AmbienteFixalogFake,
   construirTokensAssinadosTeste,
