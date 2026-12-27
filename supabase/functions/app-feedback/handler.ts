@@ -42,6 +42,22 @@ import {
 
 export interface OpcoesAppFeedback {
   relatorSentry?: InterfaceRelatorSentry;
+  fetchFn?: typeof fetch;
+  jwksSet?: Parameters<typeof jwtVerify>[1];
+  obterTokenGithub?: () => Promise<string>;
+  rateLimiter?: ControladorRateLimit;
+  env?: Record<string, string | undefined>;
+  supabaseKey?: string;
+}
+
+function lerVariavelAmbiente(
+  chave: string,
+  opcoes?: OpcoesAppFeedback,
+): string | undefined {
+  if (opcoes?.env && Object.prototype.hasOwnProperty.call(opcoes.env, chave)) {
+    return opcoes.env[chave];
+  }
+  return Deno.env.get(chave);
 }
 
 const REGEX_UUID_FEEDBACK =
@@ -99,33 +115,40 @@ export const PROJETOS_FIREBASE_OFICIAIS: ProjetoFirebasePermitido[] = [
 
 // Cache do conjunto de chaves públicas JWKS do Firebase App Check
 const FIREBASE_JWKS_URL = new URL('https://firebaseappcheck.googleapis.com/v1/jwks');
-let remoteJWKSet = createRemoteJWKSet(FIREBASE_JWKS_URL);
+const remoteJWKSetPadrao = createRemoteJWKSet(FIREBASE_JWKS_URL);
 
 /**
- * Permite injetar um JWKS customizado para testes unitários.
+ * Controlador de limite de taxa por IP com janela deslizante em memória.
  */
-export function setCustomJWKSet(customJWKS: any) {
-  remoteJWKSet = customJWKS;
+export class ControladorRateLimit {
+  private readonly timestampsPorIp = new Map<string, number[]>();
+
+  verificar(
+    clientIp: string,
+    limitPerMinute = 5,
+    windowMs = 60000,
+    now = Date.now(),
+  ): { allowed: boolean; retryAfterSeconds: number } {
+    const timestamps = this.timestampsPorIp.get(clientIp) || [];
+    const validTimestamps = timestamps.filter((t) => now - t < windowMs);
+
+    if (validTimestamps.length >= limitPerMinute) {
+      const oldest = validTimestamps[0];
+      const retryAfterSeconds = Math.max(
+        1,
+        Math.ceil((oldest + windowMs - now) / 1000),
+      );
+      this.timestampsPorIp.set(clientIp, validTimestamps);
+      return { allowed: false, retryAfterSeconds };
+    }
+
+    validTimestamps.push(now);
+    this.timestampsPorIp.set(clientIp, validTimestamps);
+    return { allowed: true, retryAfterSeconds: 0 };
+  }
 }
 
-let customTokenProvider: (() => Promise<string>) | null = null;
-
-/**
- * Permite injetar um provedor de token customizado para testes unitários.
- */
-export function setCustomTokenProvider(provider: (() => Promise<string>) | null) {
-  customTokenProvider = provider;
-}
-
-// Estrutura em memória para controle de Rate Limit por IP (Janela deslizante de 60s)
-const ipRequestTimestamps = new Map<string, number[]>();
-
-/**
- * Limpa o histórico de rate limit (útil para testes unitários).
- */
-export function resetRateLimits() {
-  ipRequestTimestamps.clear();
-}
+const rateLimiterPadrao = new ControladorRateLimit();
 
 /**
  * Valida se o IP atual está dentro do limite de requisições por minuto.
@@ -134,23 +157,10 @@ export function checkRateLimit(
   clientIp: string,
   limitPerMinute = 5,
   windowMs = 60000,
-  now = Date.now()
+  now = Date.now(),
+  controlador: ControladorRateLimit = rateLimiterPadrao,
 ): { allowed: boolean; retryAfterSeconds: number } {
-  const timestamps = ipRequestTimestamps.get(clientIp) || [];
-
-  // Filtra apenas timestamps dentro da janela atual
-  const validTimestamps = timestamps.filter((t) => now - t < windowMs);
-
-  if (validTimestamps.length >= limitPerMinute) {
-    const oldest = validTimestamps[0];
-    const retryAfterSeconds = Math.max(1, Math.ceil((oldest + windowMs - now) / 1000));
-    ipRequestTimestamps.set(clientIp, validTimestamps);
-    return { allowed: false, retryAfterSeconds };
-  }
-
-  validTimestamps.push(now);
-  ipRequestTimestamps.set(clientIp, validTimestamps);
-  return { allowed: true, retryAfterSeconds: 0 };
+  return controlador.verificar(clientIp, limitPerMinute, windowMs, now);
 }
 
 /**
@@ -160,7 +170,8 @@ export function checkRateLimit(
 export async function verifyAppCheckToken(
   token: string,
   projectNumber?: string,
-  projectId?: string
+  projectId?: string,
+  jwksSet: Parameters<typeof jwtVerify>[1] = remoteJWKSetPadrao,
 ): Promise<{ valid: boolean; error?: string }> {
   const projetosCandidatos: ProjetoFirebasePermitido[] = [];
   if (projectNumber && projectId) {
@@ -181,7 +192,7 @@ export async function verifyAppCheckToken(
   let ultimoErro = 'Token do App Check inválido';
   for (const projeto of projetosCandidatos) {
     try {
-      await jwtVerify(token, remoteJWKSet, {
+      await jwtVerify(token, jwksSet, {
         issuer: `https://firebaseappcheck.googleapis.com/${projeto.projectNumber}`,
         audience: [
           `projects/${projeto.projectNumber}`,
@@ -283,6 +294,10 @@ export const handleRequest = async (
   }
 
   try {
+    const executarFetch = opcoes?.fetchFn ?? fetch;
+    const rateLimiter = opcoes?.rateLimiter ?? rateLimiterPadrao;
+    const sentryDsn = lerVariavelAmbiente('SENTRY_DSN', opcoes);
+
     // 1. Extração do IP do cliente e verificação de Rate Limit
     const clientIp =
       req.headers.get('cf-connecting-ip') ??
@@ -290,8 +305,8 @@ export const handleRequest = async (
       req.headers.get('x-real-ip') ??
       'unknown-ip';
 
-    const maxRate = parseInt(Deno.env.get('RATE_LIMIT_PER_MINUTE') ?? '5', 10);
-    const rateCheck = checkRateLimit(clientIp, maxRate);
+    const maxRate = parseInt(lerVariavelAmbiente('RATE_LIMIT_PER_MINUTE', opcoes) ?? '5', 10);
+    const rateCheck = rateLimiter.verificar(clientIp, maxRate);
 
     if (!rateCheck.allowed) {
       return new Response(
@@ -310,7 +325,7 @@ export const handleRequest = async (
     }
 
     // 2. Validação do Firebase App Check
-    const skipAppCheck = Deno.env.get('SKIP_APP_CHECK_VERIFICATION') === 'true';
+    const skipAppCheck = lerVariavelAmbiente('SKIP_APP_CHECK_VERIFICATION', opcoes) === 'true';
     if (!skipAppCheck) {
       const appCheckToken = req.headers.get('X-Firebase-AppCheck') || req.headers.get('x-firebase-appcheck');
       if (!appCheckToken) {
@@ -323,10 +338,15 @@ export const handleRequest = async (
         );
       }
 
-      const projectNumber = Deno.env.get('FIREBASE_PROJECT_NUMBER') ?? '737982062809';
-      const projectId = Deno.env.get('FIREBASE_PROJECT_ID') ?? 'app-escalada-croquis';
+      const projectNumber = lerVariavelAmbiente('FIREBASE_PROJECT_NUMBER', opcoes) ?? '737982062809';
+      const projectId = lerVariavelAmbiente('FIREBASE_PROJECT_ID', opcoes) ?? 'app-escalada-croquis';
 
-      const tokenVerification = await verifyAppCheckToken(appCheckToken, projectNumber, projectId);
+      const tokenVerification = await verifyAppCheckToken(
+        appCheckToken,
+        projectNumber,
+        projectId,
+        opcoes?.jwksSet ?? remoteJWKSetPadrao,
+      );
       if (!tokenVerification.valid) {
         return new Response(
           JSON.stringify({ error: `Acesso negado: ${tokenVerification.error}` }),
@@ -339,8 +359,8 @@ export const handleRequest = async (
     }
 
     // 3. Obtenção do token do GitHub App do Aresta Climb Bot
-    const githubToken = customTokenProvider
-      ? await customTokenProvider()
+    const githubToken = opcoes?.obterTokenGithub
+      ? await opcoes.obterTokenGithub()
       : await obterTokenArestaClimbBot();
 
     if (!githubToken) {
@@ -431,9 +451,15 @@ export const handleRequest = async (
     const tipoFeedback = metadataObj?.tipo_feedback === 'croqui' ? 'croqui' : 'app';
 
     // 5. Verificação de Idempotência no Supabase (se configurado)
-    const supabaseUrl = Deno.env.get('SUPABASE_URL') ?? '';
-    const supabaseKey = extrairChaveSecretaSupabase();
-    const supabase = (supabaseUrl && supabaseKey) ? createClient(supabaseUrl, supabaseKey) : null;
+    const supabaseUrl = lerVariavelAmbiente('SUPABASE_URL', opcoes) ?? '';
+    const supabaseKey = opcoes?.supabaseKey ?? extrairChaveSecretaSupabase();
+    const supabase = (supabaseUrl && supabaseKey)
+      ? createClient(
+        supabaseUrl,
+        supabaseKey,
+        opcoes?.fetchFn ? { global: { fetch: opcoes.fetchFn } } : undefined,
+      )
+      : null;
     const projectRef = extrairProjectRef(supabaseUrl);
 
     if (feedbackId && supabase) {
@@ -460,7 +486,7 @@ export const handleRequest = async (
           await relatarErroSentry(
             new Error(`Erro ao registrar idempotência em processed_feedbacks: ${insertError.message || JSON.stringify(insertError)}`),
             {
-              dsn: obterDsnSentryPadrao(),
+              dsn: obterDsnSentryPadrao(sentryDsn),
               servico: 'supabase-app-feedback',
               requisicao: req,
               tags: { etapa: 'processed_feedbacks' },
@@ -615,7 +641,7 @@ export const handleRequest = async (
     }
 
     // Configuração de URLs canônicas via Gateway próprio ou fallback direto do Supabase
-    const feedbackBaseUrl = (Deno.env.get('FEEDBACK_PUBLIC_BASE_URL') ?? 'https://feedback.arestaclimb.com').trim().replace(/\/+$/, '');
+    const feedbackBaseUrl = (lerVariavelAmbiente('FEEDBACK_PUBLIC_BASE_URL', opcoes) ?? 'https://feedback.arestaclimb.com').trim().replace(/\/+$/, '');
 
     let screenshotUrlPublico: string | null = null;
     let indiceUrlPublico: string | null = null;
@@ -631,7 +657,7 @@ export const handleRequest = async (
       screenshotUrlPublico = screenshotUrl;
       indiceUrlPublico = indiceUrl;
       croquiUrlPublico = croquiUrl;
-      const tableIdentifier = Deno.env.get('SUPABASE_FEEDBACK_TABLE_ID') ||
+      const tableIdentifier = lerVariavelAmbiente('SUPABASE_FEEDBACK_TABLE_ID', opcoes) ||
         (projectRef === 'yzkhiaoqtxvvcyyuwmqg' ? '42715' : 'feedback_diagnosticos');
       linkSupabase = `https://supabase.com/dashboard/project/${projectRef}/editor/${tableIdentifier}?filter=id%3Aeq%3A${feedbackId}`;
     }
@@ -746,7 +772,7 @@ export const handleRequest = async (
       labels,
     };
 
-    let ghResponse = await fetch(githubApiUrl, {
+    let ghResponse = await executarFetch(githubApiUrl, {
       method: 'POST',
       headers: githubHeaders,
       body: JSON.stringify(githubPayload),
@@ -767,7 +793,7 @@ export const handleRequest = async (
 
       await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
 
-      ghResponse = await fetch(githubApiUrl, {
+      ghResponse = await executarFetch(githubApiUrl, {
         method: 'POST',
         headers: githubHeaders,
         body: JSON.stringify(githubPayload),
@@ -785,7 +811,7 @@ export const handleRequest = async (
         labels: [],
       };
 
-      ghResponse = await fetch(githubApiUrl, {
+      ghResponse = await executarFetch(githubApiUrl, {
         method: 'POST',
         headers: githubHeaders,
         body: JSON.stringify(payloadSemLabels),
@@ -799,7 +825,7 @@ export const handleRequest = async (
       await relatarErroSentry(
         new Error(`Falha ao entregar feedback para o GitHub (Status: ${ghResponse.status}): ${errorText}`),
         {
-          dsn: obterDsnSentryPadrao(),
+          dsn: obterDsnSentryPadrao(sentryDsn),
           servico: 'supabase-app-feedback',
           requisicao: req,
           tags: { github_status: String(ghResponse.status) },
@@ -866,31 +892,16 @@ export const handleRequest = async (
         },
       };
 
-      let { error: diagError } = await supabase
+      const { error: diagError } = await supabase
         .from('feedback_diagnosticos')
         .insert(diagnosticoPayload);
-
-      // Se a coluna ainda não existir no Postgres caso a migration não tenha rodado, faz fallback gracioso
-      if (diagError && diagError.message?.includes('column')) {
-        delete diagnosticoPayload.screenshot_url;
-        delete diagnosticoPayload.indice_url;
-        delete diagnosticoPayload.croqui_url;
-        delete diagnosticoPayload.modo_acesso_croqui;
-        delete diagnosticoPayload.submitted_at;
-        delete diagnosticoPayload.submitted_at_timestamp;
-        delete diagnosticoPayload.breadcrumbs;
-        const resRetry = await supabase
-          .from('feedback_diagnosticos')
-          .insert(diagnosticoPayload);
-        diagError = resRetry.error;
-      }
 
       if (diagError) {
         console.error('Erro ao salvar diagnóstico restrito no Supabase:', diagError);
         await relatarErroSentry(
           new Error(`Erro ao salvar diagnóstico restrito em feedback_diagnosticos: ${diagError.message || JSON.stringify(diagError)}`),
           {
-            dsn: obterDsnSentryPadrao(),
+            dsn: obterDsnSentryPadrao(sentryDsn),
             servico: 'supabase-app-feedback',
             requisicao: req,
             tags: { etapa: 'feedback_diagnosticos' },
@@ -928,7 +939,7 @@ export const handleRequest = async (
     await relatarErroSentry(
       error,
       {
-        dsn: obterDsnSentryPadrao(),
+        dsn: obterDsnSentryPadrao(lerVariavelAmbiente('SENTRY_DSN', opcoes)),
         servico: 'supabase-app-feedback',
         requisicao: req,
       },

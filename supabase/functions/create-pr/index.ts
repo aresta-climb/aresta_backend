@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // Copyright (C) 2026 Aresta Contributors
 
+import type { SupabaseClient } from "@supabase/supabase-js";
 import {
   ErroColaboracao,
   RequisicaoCriarPullRequest,
@@ -27,6 +28,9 @@ import {
 } from "../compartilhado/relator_sentry.ts";
 
 export interface ContextoCreatePr {
+  clienteSupabase?: SupabaseClient;
+  octokitGithub?: any;
+  fabricaOctokit?: (token?: string) => any;
   validarJwt?: (token: string) => Promise<DadosUsuarioAutenticado | null>;
   obterArquivosModificadosBranch?: (branch: string) => Promise<string[]>;
   excluirBranchRemota?: (branch: string) => Promise<boolean>;
@@ -43,16 +47,12 @@ export interface ContextoCreatePr {
     dono?: string,
     repositorio?: string,
     tokenUsuarioGithub?: string,
+    fabricaOctokit?: (token?: string) => any,
   ) => Promise<{ numeroPr: number; urlPr: string }>;
   atualizarMetadadosPr?: (
     branch: string,
     dadosPr: { prNumber: number; prUrl: string },
   ) => Promise<boolean>;
-  salvarMetadadosPr?: (
-    branch: string,
-    numeroPr: number,
-    urlPr: string,
-  ) => Promise<void>;
   sentryDsn?: string;
   relatorSentry?: InterfaceRelatorSentry;
 }
@@ -123,7 +123,9 @@ async function executarFluxoCreatePr(
     );
   }
 
-  const funcaoValidarJwt = contexto?.validarJwt || validarTokenJwt;
+  const funcaoValidarJwt =
+    contexto?.validarJwt ||
+    ((token: string) => validarTokenJwt(token, contexto?.clienteSupabase));
   const usuario = await funcaoValidarJwt(cabecalhoAuth);
   if (!usuario) {
     return new Response(
@@ -183,7 +185,7 @@ async function executarFluxoCreatePr(
   // Verifica posse da branch em sugestoes_branches ANTES de qualquer operação no GitHub (fail-closed)
   const funcaoObterRegistro =
     contexto?.obterRegistroBranch ||
-    (async (b: string) => await obterRegistroBranch(b));
+    ((b: string) => obterRegistroBranch(b, contexto?.clienteSupabase));
   const registroExistente = await funcaoObterRegistro(nomeSimplesBranch);
 
   if (!registroExistente) {
@@ -215,8 +217,12 @@ async function executarFluxoCreatePr(
     );
   }
 
-  const funcaoObterArquivos = contexto?.obterArquivosModificadosBranch || obterArquivosModificadosBranch;
-  const funcaoExcluirBranch = contexto?.excluirBranchRemota || excluirBranchRemota;
+  const funcaoObterArquivos =
+    contexto?.obterArquivosModificadosBranch ||
+    ((b: string) => obterArquivosModificadosBranch(b, "main", contexto?.octokitGithub));
+  const funcaoExcluirBranch =
+    contexto?.excluirBranchRemota ||
+    ((b: string) => excluirBranchRemota(b, contexto?.octokitGithub));
 
   let arquivosModificados: string[];
   try {
@@ -284,13 +290,8 @@ async function executarFluxoCreatePr(
   const funcaoCriarPr = contexto?.criarPullRequestGithub || criarPullRequestGithub;
   const funcaoAtualizarMetadados =
     contexto?.atualizarMetadadosPr ||
-    (async (b, d) => {
-      if (contexto?.salvarMetadadosPr) {
-        await contexto.salvarMetadadosPr(b, d.prNumber, d.prUrl);
-        return true;
-      }
-      return await atualizarMetadadosPr(b, d);
-    });
+    ((b: string, d: { prNumber: number; prUrl: string }) =>
+      atualizarMetadadosPr(b, d, contexto?.clienteSupabase));
 
   const resultadoPr = await funcaoCriarPr(
     {
@@ -300,10 +301,11 @@ async function executarFluxoCreatePr(
       nomeAutor: usuario.nomeCompleto,
       emailAutor: usuario.email,
     },
-    undefined,
+    contexto?.fabricaOctokit ? undefined : contexto?.octokitGithub,
     undefined,
     undefined,
     tokenUsuarioFinal,
+    contexto?.fabricaOctokit,
   );
 
   const metadadosAtualizados = await funcaoAtualizarMetadados(nomeSimplesBranch, {

@@ -43,10 +43,10 @@ export interface ContextoWorker {
   SENTRY_DSN?: string;
   relatorSentry?: InterfaceRelatorSentry;
   SESSAO_DO?: any;
-  validarJwt?: typeof validarTokenJwt;
   gerenciadorPersonalizado?: GerenciadorSessao;
   executarFetch?: typeof fetch;
   executarFetchServing?: typeof fetch;
+  criarParWebSocket?: () => { clientSocket: WebSocket; serverSocket: WebSocket };
 }
 
 const URL_SITE_PRINCIPAL = "https://arestaclimb.com";
@@ -680,28 +680,22 @@ function anexarNoindexPrevia(resposta: Response): Response {
   });
 }
 
-function obterParWebSocket(): { clientSocket: WebSocket; serverSocket: WebSocket } {
-  const WebSocketPairClass = (globalThis as any).WebSocketPair;
-  if (WebSocketPairClass) {
-    const pair = new WebSocketPairClass();
-    return { clientSocket: pair[0], serverSocket: pair[1] };
+function obterParWebSocket(
+  env?: ContextoWorker,
+): { clientSocket: WebSocket; serverSocket: WebSocket } {
+  if (env?.criarParWebSocket) {
+    return env.criarParWebSocket();
   }
-
-  // Fallback para ambiente Deno / Mock
-  const client = new EventTarget() as any;
-  const server = new EventTarget() as any;
-  client.send = (d: any) => server.dispatchEvent(new MessageEvent("message", { data: d }));
-  server.send = (d: any) => client.dispatchEvent(new MessageEvent("message", { data: d }));
-  client.close = (code?: number, reason?: string) => {
-    client.dispatchEvent(new CloseEvent("close", { code, reason }));
-    server.dispatchEvent(new CloseEvent("close", { code, reason }));
-  };
-  server.close = (code?: number, reason?: string) => {
-    client.dispatchEvent(new CloseEvent("close", { code, reason }));
-    server.dispatchEvent(new CloseEvent("close", { code, reason }));
-  };
-  server.accept = () => {};
-  return { clientSocket: client, serverSocket: server };
+  const WebSocketPairClass = (globalThis as unknown as {
+    WebSocketPair?: new () => [WebSocket, WebSocket];
+  }).WebSocketPair;
+  if (!WebSocketPairClass) {
+    throw new Error(
+      "WebSocketPair indisponível no runtime atual; forneça criarParWebSocket em ambiente de teste.",
+    );
+  }
+  const pair = new WebSocketPairClass();
+  return { clientSocket: pair[0], serverSocket: pair[1] };
 }
 
 export async function tratarRequisicao(
@@ -781,8 +775,7 @@ export async function tratarRequisicao(
         );
       }
 
-      const funcaoValidarJwt = env?.validarJwt || validarTokenJwt;
-      const usuario = await funcaoValidarJwt(token, env);
+      const usuario = await validarTokenJwt(token, env);
 
       if (!usuario) {
         return criarRespostaJson(
@@ -947,8 +940,7 @@ export async function tratarRequisicao(
       const ticketQuery = url.searchParams.get("ticket")?.trim() || "";
 
       if (tokenHeader) {
-        const funcaoValidarJwt = env?.validarJwt || validarTokenJwt;
-        const usuario = await funcaoValidarJwt(tokenHeader, env);
+        const usuario = await validarTokenJwt(tokenHeader, env);
         if (!usuario) {
           return criarRespostaJson({ erro: "Não autorizado: token inválido ou expirado." }, 401);
         }
@@ -1001,7 +993,7 @@ export async function tratarRequisicao(
         return criarRespostaJson({ erro: "Esperado cabeçalho Upgrade: websocket." }, 426);
       }
 
-      const { clientSocket, serverSocket } = obterParWebSocket();
+      const { clientSocket, serverSocket } = obterParWebSocket(env);
 
       if (typeof (serverSocket as any).accept === "function") {
         (serverSocket as any).accept();
@@ -1153,7 +1145,7 @@ export async function tratarRequisicao(
         return criarRespostaJson({ erro: "Sessão não encontrada ou expirada." }, 404);
       }
 
-      const { clientSocket, serverSocket } = obterParWebSocket();
+      const { clientSocket, serverSocket } = obterParWebSocket(env);
 
       if (typeof (serverSocket as any).accept === "function") {
         (serverSocket as any).accept();
