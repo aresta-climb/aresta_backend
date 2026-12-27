@@ -4,7 +4,7 @@
 import {
   assertEquals,
   assertRejects,
-} from "https://deno.land/std@0.192.0/testing/asserts.ts";
+} from "@std/assert";
 import { VerificadorPerfilSupabaseFake } from "./verificador_perfil_supabase_fake.ts";
 
 Deno.test("VerificadorPerfilSupabaseFake: retorna ativo para sessão registrada sem carência", async () => {

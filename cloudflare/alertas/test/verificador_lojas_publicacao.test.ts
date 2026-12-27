@@ -5,7 +5,7 @@ import {
   assert,
   assertEquals,
   assertStringIncludes,
-} from "https://deno.land/std@0.224.0/assert/mod.ts";
+} from "@std/assert";
 import {
   TIMEOUT_LOJAS_HTTP_PADRAO_MS,
   VerificadorLojasPublicacaoHttp,

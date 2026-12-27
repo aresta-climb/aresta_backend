@@ -1,0 +1,36 @@
+# qualidade-testes-backend Specification
+
+## Purpose
+
+Garantir conformidade executável da suíte de testes e da higiene de borda do `aresta_backend` com o `AGENTS.md`, impedindo imports de código `test-only` em produção, exigindo espelhamento 1:1, bloqueando mutações globais e medindo cobertura de testes no CI.
+
+## Requirements
+
+### Requirement: Bloqueio Arquitetural de Imports e Localização de Fakes em Produção
+O repositório MUST executar um validador arquitetural em `supabase/functions/compartilhado/` que rejeite qualquer import de arquivo `*_fake.ts` a partir de código de produção e qualquer arquivo `*_fake.ts` localizado dentro de `cloudflare/*/src/`, admitindo apenas listas fechadas e decrescentes para débitos legados em migração.
+
+#### Scenario: Produção importando `*_fake.ts` fora da lista legada falha o CI
+- **WHEN** um arquivo `.ts` de produção fora da lista fechada importa um módulo `*_fake.ts` (por valor ou `import type`)
+- **THEN** o validador arquitetural reporta o arquivo e o import proibido e falha o teste
+
+#### Scenario: Fake criado dentro de `cloudflare/*/src/` falha o CI
+- **WHEN** um arquivo `*_fake.ts` é posicionado dentro de `cloudflare/*/src/` fora da lista fechada
+- **THEN** o validador arquitetural reporta a localização proibida e falha o teste
+
+### Requirement: Espelhamento 1:1 e Proibição de Mocks, Mutações Globais e Imports Legados
+O validador arquitetural SHALL verificar o espelhamento 1:1 de arquivos `.ts` de produção e Fakes e bloquear `vi.mock`/`vi.spyOn`/`vi.fn`, atribuições a `globalThis.fetch`, imports de `deno.land/std@`, acesso a propriedades privadas via `as any` e tags sintéticas `service` em payloads de teste `event_alert`, denunciando qualquer entrada obsoleta nas listas fechadas de débito legado.
+
+#### Scenario: Novo teste com `globalThis.fetch =` ou `deno.land/std@` falha o CI
+- **WHEN** um arquivo de teste fora da lista fechada muta `globalThis.fetch` ou importa `deno.land/std@`
+- **THEN** o validador arquitetural reporta arquivo, linha e padrão proibido e falha a suíte
+
+#### Scenario: Entrada obsoleta em lista de débito legado é bloqueada
+- **WHEN** um arquivo listado como débito legado já foi saneado ou removido
+- **THEN** o validador arquitetural reporta entrada obsoleta exigindo remoção imediata da lista
+
+### Requirement: Cobertura no CI e Paridade Local/Wrangler dos Workers
+O workflow `.github/workflows/pr-code-validator.yml` SHALL executar os testes com coleta de cobertura (`--coverage` e `deno coverage`), os 7 Cloudflare Workers MUST alinhar o script local `test` ao comando `--config ../../supabase/functions/deno.json` do CI e declarar `preview_urls: false` quando não possuírem bloco `previews` isolado.
+
+#### Scenario: Todos os Workers executam testes com a mesma configuração do CI e bloqueiam preview URLs sem recursos isolados
+- **WHEN** os arquivos `package.json`, `wrangler.jsonc`/`wrangler.toml` e `.github/workflows/pr-code-validator.yml` são inspecionados
+- **THEN** cada Worker declara `preview_urls: false` (ou `preview_urls = false`), usa `--config ../../supabase/functions/deno.json` no script `test`, e o workflow de PR executa coleta e relatório de cobertura

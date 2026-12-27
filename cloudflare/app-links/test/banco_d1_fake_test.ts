@@ -4,7 +4,7 @@
 import {
   assertEquals,
   assertRejects,
-} from "https://deno.land/std@0.192.0/testing/asserts.ts";
+} from "@std/assert";
 import { BancoD1Fake } from "./banco_d1_fake.ts";
 
 Deno.test("banco_d1_fake: insere e consulta registros de catalogo_croquis e catalogo_aresta com JOIN e coordenadas em memoria", async () => {

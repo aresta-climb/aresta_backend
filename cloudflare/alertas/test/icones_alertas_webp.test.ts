@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // Copyright (C) 2026 Aresta Contributors
 
-import { assertEquals } from "https://deno.land/std@0.224.0/assert/mod.ts";
+import { assertEquals } from "@std/assert";
 import {
   ICONE_BUGS_PRE_PROD_WEBP_BASE64,
   ICONE_COMUNIDADE_PRS_WEBP_BASE64,

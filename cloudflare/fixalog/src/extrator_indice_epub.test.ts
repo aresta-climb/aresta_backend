@@ -4,7 +4,7 @@
 import {
   assertEquals,
   assertThrows,
-} from "https://deno.land/std@0.192.0/testing/asserts.ts";
+} from "@std/assert";
 import {
   CABECALHO_CACHE_MIDIA_IMUTAVEL,
   construirZipEpubEmMemoria,
