@@ -38,7 +38,7 @@ import {
   relatarErroSentry,
 } from "../compartilhado/relator_sentry.ts";
 import type { EstacaoPluviometricaCemaden } from "./pluviometros_cemaden.ts";
-import type { InterfacePublicadorR2 } from "./publicador_r2_fake.ts";
+import type { InterfacePublicadorR2 } from "./publicador_r2_sigv4.ts";
 import { calcularSha256Hex } from "./publicador_r2_sigv4.ts";
 
 export const VERSAO_SCHEMA_DATALAKE_R2 = 2;

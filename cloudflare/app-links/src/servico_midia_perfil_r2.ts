@@ -127,6 +127,7 @@ export class VerificadorPerfilSupabaseHttp implements VerificadorPerfilSupabase 
   constructor(
     urlSupabase: string = URL_SUPABASE_PADRAO,
     chavePublica: string = CHAVE_PUBLICA_SUPABASE_PADRAO,
+    private readonly fetchFn: typeof fetch = globalThis.fetch,
   ) {
     this.urlSupabase = urlSupabase.trim().replace(/\/+$/, "");
     this.chavePublica = chavePublica.trim();
@@ -137,8 +138,9 @@ export class VerificadorPerfilSupabaseHttp implements VerificadorPerfilSupabase 
   ): Promise<ResultadoVerificacaoPerfilSupabase> {
     const uri =
       `${this.urlSupabase}${ROTA_CONSULTAR_PERFIS}?select=autor_id_publico,exclusao_agendada_em&limit=1`;
-    const resposta = await fetch(uri, {
+    const resposta = await this.fetchFn(uri, {
       method: "GET",
+      signal: AbortSignal.timeout(10_000),
       headers: {
         apikey: this.chavePublica,
         Authorization: `Bearer ${tokenBearer}`,
@@ -291,6 +293,18 @@ export async function processarRequisicaoMidiaPerfil(
   }
 
   if (!env.SERVING_BUCKET) {
+    await relatarErroSentry(
+      new Error("Binding SERVING_BUCKET ausente no Cloudflare Worker app-links."),
+      {
+        dsn: env.SENTRY_DSN,
+        servico: NOME_SERVICO_SENTRY_MIDIA,
+        requisicao: req,
+        contextoExecucao: ctx,
+        nivel: "fatal",
+        tags: { etapa: "binding_r2_ausente" },
+      },
+      env.relatorSentry,
+    );
     return responderJsonMidia(
       {
         erro: "bucket_indisponivel",

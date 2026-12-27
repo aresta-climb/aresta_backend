@@ -10,7 +10,7 @@ import {
   ClienteSentryFake,
   ClienteWahaFake,
   FilaRetentativasFake,
-} from "../src/cliente_notificacao_fake.ts";
+} from "./cliente_notificacao_fake.ts";
 
 Deno.test("ClienteWahaFake: registra mensagens enviadas com sessao default e permite limpar estado", async () => {
   const wahaFake = new ClienteWahaFake();
@@ -408,7 +408,8 @@ Deno.test("ClienteSentryFake: registra atualizacoes de status resolved/unresolve
     tokenApi: "sntrys_token",
     idIssueSentry: "inexistente",
   });
-  assertEquals(resSemEvento.sucesso, true);
+  assertEquals(resSemEvento.sucesso, false);
+  assertEquals(resSemEvento.statusHttp, 404);
   assertEquals(resSemEvento.evento, undefined);
 
   sentryFake.deveFalhar = true;
@@ -537,7 +538,8 @@ Deno.test("ClienteGithubAppFake: sincroniza paleta de labels e executa ciclo com
     idIssueSentry: "123",
     novoEstado: "closed",
   });
-  assertEquals(syncPadrao.issuesAtualizadas, 1);
+  assertEquals(syncPadrao.issuesEncontradas, 0);
+  assertEquals(syncPadrao.issuesAtualizadas, 0);
 
   // 8. Janela de supressao de duplicata recente e atraso de reverificacao antes de criar
   let tempoFakeMs = 1_000_000;
@@ -581,7 +583,7 @@ Deno.test("ClienteGithubAppFake: sincroniza paleta de labels e executa ciclo com
   assertEquals(fakeCorrida.comentariosAdicionados.length, 1);
 
   // 8b. Persistencia no RepositorioIssuesCoordenadorSql, exclusao de duplicata fechada not_planned e listagem de issues abertas
-  const { EstadoDurableObjectSqlFake } = await import("../src/coordenador_alertas_fake.ts");
+  const { EstadoDurableObjectSqlFake } = await import("./coordenador_alertas_fake.ts");
   const { RepositorioIssuesCoordenadorSql } = await import("../src/coordenador_alertas_do.ts");
   const repoSql = new RepositorioIssuesCoordenadorSql(new EstadoDurableObjectSqlFake().storage.sql);
   const clsDuplicata = await classificarOcorrenciaSentry({

@@ -47,7 +47,7 @@ import type {
   EstadoOrquestradorClima,
   EstadoPicoPersistido,
 } from "./cliente_estado_orquestrador.ts";
-import type { InterfacePublicadorR2 } from "./publicador_r2_fake.ts";
+import type { InterfacePublicadorR2 } from "./publicador_r2_sigv4.ts";
 import { calcularSha256Hex } from "./publicador_r2_sigv4.ts";
 import type { GuardaOrcamentoExecucao } from "./registro_fontes_clima.ts";
 import { serializarComunidadePicoParaYaml } from "./serializador_yaml.ts";

@@ -1,42 +1,18 @@
 // SPDX-License-Identifier: MPL-2.0
 // Copyright (C) 2026 Aresta Contributors
 
-/**
- * Plataforma de loja móvel consultada para verificar disponibilidade em produção.
- */
-export type PlataformaLojaMobile = "android" | "ios";
-
-/**
- * Parâmetros para consultar se um build/versão de aplicativo móvel já está ativo em produção na loja oficial.
- */
-export interface OpcoesVerificarBuildProducaoLoja {
-  plataforma: PlataformaLojaMobile;
-  identificadorApp: string;
-  build?: string;
-  versao?: string;
-}
-
-/**
- * Resultado determinístico da verificação de publicação em produção nas lojas mobile.
- */
-export interface ResultadoVerificacaoLoja {
-  sucesso: boolean;
-  verificadoNaLoja: boolean;
-  emProducao?: boolean;
-  origemCacheKv?: boolean;
-  statusHttp: number;
-  erro?: string;
-}
-
-/**
- * Contrato de fronteira para verificação de builds publicados na faixa `production` (Google Play)
- * ou `READY_FOR_SALE` (App Store Connect).
- */
-export interface InterfaceVerificadorLojasPublicacao {
-  verificarBuildEmProducao(
-    opcoes: OpcoesVerificarBuildProducaoLoja,
-  ): Promise<ResultadoVerificacaoLoja>;
-}
+import type {
+  InterfaceVerificadorLojasPublicacao,
+  OpcoesVerificarBuildProducaoLoja,
+  PlataformaLojaMobile,
+  ResultadoVerificacaoLoja,
+} from "../src/tipos.ts";
+export type {
+  InterfaceVerificadorLojasPublicacao,
+  OpcoesVerificarBuildProducaoLoja,
+  PlataformaLojaMobile,
+  ResultadoVerificacaoLoja,
+};
 
 interface RegistroProducaoFake {
   builds: Set<string>;

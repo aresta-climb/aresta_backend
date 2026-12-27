@@ -46,7 +46,7 @@ Deno.test("RelatorSentryFake: armazena evento com cabecalhos sanitizados e agend
   assertEquals(ev.cabecalhosSanitizados?.["cookie"], "[REDACTED]");
   assertEquals(ev.cabecalhosSanitizados?.["x-api-key"], "[REDACTED]");
   assertEquals(ev.cabecalhosSanitizados?.["user-agent"], "ArestaApp/0.5.6");
-  assertEquals(ev.tags, { regiao: "gru" });
+  assertEquals(ev.tags, { servico: "catalogo-worker", regiao: "gru" });
   assertEquals(ev.extras, { tentativa: 2 });
   assertEquals(ev.nivel, "error");
 });
@@ -90,6 +90,16 @@ Deno.test("RelatorSentryFake: ignora envio quando DSN esta vazio e respeita simu
     servico: "git-proxy",
   });
   assertEquals(semDsn, false);
+  const dsnMalformado = await fake.relatarErro("Erro texto simples", {
+    dsn: "https://o1.ingest.sentry.io/123",
+    servico: "git-proxy",
+  });
+  assertEquals(dsnMalformado, false);
+  const dsnInvalido = await fake.relatarErro("Erro texto simples", {
+    dsn: "nao-e-uma-url",
+    servico: "git-proxy",
+  });
+  assertEquals(dsnInvalido, false);
   assertEquals(fake.eventos.length, 0);
 
   fake.simularFalhaRede = true;

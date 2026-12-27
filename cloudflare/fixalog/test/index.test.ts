@@ -2,19 +2,19 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { assertEquals } from "@std/assert";
-import { construirZipEpubEmMemoria } from "./extrator_indice_epub.ts";
-import { construirMp4ComAtomosStssTeste } from "./extrator_iframes_mp4.ts";
+import { construirZipEpubEmMemoria } from "../src/extrator_indice_epub.ts";
 import {
   AmbienteFixalogFake,
+  construirMp4ComAtomosStssTeste,
   construirTokensAssinadosTeste,
   TokensAssinadosTesteFixalog,
-} from "./fakes/ambiente_fixalog_fake.ts";
-import workerDefault from "./index.ts";
-import { gerarTokenHmacCsamScan } from "./moderador_midia_ia.ts";
+} from "./ambiente_fixalog_fake.ts";
+import workerDefault from "../src/index.ts";
+import { gerarTokenHmacCsamScan } from "../src/moderador_midia_ia.ts";
 import {
   calcularSha256Base64,
   calcularSha256Hex,
-} from "./verificador_assinatura_laudo.ts";
+} from "../src/verificador_assinatura_laudo.ts";
 
 async function comprimirDeflateRaw(dados: Uint8Array): Promise<Uint8Array> {
   const stream = new Blob([new Uint8Array(dados)])

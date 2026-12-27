@@ -7,15 +7,15 @@ Garantir conformidade executável da suíte de testes e da higiene de borda do `
 ## Requirements
 
 ### Requirement: Bloqueio Arquitetural de Imports e Localização de Fakes em Produção
-O repositório MUST executar um validador arquitetural em `supabase/functions/compartilhado/` que rejeite qualquer import de arquivo `*_fake.ts` a partir de código de produção e qualquer arquivo `*_fake.ts` localizado dentro de `cloudflare/*/src/`, admitindo apenas listas fechadas e decrescentes para débitos legados em migração.
+O repositório MUST executar um validador arquitetural em `supabase/functions/compartilhado/` que rejeite qualquer import de arquivo `*_fake.ts` a partir de código de produção e qualquer arquivo `*_fake.ts` localizado dentro de `cloudflare/*/src/`, mantendo `DEBITO_IMPORTS_FAKE_EM_PRODUCAO` e `DEBITO_FAKES_EM_SRC` permanentemente vazias (`[]`).
 
 #### Scenario: Produção importando `*_fake.ts` fora da lista legada falha o CI
-- **WHEN** um arquivo `.ts` de produção fora da lista fechada importa um módulo `*_fake.ts` (por valor ou `import type`)
-- **THEN** o validador arquitetural reporta o arquivo e o import proibido e falha o teste
+- **WHEN** qualquer arquivo `.ts` de produção importa um módulo `*_fake.ts` (por valor ou `import type`)
+- **THEN** o validador arquitetural reporta o arquivo e o import proibido e falha o teste sem exceções legadas
 
 #### Scenario: Fake criado dentro de `cloudflare/*/src/` falha o CI
-- **WHEN** um arquivo `*_fake.ts` é posicionado dentro de `cloudflare/*/src/` fora da lista fechada
-- **THEN** o validador arquitetural reporta a localização proibida e falha o teste
+- **WHEN** qualquer arquivo `*_fake.ts` é posicionado dentro de `cloudflare/*/src/`
+- **THEN** o validador arquitetural reporta a localização proibida e falha o teste sem exceções legadas
 
 ### Requirement: Espelhamento 1:1 e Proibição de Mocks, Mutações Globais e Imports Legados
 O validador arquitetural SHALL verificar o espelhamento 1:1 de arquivos `.ts` de produção e Fakes e bloquear `vi.mock`/`vi.spyOn`/`vi.fn`, atribuições a `globalThis.fetch`, imports de `deno.land/std@`, acesso a propriedades privadas via `as any` e tags sintéticas `service` em payloads de teste `event_alert`, denunciando qualquer entrada obsoleta nas listas fechadas de débito legado.

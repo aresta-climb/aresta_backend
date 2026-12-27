@@ -1,21 +1,42 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
 // SPDX-License-Identifier: MPL-2.0
 
-import type {
-  InterfacePublicadorR2,
-  RequisicaoPublicarObjetoR2,
-  RequisicaoRemoverObjetoR2,
-  RespostaPublicarObjetoR2,
-  RespostaRemoverObjetoR2,
-} from "./publicador_r2_fake.ts";
+/** Parâmetros para gravar um objeto em um bucket Cloudflare R2. */
+export interface RequisicaoPublicarObjetoR2 {
+  bucket: string;
+  chave: string;
+  corpo: Uint8Array;
+  contentType: string;
+  cacheControl?: string;
+  contentEncoding?: string;
+}
 
-export type {
-  InterfacePublicadorR2,
-  RequisicaoPublicarObjetoR2,
-  RequisicaoRemoverObjetoR2,
-  RespostaPublicarObjetoR2,
-  RespostaRemoverObjetoR2,
-};
+/** Resultado confirmado de um `PutObject` no Cloudflare R2. */
+export interface RespostaPublicarObjetoR2 {
+  statusHttp: number;
+  etag?: string;
+}
+
+/** Parâmetros para remover um objeto de um bucket Cloudflare R2 (`DeleteObject`). */
+export interface RequisicaoRemoverObjetoR2 {
+  bucket: string;
+  chave: string;
+}
+
+/** Resultado confirmado de um `DeleteObject` no Cloudflare R2 (`204` ou `404` idempotente). */
+export interface RespostaRemoverObjetoR2 {
+  statusHttp: number;
+}
+
+/** Contrato comum para publicação e remoção no Cloudflare R2 (produção SigV4 e fake determinístico). */
+export interface InterfacePublicadorR2 {
+  publicarObjeto(
+    req: RequisicaoPublicarObjetoR2,
+  ): Promise<RespostaPublicarObjetoR2>;
+  removerObjeto(
+    req: RequisicaoRemoverObjetoR2,
+  ): Promise<RespostaRemoverObjetoR2>;
+}
 
 const ENCODER_UTF8 = new TextEncoder();
 const REGIAO_R2 = "auto";

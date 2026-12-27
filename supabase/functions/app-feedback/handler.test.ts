@@ -92,7 +92,7 @@ Deno.test("app-feedback: despacha issue para a API do GitHub com labels e títul
   resetRateLimits();
   setCustomTokenProvider(() => Promise.resolve("gh-secret-token"));
   Deno.env.set("SUPABASE_URL", "https://aresta-prod-xyz.supabase.co");
-  Deno.env.set("SUPABASE_SECRET_KEYS", JSON.stringify({ service_role: "test-key" }));
+  Deno.env.set("SUPABASE_SECRET_KEYS", JSON.stringify({ default: "sb_secret_teste" }));
   Deno.env.set("SKIP_APP_CHECK_VERIFICATION", "true");
 
   const originalFetch = globalThis.fetch;
@@ -315,7 +315,7 @@ Deno.test("app-feedback: retorna 503 se o GitHub falhar e remove trava de idempo
   setCustomTokenProvider(() => Promise.resolve("gh-token"));
   Deno.env.set("SKIP_APP_CHECK_VERIFICATION", "true");
   Deno.env.set("SUPABASE_URL", "https://test-supabase.supabase.co");
-  Deno.env.set("SUPABASE_SECRET_KEYS", JSON.stringify({ service_role: "test-key" }));
+  Deno.env.set("SUPABASE_SECRET_KEYS", JSON.stringify({ default: "sb_secret_teste" }));
 
   const originalFetch = globalThis.fetch;
   let rollbackExecuted = false;
@@ -353,7 +353,7 @@ Deno.test("app-feedback: faz upload de screenshot, indice_file e croqui_file par
   resetRateLimits();
   setCustomTokenProvider(() => Promise.resolve("gh-secret-token"));
   Deno.env.set("SUPABASE_URL", "https://aresta-prod-xyz.supabase.co");
-  Deno.env.set("SUPABASE_SECRET_KEYS", JSON.stringify({ service_role: "test-key" }));
+  Deno.env.set("SUPABASE_SECRET_KEYS", JSON.stringify({ default: "sb_secret_teste" }));
   Deno.env.set("SKIP_APP_CHECK_VERIFICATION", "true");
 
   const originalFetch = globalThis.fetch;
@@ -479,7 +479,7 @@ Deno.test("app-feedback: em produção (yzkhiaoqtxvvcyyuwmqg), utiliza fallback 
   resetRateLimits();
   setCustomTokenProvider(() => Promise.resolve("gh-secret-token"));
   Deno.env.set("SUPABASE_URL", "https://yzkhiaoqtxvvcyyuwmqg.supabase.co");
-  Deno.env.set("SUPABASE_SECRET_KEYS", JSON.stringify({ service_role: "test-key" }));
+  Deno.env.set("SUPABASE_SECRET_KEYS", JSON.stringify({ default: "sb_secret_teste" }));
   Deno.env.set("SKIP_APP_CHECK_VERIFICATION", "true");
   Deno.env.set("FEEDBACK_PUBLIC_BASE_URL", "");
 
@@ -526,7 +526,7 @@ Deno.test("app-feedback: faz upload de screenshot WebP com content-type image/we
   resetRateLimits();
   setCustomTokenProvider(() => Promise.resolve("gh-secret-token"));
   Deno.env.set("SUPABASE_URL", "https://aresta-prod-xyz.supabase.co");
-  Deno.env.set("SUPABASE_SECRET_KEYS", JSON.stringify({ service_role: "test-key" }));
+  Deno.env.set("SUPABASE_SECRET_KEYS", JSON.stringify({ default: "sb_secret_teste" }));
   Deno.env.set("SKIP_APP_CHECK_VERIFICATION", "true");
 
   const originalFetch = globalThis.fetch;
@@ -714,7 +714,7 @@ Deno.test("app-feedback: realiza fallback gracioso ao inserir diagnóstico se co
   resetRateLimits();
   setCustomTokenProvider(() => Promise.resolve("gh-secret-token"));
   Deno.env.set("SUPABASE_URL", "https://aresta-prod-xyz.supabase.co");
-  Deno.env.set("SUPABASE_SECRET_KEYS", JSON.stringify({ service_role: "test-key" }));
+  Deno.env.set("SUPABASE_SECRET_KEYS", JSON.stringify({ default: "sb_secret_teste" }));
   Deno.env.set("SKIP_APP_CHECK_VERIFICATION", "true");
 
   const originalFetch = globalThis.fetch;
@@ -824,7 +824,7 @@ Deno.test("app-feedback: reporta ao Sentry via RelatorSentryFake quando ocorre e
   relatorFake.limpar();
   setCustomTokenProvider(() => Promise.resolve("gh-token"));
   Deno.env.set("SUPABASE_URL", "https://test-supabase.supabase.co");
-  Deno.env.set("SUPABASE_SECRET_KEYS", JSON.stringify({ service_role: "test-key" }));
+  Deno.env.set("SUPABASE_SECRET_KEYS", JSON.stringify({ default: "sb_secret_teste" }));
 
   const originalFetch = globalThis.fetch;
   let githubChamadoEmErroIdempotencia = false;
@@ -953,7 +953,7 @@ Deno.test("app-feedback: rejeita feedbackId nao-UUID (path traversal), MIME HTML
   setCustomTokenProvider(() => Promise.resolve("gh-secret-token"));
   Deno.env.set("SKIP_APP_CHECK_VERIFICATION", "true");
   Deno.env.set("SUPABASE_URL", "https://test-supabase.supabase.co");
-  Deno.env.set("SUPABASE_SECRET_KEYS", JSON.stringify({ service_role: "test-key" }));
+  Deno.env.set("SUPABASE_SECRET_KEYS", JSON.stringify({ default: "sb_secret_teste" }));
 
   try {
     // 1. Path traversal em feedbackId -> 400

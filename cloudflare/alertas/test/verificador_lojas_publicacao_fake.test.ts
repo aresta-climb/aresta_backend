@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Aresta Contributors
 
 import { assertEquals } from "@std/assert";
-import { VerificadorLojasPublicacaoFake } from "../src/verificador_lojas_publicacao_fake.ts";
+import { VerificadorLojasPublicacaoFake } from "./verificador_lojas_publicacao_fake.ts";
 
 Deno.test("VerificadorLojasPublicacaoFake: retorna verificadoNaLoja=false quando o aplicativo nao possui faixa configurada no fake", async () => {
   const fake = new VerificadorLojasPublicacaoFake();

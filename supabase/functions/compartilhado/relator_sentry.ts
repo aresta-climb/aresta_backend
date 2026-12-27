@@ -1,19 +1,63 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
 // SPDX-License-Identifier: MPL-2.0
 
-import {
-  ContextoExecucaoAssincrona,
-  InterfaceRelatorSentry,
-  OpcoesRelatoSentry,
-  sanitizarCabecalhos,
-} from "./relator_sentry_fake.ts";
+/**
+ * Representa o contexto de execução assíncrona de Cloudflare Workers ou Supabase Edge Functions (`ctx.waitUntil`).
+ */
+export interface ContextoExecucaoAssincrona {
+  waitUntil(promessa: Promise<unknown>): void;
+}
 
-export type {
-  ContextoExecucaoAssincrona,
-  InterfaceRelatorSentry,
-  OpcoesRelatoSentry,
-};
-export { sanitizarCabecalhos };
+/**
+ * Parâmetros de contexto para relato de exceções ao Sentry.
+ */
+export interface OpcoesRelatoSentry {
+  dsn?: string;
+  servico: string;
+  ambiente?: string;
+  nivel?: "warning" | "error" | "fatal";
+  fingerprint?: string[];
+  requisicao?: Request;
+  tags?: Record<string, string>;
+  extras?: Record<string, unknown>;
+  contextoExecucao?: ContextoExecucaoAssincrona;
+  fetchFn?: typeof fetch;
+  timeoutMs?: number;
+}
+
+/**
+ * Contrato comum para relatores de erro do Sentry (produção e fake determinístico).
+ */
+export interface InterfaceRelatorSentry {
+  relatarErro(erro: unknown, opcoes: OpcoesRelatoSentry): Promise<boolean>;
+}
+
+const CABECALHOS_SENSIVEIS = new Set([
+  "authorization",
+  "cookie",
+  "set-cookie",
+  "x-api-key",
+  "cf-access-client-secret",
+  "x-supabase-auth",
+]);
+
+/**
+ * Remove cabeçalhos sensíveis de autenticação e sessão antes de enviá-los à telemetria.
+ */
+export function sanitizarCabecalhos(
+  headers: Headers,
+): Record<string, string> {
+  const resultado: Record<string, string> = {};
+  headers.forEach((valor, chave) => {
+    const chaveMinuscula = chave.toLowerCase();
+    if (CABECALHOS_SENSIVEIS.has(chaveMinuscula)) {
+      resultado[chaveMinuscula] = "[REDACTED]";
+    } else {
+      resultado[chaveMinuscula] = valor;
+    }
+  });
+  return resultado;
+}
 
 export const TIMEOUT_SENTRY_PADRAO_MS = 5_000;
 

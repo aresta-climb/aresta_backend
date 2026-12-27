@@ -28,12 +28,16 @@ export function extrairChaveSecretaSupabase(): string {
   try {
     const analisado = JSON.parse(chavesSecretas);
     if (typeof analisado === "object" && analisado !== null) {
-      return String(
-        analisado.default ||
-          analisado.service_role ||
-          Object.values(analisado)[0] ||
-          "",
+      if (typeof analisado.default === "string" && analisado.default.trim()) {
+        return analisado.default;
+      }
+      const entradaAlternativa = Object.entries(analisado).find(
+        ([chave, valor]) =>
+          chave !== "service_role" &&
+          typeof valor === "string" &&
+          valor.trim().length > 0,
       );
+      return entradaAlternativa ? String(entradaAlternativa[1]) : "";
     }
     return typeof analisado === "string" ? analisado : "";
   } catch {

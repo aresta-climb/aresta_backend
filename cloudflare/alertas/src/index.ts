@@ -64,7 +64,7 @@ import {
   ResultadoObterStepsWorkflowGithub,
   ResultadoRegistrarOuPromoverIssueSentry,
   ResultadoSincronizarEstadoIssueGithub,
-} from "./cliente_notificacao_fake.ts";
+} from "./tipos.ts";
 import {
   CoordenadorAlertasDurableObject as CoordenadorAlertasDurableObjectBase,
   deveSincronizarFechamentoParaSentry,
@@ -84,7 +84,7 @@ import {
   URL_ICONE_INCIDENTES_PROD,
 } from "./icones_alertas_webp.ts";
 import { VerificadorLojasPublicacaoHttp } from "./verificador_lojas_publicacao.ts";
-import { InterfaceVerificadorLojasPublicacao } from "./verificador_lojas_publicacao_fake.ts";
+import { InterfaceVerificadorLojasPublicacao } from "./tipos.ts";
 import {
   InterfaceRelatorSentry,
   relatarErroSentry,
@@ -154,6 +154,7 @@ export interface AmbienteAlertas {
   filaRetentativas?: InterfaceFilaRetentativas;
   relatorSentry?: InterfaceRelatorSentry;
   relatorSentryCrons?: InterfaceRelatorSentryCrons;
+  fetchFn?: typeof fetch;
 }
 
 const ROTA_INTERNA_REPROCESSAR_ISSUE_SENTRY = "/interno/reprocessar-issue-sentry";
@@ -1698,7 +1699,7 @@ function obterClienteGithubApp(env: AmbienteAlertas): InterfaceClienteGithubApp 
     env.ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY &&
     env.ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID
   ) {
-    return new ClienteGithubAppHttp();
+    return new ClienteGithubAppHttp(env.fetchFn);
   }
   return null;
 }
@@ -2270,12 +2271,12 @@ async function despacharNotificacaoComFallback(
     );
   }
 
-  const clienteResend = env.clienteResend || new ClienteResendHttp();
+  const clienteResend = env.clienteResend || new ClienteResendHttp(env.fetchFn);
   const motivoConsolidado = motivosFalha.length > 0
     ? motivosFalha.join(" | ")
     : "Nenhum canal primário (Discord, ntfy ou WAHA) configurado no ambiente.";
 
-  await clienteResend.enviarEmailFallback({
+  const resultadoResend = await clienteResend.enviarEmailFallback({
     chaveApi: env.RESEND_API_KEY,
     remetente: env.EMAIL_REMETENTE_ALERTA || "alerta@login.arestaclimb.com",
     destinatario: env.EMAIL_DESTINATARIO_FALLBACK || "contato@arestaclimb.com",
@@ -2283,6 +2284,27 @@ async function despacharNotificacaoComFallback(
     texto: notificacao.texto,
     motivoFalhaWaha: motivoConsolidado,
   });
+
+  await relatarErroSentry(
+    new Error(
+      resultadoResend.sucesso
+        ? `Contingência Resend acionada no roteador de alertas: ${motivoConsolidado}`
+        : `Falha no fallback Resend (HTTP ${resultadoResend.statusHttp}) após queda dos canais primários: ${motivoConsolidado}`,
+    ),
+    {
+      dsn: env.SENTRY_DSN,
+      servico: "aresta-alertas-worker",
+      ambiente: env.SENTRY_ENVIRONMENT || "producao",
+      nivel: resultadoResend.sucesso ? "warning" : "error",
+      fingerprint: [
+        "alertas-worker",
+        resultadoResend.sucesso ? "fallback-resend-acionado" : "fallback-resend-falhou",
+      ],
+      tags: { canal_contingencia: "resend", sucesso_resend: String(resultadoResend.sucesso) },
+      extras: { motivoConsolidado, statusHttpResend: resultadoResend.statusHttp },
+    },
+    env.relatorSentry || relatorSentryPadrao,
+  );
 
   return new Response(
     JSON.stringify({
@@ -2330,6 +2352,9 @@ export async function processarFilaRetentativas(env: AmbienteAlertas): Promise<v
               body: JSON.stringify({ classificacao: clsRetry }),
             }),
           );
+          if (!respDo.ok) {
+            throw new Error(`CoordenadorAlertasDurableObject retornou HTTP ${respDo.status} ao reprocessar issue`);
+          }
           resUpsert = (await respDo.json()) as ResultadoRegistrarOuPromoverIssueSentry;
         } else {
           resUpsert = await clienteGithub.registrarOuPromoverIssueSentry({

@@ -1,73 +1,29 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
 // SPDX-License-Identifier: MPL-2.0
 
+import type {
+  ArmazenamentoSqlCompativel,
+  CursorSqlCompativel,
+  EstadoDurableObjectSqlCompativel,
+  InterfaceRepositorioIssuesCoordenador,
+  NamespaceDurableObjectCompativel,
+  RegistroIssueCanonica,
+  StubDurableObjectCompativel,
+} from "../src/tipos.ts";
+export type {
+  ArmazenamentoSqlCompativel,
+  CursorSqlCompativel,
+  EstadoDurableObjectSqlCompativel,
+  InterfaceRepositorioIssuesCoordenador,
+  NamespaceDurableObjectCompativel,
+  RegistroIssueCanonica,
+  StubDurableObjectCompativel,
+};
+
 /**
  * Contratos de fronteira e biblioteca `test-only` de Fakes determinísticos para o
  * Durable Object SQLite de coordenação atômica do `aresta-alertas-worker`.
  */
-
-/**
- * Cursor compatível com o subconjunto de `SqlStorageCursor` da Cloudflare utilizado pelo coordenador.
- */
-export interface CursorSqlCompativel<T = Record<string, unknown>> {
-  toArray(): T[];
-}
-
-/**
- * Contrato mínimo compatível com `ctx.storage.sql` (Cloudflare Durable Objects SQLite).
- */
-export interface ArmazenamentoSqlCompativel {
-  exec<T = Record<string, unknown>>(
-    consulta: string,
-    ...parametros: unknown[]
-  ): CursorSqlCompativel<T>;
-}
-
-/**
- * Contrato mínimo compatível com `DurableObjectState` (Cloudflare Durable Objects com SQLite).
- */
-export interface EstadoDurableObjectSqlCompativel {
-  storage: {
-    sql: ArmazenamentoSqlCompativel;
-  };
-  blockConcurrencyWhile?<T>(callback: () => Promise<T>): Promise<T>;
-}
-
-/**
- * Contrato mínimo compatível com `DurableObjectStub`.
- */
-export interface StubDurableObjectCompativel {
-  fetch(requisicao: Request | string, init?: RequestInit): Promise<Response>;
-}
-
-/**
- * Contrato mínimo compatível com `DurableObjectNamespace`.
- */
-export interface NamespaceDurableObjectCompativel {
-  idFromName(nome: string): unknown;
-  get(id: unknown): StubDurableObjectCompativel;
-}
-
-/**
- * Registro persistido no SQLite do Durable Object associando uma chave de incidente
- * (ex.: `sentry:aresta-climb/aresta_db:7916645167`) à sua Issue canônica no GitHub.
- */
-export interface RegistroIssueCanonica {
-  chave: string;
-  repositorio: string;
-  numeroIssue: number;
-  urlIssue: string;
-  atualizadaEmMs: number;
-}
-
-/**
- * Contrato de fronteira para leitura e escrita fortemente consistente do registro canônico de Issues.
- */
-export interface InterfaceRepositorioIssuesCoordenador {
-  obter(chave: string): RegistroIssueCanonica | null;
-  salvar(registro: RegistroIssueCanonica): void;
-  remover(chave: string): void;
-}
 
 interface LinhaIssueCanonicaSql extends Record<string, unknown> {
   chave: string;

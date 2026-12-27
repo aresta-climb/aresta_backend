@@ -22,7 +22,7 @@ import {
   EstadoDurableObjectSqlCompativel,
   InterfaceRepositorioIssuesCoordenador,
   RegistroIssueCanonica,
-} from "./coordenador_alertas_fake.ts";
+} from "./tipos.ts";
 
 export type {
   ArmazenamentoSqlCompativel,
@@ -32,7 +32,7 @@ export type {
   NamespaceDurableObjectCompativel,
   RegistroIssueCanonica,
   StubDurableObjectCompativel,
-} from "./coordenador_alertas_fake.ts";
+} from "./tipos.ts";
 
 const REGEX_LINK_SENTRY_COORDENADOR =
   /https:\/\/[a-zA-Z0-9.-]*sentry\.io(?:\/organizations\/[^/\s]+)?\/issues\/([0-9]+)(?:\/[^\s)]*)?/;

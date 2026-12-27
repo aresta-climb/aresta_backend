@@ -89,6 +89,7 @@ export async function validarTokenJwt(
         Authorization: `Bearer ${token}`,
         apikey: publishableKey,
       },
+      signal: AbortSignal.timeout(10_000),
     });
 
     if (!resp.ok) {
@@ -98,6 +99,13 @@ export async function validarTokenJwt(
     const userJson = (await resp.json()) as any;
     if (!userJson || !userJson.id || !userJson.email) {
       return null;
+    }
+
+    if (userJson.banned_until) {
+      const banidoAte = Date.parse(String(userJson.banned_until));
+      if (!Number.isNaN(banidoAte) && banidoAte > Date.now()) {
+        return null;
+      }
     }
 
     return {

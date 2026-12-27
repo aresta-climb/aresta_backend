@@ -72,10 +72,11 @@ export interface AmbienteAppLinks extends AmbienteMidiaPerfil {
   SENTRY_DSN?: string;
   relatorSentry?: InterfaceRelatorSentry;
   clienteServing?: ClienteServingCdn;
+  fetchFn?: typeof fetch;
 }
 
 function resolverClienteServing(env: AmbienteAppLinks): ClienteServingCdn {
-  return env.clienteServing ?? new ClienteServingCdnHttp();
+  return env.clienteServing ?? new ClienteServingCdnHttp(env.fetchFn);
 }
 
 export interface ContextoExecucaoAppLinks extends ContextoExecucaoAssincrona {

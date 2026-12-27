@@ -21,25 +21,31 @@ import {
 import * as Sentry from "@sentry/cloudflare";
 
 export const gerenciador = new GerenciadorSessao();
+let ultimoContextoAuditoriaGlobal: ContextoWorker | undefined;
 
 // Configura callback automático de auditoria para encerramento de sessões
 gerenciador.aoEncerrarSessao = (sessao, motivo, duracaoSegundos) => {
-  registrarFimSessao(sessao.idAuditoria || sessao.codigo, {
-    encerradoEm: new Date().toISOString(),
-    duracaoSegundos,
-    motivoEncerramento: motivo,
-  });
+  void registrarFimSessao(
+    sessao.idAuditoria || sessao.codigo,
+    {
+      encerradoEm: new Date().toISOString(),
+      duracaoSegundos,
+      motivoEncerramento: motivo,
+    },
+    ultimoContextoAuditoriaGlobal,
+  );
 };
 
 export interface ContextoWorker {
   SUPABASE_URL?: string;
   SUPABASE_PUBLISHABLE_KEY?: string;
-  SUPABASE_SERVICE_ROLE_KEY?: string;
+  SUPABASE_SECRET_KEY?: string;
   SENTRY_DSN?: string;
   relatorSentry?: InterfaceRelatorSentry;
   SESSAO_DO?: any;
   validarJwt?: typeof validarTokenJwt;
   gerenciadorPersonalizado?: GerenciadorSessao;
+  executarFetch?: typeof fetch;
   executarFetchServing?: typeof fetch;
 }
 
@@ -704,6 +710,9 @@ export async function tratarRequisicao(
   gerenciadorInstancia?: GerenciadorSessao,
 ): Promise<Response> {
   const gerenciadorAtivo = gerenciadorInstancia || gerenciador;
+  if (gerenciadorAtivo === gerenciador && env) {
+    ultimoContextoAuditoriaGlobal = env;
+  }
   const url = new URL(request.url);
 
   try {
@@ -1051,7 +1060,9 @@ export async function tratarRequisicao(
         return criarRespostaJson({ erro: "Código de Pull Request inválido." }, 400);
       }
       const urlResumoR2 = `https://serving.arestaclimb.com/pr/${numeroPrResumo}/resumo.html`;
-      const respResumo = await fetchServing(urlResumoR2);
+      const respResumo = await fetchServing(urlResumoR2, {
+        signal: AbortSignal.timeout(10_000),
+      });
       if (!respResumo.ok) {
         return new Response(
           renderizarPaginaResumoNaoEncontrado(numeroPrResumo),
@@ -1110,6 +1121,7 @@ export async function tratarRequisicao(
       const respArtefato = await fetchServing(urlArtefatoR2, {
         method: request.method,
         headers: cabecalhosUpstream,
+        signal: AbortSignal.timeout(10_000),
       });
 
       const cabecalhosSaida: Record<string, string> = {
@@ -1286,11 +1298,15 @@ export class SessaoDurableObject {
       void this.persistirSessaoNoStorage(sessao);
     };
     this.gerenciador.aoEncerrarSessao = (sessao, motivo, duracaoSegundos) => {
-      registrarFimSessao(sessao.idAuditoria || sessao.codigo, {
-        encerradoEm: new Date().toISOString(),
-        duracaoSegundos,
-        motivoEncerramento: motivo,
-      });
+      void registrarFimSessao(
+        sessao.idAuditoria || sessao.codigo,
+        {
+          encerradoEm: new Date().toISOString(),
+          duracaoSegundos,
+          motivoEncerramento: motivo,
+        },
+        this.env,
+      );
 
       // Remove os metadados do storage do Durable Object
       if (this.state?.storage?.delete) {

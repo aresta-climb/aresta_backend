@@ -13,8 +13,8 @@ import {
   inferirMimeTypeCaminho,
   lerBytesEntradaDoR2,
   servirMidiaByteRangeDoR2,
-} from "./extrator_indice_epub.ts";
-import { BucketR2FixalogFake } from "./fakes/ambiente_fixalog_fake.ts";
+} from "../src/extrator_indice_epub.ts";
+import { BucketR2FixalogFake } from "./ambiente_fixalog_fake.ts";
 
 Deno.test("extrator_indice_epub: extrai Diretório Central ZIP e serve fatias 200 OK e 206 Partial Content do R2", async () => {
   const encoder = new TextEncoder();

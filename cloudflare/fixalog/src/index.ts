@@ -31,7 +31,7 @@ import {
   BucketR2Fixalog,
   CacheBordaFixalog,
   ContextoExecucaoFixalog,
-} from "./fakes/ambiente_fixalog_fake.ts";
+} from "./tipos.ts";
 import {
   consumirNotificacaoFalhaTecnicaRecente,
   dispararAlertaSegurancaFixalog,

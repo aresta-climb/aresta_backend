@@ -5,9 +5,11 @@ import { DadosInicioSessao, DadosFimSessao } from "./tipos.ts";
 
 export interface ContextoAuditoria {
   SUPABASE_URL?: string;
-  SUPABASE_SERVICE_ROLE_KEY?: string;
+  SUPABASE_SECRET_KEY?: string;
   executarFetch?: typeof fetch;
 }
+
+const TIMEOUT_HTTP_AUDITORIA_MS = 10_000;
 
 /**
  * Registra o início de uma nova sessão de prévia na tabela auditoria_sessoes_previa do Supabase.
@@ -21,8 +23,8 @@ export async function registrarInicioSessao(
     contexto?.SUPABASE_URL ||
     (typeof Deno !== "undefined" ? Deno.env.get("SUPABASE_URL") : undefined);
   const serviceKey =
-    contexto?.SUPABASE_SERVICE_ROLE_KEY ||
-    (typeof Deno !== "undefined" ? Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") : undefined);
+    contexto?.SUPABASE_SECRET_KEY ||
+    (typeof Deno !== "undefined" ? Deno.env.get("SUPABASE_SECRET_KEY") : undefined);
   const fetchFn = contexto?.executarFetch || fetch;
 
   if (!supabaseUrl || !serviceKey) {
@@ -53,6 +55,7 @@ export async function registrarInicioSessao(
         Prefer: "return=representation",
       },
       body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(TIMEOUT_HTTP_AUDITORIA_MS),
     });
 
     if (!resposta.ok) {
@@ -83,8 +86,8 @@ export async function registrarFimSessao(
     contexto?.SUPABASE_URL ||
     (typeof Deno !== "undefined" ? Deno.env.get("SUPABASE_URL") : undefined);
   const serviceKey =
-    contexto?.SUPABASE_SERVICE_ROLE_KEY ||
-    (typeof Deno !== "undefined" ? Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") : undefined);
+    contexto?.SUPABASE_SECRET_KEY ||
+    (typeof Deno !== "undefined" ? Deno.env.get("SUPABASE_SECRET_KEY") : undefined);
   const fetchFn = contexto?.executarFetch || fetch;
 
   if (!supabaseUrl || !serviceKey || !idOuCodigo) {
@@ -111,6 +114,7 @@ export async function registrarFimSessao(
         Authorization: `Bearer ${serviceKey}`,
       },
       body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(TIMEOUT_HTTP_AUDITORIA_MS),
     });
 
     return resposta.ok;
@@ -130,8 +134,8 @@ export async function obterQuantidadeSessoesAtivasBanco(
     contexto?.SUPABASE_URL ||
     (typeof Deno !== "undefined" ? Deno.env.get("SUPABASE_URL") : undefined);
   const serviceKey =
-    contexto?.SUPABASE_SERVICE_ROLE_KEY ||
-    (typeof Deno !== "undefined" ? Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") : undefined);
+    contexto?.SUPABASE_SECRET_KEY ||
+    (typeof Deno !== "undefined" ? Deno.env.get("SUPABASE_SECRET_KEY") : undefined);
   const fetchFn = contexto?.executarFetch || fetch;
 
   if (!supabaseUrl || !serviceKey) {
@@ -148,6 +152,7 @@ export async function obterQuantidadeSessoesAtivasBanco(
         Authorization: `Bearer ${serviceKey}`,
         Prefer: "count=exact",
       },
+      signal: AbortSignal.timeout(TIMEOUT_HTTP_AUDITORIA_MS),
     });
 
     if (resposta.ok) {
@@ -166,6 +171,7 @@ export async function obterQuantidadeSessoesAtivasBanco(
         apikey: serviceKey,
         Authorization: `Bearer ${serviceKey}`,
       },
+      signal: AbortSignal.timeout(TIMEOUT_HTTP_AUDITORIA_MS),
     });
     if (respGet.ok) {
       const array = await respGet.json();

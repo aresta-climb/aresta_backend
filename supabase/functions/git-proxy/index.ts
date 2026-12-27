@@ -127,6 +127,7 @@ async function executarFluxoGitProxy(
         "Authorization": credencialGithub,
         "Accept": "*/*",
       },
+      signal: AbortSignal.timeout(15_000),
     });
 
     if (
@@ -248,6 +249,7 @@ async function executarFluxoGitProxy(
         "Accept": "application/x-git-receive-pack-result",
       },
       body: bufferCompleto,
+      signal: AbortSignal.timeout(15_000),
     });
 
     const bytesResposta = new Uint8Array(await respostaGithub.arrayBuffer());

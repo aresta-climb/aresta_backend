@@ -5,111 +5,34 @@ import {
   LinhaChavesUsuarioFixalog,
   LinhaLaudosFixalog,
   LinhaVersoesLaudoFixalog,
-} from "../../../../aresta_api/sql/generated/ts/fixalog_d1_sql.ts";
+} from "../../../aresta_api/sql/generated/ts/fixalog_d1_sql.ts";
+import type {
+  AmbienteFixalog,
+  BancoD1Fixalog,
+  BucketR2Fixalog,
+  CacheBordaFixalog,
+  ContextoExecucaoFixalog,
+  DeclaracaoPreparadaD1Fixalog,
+  ListaObjetosR2Fixalog,
+  ObjetoR2Fixalog,
+  OpcoesRangeR2,
+  ServicoWorkerFixalog,
+  WorkersAiFixalog,
+} from "../src/tipos.ts";
 
-/**
- * Statement preparado do Cloudflare D1 utilizado pelo Worker do Fixalog.
- */
-export interface DeclaracaoPreparadaD1Fixalog {
-  bind(...valores: unknown[]): DeclaracaoPreparadaD1Fixalog;
-  run(): Promise<{ success: boolean }>;
-  first<T = Record<string, unknown>>(): Promise<T | null>;
-  all<T = Record<string, unknown>>(): Promise<{ results: T[] }>;
-}
-
-/**
- * Interface de banco Cloudflare D1 utilizado pelo Worker do Fixalog.
- */
-export interface BancoD1Fixalog {
-  prepare(query: string): DeclaracaoPreparadaD1Fixalog;
-}
-
-/**
- * Opções de intervalo parcial de bytes para leitura no Cloudflare R2.
- */
-export interface OpcoesRangeR2 {
-  range?: {
-    offset: number;
-    length: number;
-  };
-}
-
-/**
- * Objeto retornado pelo Cloudflare R2.
- */
-export interface ObjetoR2Fixalog {
-  size: number;
-  arrayBuffer(): Promise<ArrayBuffer>;
-}
-
-/**
- * Resultado de listagem de objetos no Cloudflare R2.
- */
-export interface ListaObjetosR2Fixalog {
-  objects: Array<{ key: string; size: number; uploaded?: Date }>;
-}
-
-/**
- * Interface de bucket Cloudflare R2 (`fixalog-laudos`).
- */
-export interface BucketR2Fixalog {
-  put(chave: string, valor: Uint8Array): Promise<void>;
-  get(chave: string, opcoes?: OpcoesRangeR2): Promise<ObjetoR2Fixalog | null>;
-  delete(chave: string | string[]): Promise<void>;
-  list(opcoes?: { prefix?: string }): Promise<ListaObjetosR2Fixalog>;
-}
-
-/**
- * Interface do Cloudflare Workers AI (`env.AI`).
- */
-export interface WorkersAiFixalog {
-  run(
-    modelo: string,
-    entrada: Record<string, unknown>,
-  ): Promise<{ response?: string; description?: string }>;
-}
-
-/**
- * Contexto de execução assíncrona do Cloudflare Worker (`ctx.waitUntil`).
- */
-export interface ContextoExecucaoFixalog {
-  waitUntil(promessa: Promise<unknown>): void;
-}
-
-/**
- * Interface de Cache de Borda (`caches.default`) do Cloudflare Workers.
- */
-export interface CacheBordaFixalog {
-  match(chaveUrl: string): Promise<Response | undefined>;
-  put(chaveUrl: string, resposta: Response): Promise<void>;
-  delete(chaveUrl: string): Promise<boolean>;
-}
-
-/**
- * Interface de Service Binding do Cloudflare Workers (`env.SELF`).
- */
-export interface ServicoWorkerFixalog {
-  fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
-}
-
-/**
- * Bindings e dependências de ambiente do Worker `fixalog`.
- */
-export interface AmbienteFixalog {
-  DB?: BancoD1Fixalog;
-  LAUDOS_BUCKET?: BucketR2Fixalog;
-  AI?: WorkersAiFixalog;
-  SELF?: ServicoWorkerFixalog;
-  ALERTA_URL?: string;
-  ALERTAS_INTERNAL_TOKEN?: string;
-  FIXALOG_INTERNAL_HMAC_SECRET?: string;
-  FIREBASE_PROJECT_ID?: string;
-  SUPABASE_URL?: string;
-  SUPABASE_PUBLISHABLE_KEY?: string;
-  SENTRY_DSN?: string;
-  cacheBorda?: CacheBordaFixalog;
-  fetchExterno?: (url: string, init?: RequestInit) => Promise<Response>;
-}
+export type {
+  AmbienteFixalog,
+  BancoD1Fixalog,
+  BucketR2Fixalog,
+  CacheBordaFixalog,
+  ContextoExecucaoFixalog,
+  DeclaracaoPreparadaD1Fixalog,
+  ListaObjetosR2Fixalog,
+  ObjetoR2Fixalog,
+  OpcoesRangeR2,
+  ServicoWorkerFixalog,
+  WorkersAiFixalog,
+};
 
 /**
  * Fake determinístico em memória do banco D1 compartilhado `aresta-catalogo`
@@ -840,6 +763,8 @@ export class AmbienteFixalogFake implements AmbienteFixalog {
     { id: string; email?: string; banned_until?: string | null }
   >();
   statusSubrequisicaoCsam = 200;
+  statusWebhookAlerta = 200;
+  erroRedeWebhookAlerta = false;
 
   registrarUsuarioSupabase(
     jwt: string,
@@ -898,7 +823,24 @@ export class AmbienteFixalogFake implements AmbienteFixalog {
         headers: { "Content-Type": "application/json" },
       });
     }
-    return new Response(JSON.stringify({ recebido: true }), { status: 200 });
+    if (url === this.ALERTA_URL) {
+      if (this.erroRedeWebhookAlerta) {
+        throw new Error("Falha de rede simulada no webhook de alertas");
+      }
+      return new Response(JSON.stringify({ recebido: true }), {
+        status: this.statusWebhookAlerta,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    if (url.includes(".sentry.io/api/") && url.endsWith("/envelope/")) {
+      return new Response(JSON.stringify({ id: "fake-sentry-event" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    throw new Error(
+      `AmbienteFixalogFake.fetchExterno: URL não registrada no fake: ${url}`,
+    );
   };
 
   readonly contexto: ContextoExecucaoFixalog = {
@@ -916,4 +858,48 @@ export class AmbienteFixalogFake implements AmbienteFixalog {
       await Promise.all(lote);
     }
   }
+}
+
+/**
+ * Constrói um container `.mp4` sintético em memória contendo hierarquia real de átomos
+ * `ftyp` -> `moov` -> `trak` -> `stbl` -> `stss` e `mdat` para testes determinísticos.
+ */
+export function construirMp4ComAtomosStssTeste(
+  amostrasStss: number[],
+  payloadMdat: Uint8Array = new Uint8Array(256),
+): Uint8Array {
+  const encoder = new TextEncoder();
+
+  function criarAtomo(tipo: string, conteudo: Uint8Array): Uint8Array {
+    const total = 8 + conteudo.byteLength;
+    const buffer = new Uint8Array(total);
+    const view = new DataView(buffer.buffer);
+    view.setUint32(0, total, false);
+    buffer.set(encoder.encode(tipo.slice(0, 4)), 4);
+    buffer.set(conteudo, 8);
+    return buffer;
+  }
+
+  const corpoStss = new Uint8Array(8 + amostrasStss.length * 4);
+  const viewStss = new DataView(corpoStss.buffer);
+  viewStss.setUint32(0, 0, false); // version + flags
+  viewStss.setUint32(4, amostrasStss.length, false);
+  amostrasStss.forEach((amostra, idx) => {
+    viewStss.setUint32(8 + idx * 4, amostra, false);
+  });
+
+  const atomoStss = criarAtomo("stss", corpoStss);
+  const atomoStbl = criarAtomo("stbl", atomoStss);
+  const atomoTrak = criarAtomo("trak", atomoStbl);
+  const atomoMoov = criarAtomo("moov", atomoTrak);
+  const atomoFtyp = criarAtomo("ftyp", encoder.encode("isom0000"));
+  const atomoMdat = criarAtomo("mdat", payloadMdat);
+
+  const resultado = new Uint8Array(
+    atomoFtyp.byteLength + atomoMoov.byteLength + atomoMdat.byteLength,
+  );
+  resultado.set(atomoFtyp, 0);
+  resultado.set(atomoMoov, atomoFtyp.byteLength);
+  resultado.set(atomoMdat, atomoFtyp.byteLength + atomoMoov.byteLength);
+  return resultado;
 }

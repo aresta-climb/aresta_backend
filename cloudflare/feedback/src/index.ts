@@ -151,8 +151,19 @@ export async function processarRequisicao(
         if (respostaCache) {
           return respostaCache;
         }
-      } catch (_e) {
-        // Falha silenciosa no cache local e segue para busca de origem
+      } catch (erroCache) {
+        await relatarErroSentry(
+          erroCache,
+          {
+            dsn: env.SENTRY_DSN,
+            servico: "cloudflare-feedback",
+            requisicao: req,
+            contextoExecucao: ctx,
+            nivel: "warning",
+            tags: { etapa: "cache_borda_match" },
+          },
+          env.relatorSentry,
+        );
       }
     }
 
@@ -181,8 +192,34 @@ export async function processarRequisicao(
       cabecalhosResposta.set("X-Content-Type-Options", "nosniff");
       cabecalhosResposta.set("X-Frame-Options", "DENY");
       cabecalhosResposta.set("Content-Security-Policy", "default-src 'none'; sandbox");
-      // Como os anexos são indexados pelo UUID imutável do feedback, aplicamos cache agressivo infinito
-      cabecalhosResposta.set("Cache-Control", CABECALHO_CACHE_IMUTAVEL);
+      // Cache imutável somente em respostas bem-sucedidas (2xx / 304); erros nunca devem ser cacheados por 1 ano
+      const podeCachearImutavel =
+        (respostaOrigem.status >= 200 && respostaOrigem.status < 300) ||
+        respostaOrigem.status === 304;
+      cabecalhosResposta.set(
+        "Cache-Control",
+        podeCachearImutavel ? CABECALHO_CACHE_IMUTAVEL : "no-store",
+      );
+
+      if (respostaOrigem.status >= 500) {
+        await relatarErroSentry(
+          new Error(
+            `Storage de origem de feedback retornou HTTP ${respostaOrigem.status} para ${caminhoAnexo}`,
+          ),
+          {
+            dsn: env.SENTRY_DSN,
+            servico: "cloudflare-feedback",
+            requisicao: req,
+            contextoExecucao: ctx,
+            nivel: "error",
+            tags: {
+              etapa: "origem_storage_5xx",
+              status_origem: String(respostaOrigem.status),
+            },
+          },
+          env.relatorSentry,
+        );
+      }
 
       const respostaFinal = new Response(respostaOrigem.body, {
         status: respostaOrigem.status,

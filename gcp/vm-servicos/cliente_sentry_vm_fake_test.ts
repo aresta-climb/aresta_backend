@@ -24,6 +24,22 @@ Deno.test("cliente_sentry_vm_fake: registra eventos e check-ins deterministicame
     }),
     false,
   );
+  assertEquals(
+    await fake.enviarEvento(new Error("dsn malformado"), {
+      dsn: "https://o123.ingest.sentry.io/456",
+      servico: "gcp-vm-servicos-monitor",
+    }),
+    false,
+  );
+  assertEquals(
+    await fake.enviarCheckIn({
+      dsn: "nao-e-url",
+      monitorSlug: "vm-servicos-saude",
+      checkInId: "a".repeat(32),
+      status: "in_progress",
+    }),
+    false,
+  );
   assertEquals(fake.eventos.length, 0);
   assertEquals(fake.checkIns.length, 0);
 
@@ -63,7 +79,12 @@ Deno.test("cliente_sentry_vm_fake: registra eventos e check-ins deterministicame
   assertEquals(fake.eventos[0].mensagem, "RAM em 92%");
   assertEquals(fake.eventos[0].nivel, "warning");
   assertEquals(fake.eventos[0].fingerprint, ["vm-servicos-saude", "ram_alta"]);
+  assertEquals(fake.eventos[0].tags, {
+    servico: "gcp-vm-servicos-monitor",
+    recurso: "ram",
+  });
   assertEquals(fake.eventos[1].mensagem, "falha textual");
+  assertEquals(fake.eventos[1].tags, { servico: "gcp-vm-servicos-monitor" });
   assertEquals(fake.eventos[1].nivel, "error");
   assertEquals(fake.eventos[1].ambiente, "producao");
 
@@ -126,6 +147,22 @@ Deno.test("cliente_sentry_vm_fake: registra eventos e check-ins deterministicame
 
   // Limpeza reinicia todo o estado
   fake.limpar();
+  assertEquals(
+    await fake.enviarEvento(new Error("dsn malformado"), {
+      dsn: "https://o123.ingest.sentry.io/456",
+      servico: "gcp-vm-servicos-monitor",
+    }),
+    false,
+  );
+  assertEquals(
+    await fake.enviarCheckIn({
+      dsn: "nao-e-url",
+      monitorSlug: "vm-servicos-saude",
+      checkInId: "a".repeat(32),
+      status: "in_progress",
+    }),
+    false,
+  );
   assertEquals(fake.eventos.length, 0);
   assertEquals(fake.checkIns.length, 0);
   assertEquals(fake.simularFalhaRede, false);

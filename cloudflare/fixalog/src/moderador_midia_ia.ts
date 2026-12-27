@@ -10,7 +10,7 @@ import { relatarErroSentry } from "../../../supabase/functions/compartilhado/rel
 import {
   AmbienteFixalog,
   CacheBordaFixalog,
-} from "./fakes/ambiente_fixalog_fake.ts";
+} from "./tipos.ts";
 
 export const MODELO_VISION_MODERACAO = "@cf/meta/llama-3.2-11b-vision-instruct";
 export const TAMANHO_MAXIMO_LOTE_POR_INVOCACAO = 3;
@@ -308,7 +308,7 @@ export async function dispararAlertaSegurancaFixalog(params: {
     if (tokenAlerta) {
       cabecalhosAlerta["Authorization"] = `Bearer ${tokenAlerta}`;
     }
-    await fetcher(url, {
+    const respostaAlerta = await fetcher(url, {
       method: "POST",
       headers: cabecalhosAlerta,
       signal: AbortSignal.timeout(10_000),
@@ -326,8 +326,53 @@ export async function dispararAlertaSegurancaFixalog(params: {
         ocorrido_em: new Date().toISOString(),
       }),
     });
-  } catch {
-    // Não interrompe a transição de estado no D1 caso o webhook externo falhe
+    if (!respostaAlerta.ok && params.env.SENTRY_DSN) {
+      await relatarErroSentry(
+        new Error(
+          `Webhook de alerta Fixalog retornou HTTP ${respostaAlerta.status} para ${params.tipoEvento} (${params.idSessao} v${params.versao})`,
+        ),
+        {
+          dsn: params.env.SENTRY_DSN,
+          servico: "aresta-fixalog-worker",
+          nivel: "error",
+          tags: {
+            tipo_evento: "FALHA_WEBHOOK_ALERTA",
+            evento_origem: params.tipoEvento,
+            id_sessao: params.idSessao,
+          },
+          extras: {
+            versao: params.versao,
+            status_http: respostaAlerta.status,
+            url_alerta: url,
+          },
+          fetchFn: fetcher as typeof fetch,
+        },
+      );
+    }
+  } catch (erroWebhook) {
+    // Não interrompe a transição de estado no D1 caso o webhook externo falhe, mas reporta ao Sentry
+    if (params.env.SENTRY_DSN) {
+      await relatarErroSentry(
+        erroWebhook instanceof Error
+          ? erroWebhook
+          : new Error(String(erroWebhook)),
+        {
+          dsn: params.env.SENTRY_DSN,
+          servico: "aresta-fixalog-worker",
+          nivel: "error",
+          tags: {
+            tipo_evento: "FALHA_WEBHOOK_ALERTA",
+            evento_origem: params.tipoEvento,
+            id_sessao: params.idSessao,
+          },
+          extras: {
+            versao: params.versao,
+            url_alerta: url,
+          },
+          fetchFn: fetcher as typeof fetch,
+        },
+      );
+    }
   }
 }
 
@@ -700,6 +745,7 @@ async function _executarModeracaoAssincronaLaudoInterno(params: {
         try {
           resScan = await env.fetchExterno(urlScanCsam, {
             method: "GET",
+            signal: AbortSignal.timeout(10_000),
           });
         } catch (erroScan) {
           return await bloquearVersao(
