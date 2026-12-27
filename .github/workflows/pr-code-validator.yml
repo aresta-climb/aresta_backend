@@ -163,7 +163,8 @@ jobs:
           SUPABASE_LEGACY_SERVICE_ROLE_KEY="${SERVICE_ROLE_KEY:-}" \
           SUPABASE_DB_URL="$DB_URL" \
             deno test -A --config supabase/functions/deno.json \
-              supabase/tests/smoke_exclusao_conta_docker_test.ts
+              supabase/tests/smoke_exclusao_conta_docker_test.ts \
+              supabase/tests/auditoria_seguranca_postgres_docker_test.ts
 
       - name: Encerrar Supabase Local
         if: always()
