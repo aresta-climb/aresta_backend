@@ -14,6 +14,7 @@ import {
   coletarPrevisaoWeatherNext,
   ehRodadaPrincipalWeatherNext,
   LIMIAR_ALERTA_COTA_BIGQUERY_BYTES,
+  MAX_RODADAS_WEATHERNEXT_POR_TICK,
 } from "./coletor_previsao_weathernext.ts";
 import { RegistroSaudeFontes } from "./saude_fontes.ts";
 
@@ -215,9 +216,10 @@ Deno.test("coletor_previsao_weathernext: coleta picos públicos e pontos privado
     cacheTokens,
   });
 
+  assertEquals(MAX_RODADAS_WEATHERNEXT_POR_TICK, 1);
   assertEquals(res.houveErroFatal, false);
-  assertEquals(res.rodadasColetadas.length, 2);
-  assertEquals(res.ultimoInitCandidatoUtc, "2026-12-22T07:00:00Z");
+  assertEquals(res.rodadasColetadas.length, 1);
+  assertEquals(res.ultimoInitCandidatoUtc, "2026-12-22T06:00:00Z");
   assertEquals(res.bytesCobrados, 10_485_760 + 850_000_000);
   assertEquals(saude.paraJson().weathernext_3.status, "ok");
 
@@ -248,9 +250,24 @@ Deno.test("coletor_previsao_weathernext: coleta picos públicos e pontos privado
   assertEquals(s06.pressao_nivel_mar_hpa?.[0], 1013.3);
   assertEquals(s06.umidade_pct, undefined);
 
-  assertEquals(res.rodadasColetadas[1].rodadaModeloUtc, "2026-12-22T07:00:00Z");
+  // Tick seguinte coleta a rodada 07Z (48 h) respeitando o teto de 1 rodada por tick
+  const resTick2 = await coletarPrevisaoWeatherNext({
+    picos,
+    pontosCalibracao,
+    credenciaisJson: sa.credenciaisJson,
+    ultimoInitWeatherNextUtc: res.ultimoInitCandidatoUtc,
+    ultimaDataArquivadaUtc: "2026-12-21",
+    agora: new Date("2026-12-22T14:30:00Z"),
+    saude,
+    fetchFn: fake.criarFetchFn(),
+    cacheTokens,
+  });
+  assertEquals(resTick2.houveErroFatal, false);
+  assertEquals(resTick2.rodadasColetadas.length, 1);
+  assertEquals(resTick2.ultimoInitCandidatoUtc, "2026-12-22T07:00:00Z");
+  assertEquals(resTick2.rodadasColetadas[0].rodadaModeloUtc, "2026-12-22T07:00:00Z");
   assertEquals(
-    res.rodadasColetadas[1].previsoesPorCelula["g0.1:-19.300,-43.600"].horizonte_horas,
+    resTick2.rodadasColetadas[0].previsoesPorCelula["g0.1:-19.300,-43.600"].horizonte_horas,
     48,
   );
 });

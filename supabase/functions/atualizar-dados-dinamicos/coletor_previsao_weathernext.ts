@@ -56,7 +56,7 @@ import type { PicoCoordenada } from "./tipos_clima.ts";
 export const PROJETO_GCP_WEATHERNEXT_PADRAO = "app-escalada-croquis";
 export const DATASET_WEATHERNEXT_PADRAO = "weathernext_3";
 export const TABELA_WEATHERNEXT_PADRAO = "weathernext_3_0_0_0p1deg";
-export const MAX_RODADAS_WEATHERNEXT_POR_TICK = 2;
+export const MAX_RODADAS_WEATHERNEXT_POR_TICK = 1;
 export const HORIZONTE_PRINCIPAL_WEATHERNEXT_H = 360;
 export const HORIZONTE_INTERMEDIARIO_WEATHERNEXT_H = 48;
 /** 80% de 1 TiB (`1.099.511.627.776` bytes) = `879.609.302.220` bytes. */
@@ -674,16 +674,11 @@ export async function coletarPrevisaoWeatherNext(
       proximoMs = primeiraPosterior.initMs;
     }
 
-    // Seleciona até 2 rodadas completas contíguas do mesmo dia UTC
-    const mapaCompletas = new Map(completas.map((r) => [r.initMs, r]));
-    const dataAlvo = formatarInitUtcCanonico(proximoMs).slice(0, 10);
-    const selecionadas: Array<{ initIso: string; initMs: number }> = [];
-    for (let i = 0; i < MAX_RODADAS_WEATHERNEXT_POR_TICK; i++) {
-      const candidatoMs = proximoMs + i * UMA_HORA_MS;
-      const item = mapaCompletas.get(candidatoMs);
-      if (!item || item.initIso.slice(0, 10) !== dataAlvo) break;
-      selecionadas.push({ initIso: item.initIso, initMs: item.initMs });
-    }
+    // Seleciona até MAX_RODADAS_WEATHERNEXT_POR_TICK rodada(s) completa(s) por tick (1 rodada
+    // evita picos de ~50 MB JSON e CPU > 2 s na Edge Function ao cobrir ~200 células).
+    const selecionadas = completas
+      .slice(0, MAX_RODADAS_WEATHERNEXT_POR_TICK)
+      .map((r) => ({ initIso: r.initIso, initMs: r.initMs }));
 
     const horizonteMaxLote = selecionadas.some((r) =>
         ehRodadaPrincipalWeatherNext(new Date(r.initMs))

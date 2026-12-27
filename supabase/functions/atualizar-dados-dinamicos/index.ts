@@ -146,6 +146,7 @@ import {
   FONTES_PREVISAO_PUBLICAS,
   FONTES_PREVISAO_TODAS,
   GuardaOrcamentoExecucao,
+  type IdFonteClima,
   type IdFonteOpenMeteo,
   type IdFontePrevisaoClima,
   type IdFontePrevisaoPublica,
@@ -179,6 +180,8 @@ const BUCKET_HISTORICO_PADRAO = "aresta-clima-historico";
 const CHAVE_INDICE_DINAMICO = ROTA_OBTER_INDICE_DINAMICO.replace(/^\/+/, "");
 const CONCORRENCIA_PUBLICACAO_R2_PICOS = 6;
 const LIMIAR_ALERTA_BANCO_BYTES = 400 * 1024 * 1024;
+/** Janela máxima de continuação de um ciclo multi-tick do MET Norway (< 6 h do ciclo completo). */
+const MAX_IDADE_CICLO_MET_NORWAY_MS = 5 * 60 * 60 * 1000;
 
 export interface OpcoesManipuladorAtualizarDadosDinamicos {
   obterVariavelAmbiente?: (chave: string) => string | undefined;
@@ -206,6 +209,7 @@ export interface OpcoesManipuladorAtualizarDadosDinamicos {
   cfAccessClientIdProxyOpenMeteo?: string;
   cfAccessClientSecretProxyOpenMeteo?: string;
   urlBaseMetNorway?: string;
+  maxCelulasMetNorwayPorTick?: number;
   urlAlertasInmet?: string;
   urlBasePardig?: string;
   urlBaseBigQuery?: string;
@@ -967,10 +971,25 @@ export function criarManipuladorAtualizarDadosDinamicos(
           delete ultimaAtualizacaoParaPlanejamento[fonteId];
         }
       }
+      const cicloMetBruto =
+        estadoOrq.cache_estado_tempo_real.met_norway_ciclo_iniciado_em;
+      const cicloMetMs = cicloMetBruto ? Date.parse(cicloMetBruto) : Number.NaN;
+      const cicloMetNorwayAtivo =
+        Number.isFinite(cicloMetMs) &&
+          agora.getTime() - cicloMetMs < MAX_IDADE_CICLO_MET_NORWAY_MS
+          ? cicloMetBruto
+          : undefined;
+      if (cicloMetBruto && !cicloMetNorwayAtivo) {
+        delete estadoOrq.cache_estado_tempo_real.met_norway_ciclo_iniciado_em;
+      }
+      const fontesEmContinuacao = cicloMetNorwayAtivo
+        ? new Set<IdFonteClima>(["met_norway"])
+        : undefined;
       const planoTick = selecionarFontesParaTick({
         agora,
         ultimaAtualizacaoPorFonte: ultimaAtualizacaoParaPlanejamento,
         backoffPorFonte: estadoOrq.backoff_por_fonte,
+        fontesEmContinuacao,
       });
       const executarSet = new Set<string>(planoTick.executar);
 
@@ -1548,6 +1567,8 @@ export function criarManipuladorAtualizarDadosDinamicos(
             seriesAnterioresPorCelula: estadoCelulas.met_norway ?? {},
             agora,
             urlBase: opcoes.urlBaseMetNorway,
+            maxCelulasRequisicaoPorTick: opcoes.maxCelulasMetNorwayPorTick,
+            cicloIniciadoEm: cicloMetNorwayAtivo,
             saude,
           });
           estadoOrq.cache_met_norway_por_pico = resMet.cacheAtualizado;
@@ -1556,18 +1577,32 @@ export function criarManipuladorAtualizarDadosDinamicos(
               resMet.seriesAtualizadasPorCelula,
             );
           }
-          if (resMet.status === "falha") {
+          if (resMet.status === "ok") {
+            estadoOrq.backoff_por_fonte = limparBackoffFonte(
+              estadoOrq.backoff_por_fonte,
+              "met_norway",
+            );
+            if (resMet.celulasPendentesRestantes > 0) {
+              estadoOrq.cache_estado_tempo_real.met_norway_ciclo_iniciado_em =
+                cicloMetNorwayAtivo ?? geradoEm;
+            } else {
+              delete estadoOrq.cache_estado_tempo_real
+                .met_norway_ciclo_iniciado_em;
+              estadoOrq.ultima_atualizacao_por_fonte.met_norway = geradoEm;
+            }
+          } else {
+            if (
+              resMet.celulasPendentesRestantes > 0 ||
+              resMet.status === "parcial"
+            ) {
+              estadoOrq.cache_estado_tempo_real.met_norway_ciclo_iniciado_em =
+                cicloMetNorwayAtivo ?? geradoEm;
+            }
             estadoOrq.backoff_por_fonte = atualizarBackoffAposFalha(
               estadoOrq.backoff_por_fonte,
               "met_norway",
               agora,
-              resMet.erroResumo ?? "MET Norway falhou",
-            );
-          } else {
-            estadoOrq.ultima_atualizacao_por_fonte.met_norway = geradoEm;
-            estadoOrq.backoff_por_fonte = limparBackoffFonte(
-              estadoOrq.backoff_por_fonte,
-              "met_norway",
+              resMet.erroResumo ?? "MET Norway degradado",
             );
           }
           continue;
@@ -1582,6 +1617,7 @@ export function criarManipuladorAtualizarDadosDinamicos(
           tokenProxy: tokenProxyOpenMeteo,
           cfAccessClientId: cfAccessClientIdProxyOpenMeteo,
           cfAccessClientSecret: cfAccessClientSecretProxyOpenMeteo,
+          guardaOrcamento,
           saude,
           relatorSentry: opcoes.relatorSentry,
           dsnSentry,
