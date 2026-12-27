@@ -117,6 +117,7 @@ jobs:
           - cemaden-proxy
           - feedback
           - fixalog
+          - painel-api
           - previa
 
     steps:

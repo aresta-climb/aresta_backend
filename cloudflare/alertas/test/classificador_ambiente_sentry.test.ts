@@ -630,3 +630,22 @@ Deno.test("classificador_ambiente_sentry: propaga git_sha, data e estado dirty p
     "- **Commit:** [`636793c9`](https://github.com/aresta-climb/aresta_app/commit/636793c9) *(2026-12-24)*",
   );
 });
+
+Deno.test("classificador_ambiente_sentry: roteia aresta-painel para aresta_painel e painel-api para aresta_backend", () => {
+  assertEquals(
+    resolverRepositorioPorServicoSentry("aresta-painel"),
+    "aresta-climb/aresta_painel",
+  );
+  assertEquals(
+    resolverRepositorioPorServicoSentry("aresta_painel"),
+    "aresta-climb/aresta_painel",
+  );
+  assertEquals(
+    resolverRepositorioPorServicoSentry("painel-api"),
+    "aresta-climb/aresta_backend",
+  );
+  assertEquals(
+    resolverRepositorioPorServicoSentry("aresta-painel-api"),
+    "aresta-climb/aresta_backend",
+  );
+});
