@@ -52,7 +52,6 @@ import {
   ROTA_PONTOS_CALIBRACAO_PRIVADOS,
   ROTA_RPC_AUDITAR_SAUDE_INFRA_CLIMA,
   ROTA_RPC_LIMPAR_CELULAS_ORFAS,
-  ROTA_RPC_SALVAR_CACHE_CEMADEN,
   ROTA_RPC_SALVAR_ESTADO_ORQUESTRADOR,
   ROTA_RPC_UPSERT_ESTADO_CELULAS,
 } from "./cliente_estado_orquestrador.ts";
@@ -544,7 +543,7 @@ test(
     }> = [];
     let modoMetNorway: "200" | "304" = "200";
     let altitudeCumeAtual = 1400;
-    let leiturasCemadenUfs = new Set<string>();
+    const leiturasCemadenUfs = new Set<string>();
 
     const servidor = http.createServer(async (req, res) => {
       const u = new URL(req.url ?? "/", "http://127.0.0.1");

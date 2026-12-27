@@ -255,4 +255,109 @@ Deno.test("verificador_assinatura_laudo: verifica assinatura ECDSA P-256 (DER e 
     { fetchFn: env.fetchExterno },
   );
   assertEquals(resSemXhtml.valido, false);
+
+  // 6. Rejeições estruturais adicionais de XML-DSig e OIDC
+  const epubSemSignatures = construirZipEpubEmMemoria([
+    { nome: "OEBPS/relatorio.xhtml", dados: xhtmlBytes },
+  ]);
+  assertEquals(
+    (await verificarAssinaturaEpubXmlDsig(epubSemSignatures, undefined, {
+      fetchFn: env.fetchExterno,
+    })).valido,
+    false,
+  );
+
+  const epubSemSignedInfo = construirZipEpubEmMemoria([
+    { nome: "OEBPS/relatorio.xhtml", dados: xhtmlBytes },
+    {
+      nome: "META-INF/signatures.xml",
+      dados: encoder.encode("<signatures><Signature></Signature></signatures>"),
+    },
+  ]);
+  assertEquals(
+    (await verificarAssinaturaEpubXmlDsig(epubSemSignedInfo, undefined, {
+      fetchFn: env.fetchExterno,
+    })).valido,
+    false,
+  );
+
+  const epubSemRefs = construirZipEpubEmMemoria([
+    { nome: "OEBPS/relatorio.xhtml", dados: xhtmlBytes },
+    {
+      nome: "META-INF/signatures.xml",
+      dados: encoder.encode(montarXml(sigDerBase64, "<SignedInfo></SignedInfo>")),
+    },
+  ]);
+  assertEquals(
+    (await verificarAssinaturaEpubXmlDsig(epubSemRefs, undefined, {
+      fetchFn: env.fetchExterno,
+    })).valido,
+    false,
+  );
+
+  const signedInfoSemCss = `<SignedInfo xmlns="http://www.w3.org/2000/09/xmldsig#">
+  <Reference URI="OEBPS/relatorio.xhtml"><DigestValue>${digestXhtml}</DigestValue></Reference>
+</SignedInfo>`;
+  const sigSemCss = await tokens.assinarSignedInfoXml(signedInfoSemCss, "der");
+  const epubCssDescoberto = construirZipEpubEmMemoria([
+    { nome: "OEBPS/relatorio.xhtml", dados: xhtmlBytes },
+    { nome: "OEBPS/estilo.css", dados: cssBytes },
+    {
+      nome: "META-INF/signatures.xml",
+      dados: encoder.encode(montarXml(sigSemCss, signedInfoSemCss)),
+    },
+  ]);
+  assertEquals(
+    (await verificarAssinaturaEpubXmlDsig(epubCssDescoberto, undefined, {
+      fetchFn: env.fetchExterno,
+    })).valido,
+    false,
+  );
+
+  const epubSemOidc = construirZipEpubEmMemoria([
+    { nome: "OEBPS/relatorio.xhtml", dados: xhtmlBytes },
+    { nome: "OEBPS/estilo.css", dados: cssBytes },
+    {
+      nome: "META-INF/signatures.xml",
+      dados: encoder.encode(
+        `<signatures><Signature>${signedInfoXml}<SignatureValue>${sigDerBase64}</SignatureValue><KeyInfo><PublicKeyPem>${tokens.chavePublicaPem}</PublicKeyPem></KeyInfo></Signature></signatures>`,
+      ),
+    },
+  ]);
+  assertEquals(
+    (await verificarAssinaturaEpubXmlDsig(epubSemOidc, undefined, {
+      fetchFn: env.fetchExterno,
+    })).valido,
+    false,
+  );
+
+  // 7. Validação de rejeição de entradas malformadas em App Check, JWT Supabase e OIDC
+  assertEquals(await validarTokenAppCheck(null), false);
+  assertEquals(await validarTokenAppCheck("   "), false);
+  assertEquals(await validarTokenAppCheck("nao-e-jwt"), false);
+  assertEquals(await extrairUsuarioJwtSupabase(null), null);
+  assertEquals(await extrairUsuarioJwtSupabase("Basic abc"), null);
+  assertEquals(await extrairUsuarioJwtSupabase("Bearer curto"), null);
+
+  const oidcMalformado = await validarAtestadoOidcOpenPubkey({
+    chavePublicaPem: tokens.chavePublicaPem,
+    atestadoOidcJwt: "token-invalido",
+    fetchFn: env.fetchExterno,
+  });
+  assertEquals(oidcMalformado.valido, false);
+
+  const jwtEmissorInvalido = `${btoa('{"alg":"RS256","kid":"k1"}')}.${btoa('{"iss":"https://evil.example","aud":"x","exp":9999999999}')}.sig`;
+  const oidcEmissorInvalido = await validarAtestadoOidcOpenPubkey({
+    chavePublicaPem: tokens.chavePublicaPem,
+    atestadoOidcJwt: jwtEmissorInvalido,
+    fetchFn: env.fetchExterno,
+  });
+  assertEquals(oidcEmissorInvalido.valido, false);
+
+  // 8. Atalho confiável quando verificarChaveConfiavelNoBanco aprova a chave já registrada
+  const resConfiavel = await verificarAssinaturaEpubXmlDsig(epubValidoDer, undefined, {
+    fetchFn: env.fetchExterno,
+    verificarChaveConfiavelNoBanco: () => Promise.resolve(true),
+  });
+  assertEquals(resConfiavel.valido, true);
 });

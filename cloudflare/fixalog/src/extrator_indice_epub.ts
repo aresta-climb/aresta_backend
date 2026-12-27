@@ -33,12 +33,22 @@ export interface OpcoesDescompressaoEpub {
   razaoMaximaDescompressao?: number;
 }
 
+function possuiCaractereControleZip(texto: string): boolean {
+  for (let i = 0; i < texto.length; i++) {
+    const codigo = texto.charCodeAt(i);
+    if (codigo <= 0x1f || codigo === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function validarNomeEntradaZipEpub(nomeArquivo: string): void {
   if (
     !nomeArquivo ||
     nomeArquivo.startsWith("/") ||
     nomeArquivo.startsWith("\\") ||
-    /[\u0000-\u001f\u007f]/.test(nomeArquivo)
+    possuiCaractereControleZip(nomeArquivo)
   ) {
     throw new Error(`Nome de entrada ZIP inválido no EPUB: ${nomeArquivo}`);
   }
@@ -322,7 +332,7 @@ export async function servirMidiaByteRangeDoR2(params: {
   const [inicioStr, fimStr] = expressao.split("-");
   const tamanhoTotal = entrada.length;
 
-  let inicio = inicioStr ? Number.parseInt(inicioStr, 10) : 0;
+  const inicio = inicioStr ? Number.parseInt(inicioStr, 10) : 0;
   let fim = fimStr ? Number.parseInt(fimStr, 10) : tamanhoTotal - 1;
 
   if (

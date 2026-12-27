@@ -5,7 +5,7 @@ import {
   assert,
   assertEquals,
   assertFalse,
-} from "jsr:@std/assert@1";
+} from "@std/assert";
 import { FonteMidia_Enum } from "../../../aresta_api/proto/generated/ts/beta.ts";
 import {
   Croqui,

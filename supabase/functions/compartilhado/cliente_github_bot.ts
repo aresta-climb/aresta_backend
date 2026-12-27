@@ -209,7 +209,8 @@ export async function criarPullRequestGithub(
       numeroPr: resposta.data.number,
       urlPr: resposta.data.html_url,
     };
-  } catch (erro: any) {
+  } catch (erroInicial: any) {
+    let erro = erroInicial;
     // Se foi usado token do usuário e falhou (401, 403, etc), tenta fallback para o Bot
     if (tokenUsuarioGithub && !octokitPersonalizado) {
       try {

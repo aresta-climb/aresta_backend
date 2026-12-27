@@ -11,5 +11,18 @@
   },
   "compilerOptions": {
     "strict": true
+  },
+  "lint": {
+    "exclude": [
+      "../../**/node_modules/**",
+      "../../**/worker-configuration.d.ts",
+      "../../aresta_api/**"
+    ],
+    "rules": {
+      "exclude": [
+        "no-explicit-any",
+        "require-await"
+      ]
+    }
   }
 }

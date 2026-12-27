@@ -8,7 +8,6 @@
  */
 
 import type {
-  SerieCelulaPrevisaoR2,
   SeriePrevisaoHistoricoR2,
 } from "../../../aresta_api/openapi/generated/ts/clima_dinamico.ts";
 import { arredondar } from "./geometria_contornos.ts";

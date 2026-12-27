@@ -75,12 +75,8 @@ export type {
   ResultadoRegistrarOuPromoverIssueSentry,
   ResultadoSincronizarEstadoIssueGithub,
 };
-import type { InterfaceRepositorioIssuesCoordenador } from "../src/tipos.ts";
-
 import {
   avaliarPromocaoMonotonicaIssue,
-  CategoriaCanalAlerta,
-  ClassificacaoSentryCompleta,
 } from "../src/classificador_ambiente_sentry.ts";
 import {
   selecionarIssueCanonicaElegivel,

@@ -20,7 +20,7 @@ function executar(comando, descricao, inputStdin = null) {
     console.log(`✅ ${descricao} concluído com sucesso.\n`);
     return true;
   } catch (err) {
-    console.error(`❌ Erro em: ${descricao}`);
+    console.error(`❌ Erro em: ${descricao}`, err instanceof Error ? err.message : err);
     return false;
   }
 }

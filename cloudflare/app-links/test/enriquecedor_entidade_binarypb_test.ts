@@ -5,7 +5,7 @@ import {
   assert,
   assertEquals,
   assertFalse,
-} from "jsr:@std/assert@1";
+} from "@std/assert";
 import {
   Croqui,
   decodificarCroqui,

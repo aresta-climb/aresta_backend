@@ -235,9 +235,17 @@ Deno.test("validador_cabecalhos_spdx: workflows camada fria PEA-0040 usam action
   }
   assertStringIncludes(wfDrive, 'cron: "0 6 * * *"');
   assertStringIncludes(wfInmet, 'cron: "0 7 * * *"');
+  assertStringIncludes(wfPr, "lint-deno");
+  assertStringIncludes(wfPr, "RES_LINT");
   assertStringIncludes(wfPr, "testar-datalake-arquivo-frio");
   assertStringIncludes(wfPr, "RES_DATALAKE");
-  assertStringIncludes(wfPr, 'if [ "$RES_GOV" != "success" ] || [ "$RES_FN" != "success" ] || [ "$RES_WK" != "success" ] || [ "$RES_GCP" != "success" ] || [ "$RES_DATALAKE" != "success" ] || [ "$RES_SMOKE" != "success" ]; then');
+  assertStringIncludes(wfPr, '[ "$RES_GOV" != "success" ]');
+  assertStringIncludes(wfPr, '[ "$RES_LINT" != "success" ]');
+  assertStringIncludes(wfPr, '[ "$RES_FN" != "success" ]');
+  assertStringIncludes(wfPr, '[ "$RES_WK" != "success" ]');
+  assertStringIncludes(wfPr, '[ "$RES_GCP" != "success" ]');
+  assertStringIncludes(wfPr, '[ "$RES_DATALAKE" != "success" ]');
+  assertStringIncludes(wfPr, '[ "$RES_SMOKE" != "success" ]');
 });
 
 Deno.test("validador_cabecalhos_spdx: workflow deploy-gcp.yml valida testes, smoke Docker real e saude pos-deploy via IAP preservando .env", async () => {
