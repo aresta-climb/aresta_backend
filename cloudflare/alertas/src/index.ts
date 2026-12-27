@@ -1741,6 +1741,8 @@ async function classificarWebhookGithub(
     const nomeWorkflow = String(execucao?.name || "Pipeline CI/CD");
     const caminhoWorkflow = String(execucao?.path || "");
     const urlRun = String(execucao?.html_url || "");
+    const tituloExecucao = String(execucao?.display_title || "").trim();
+    const eventoGatilho = String(execucao?.event || "").trim();
     const commitMsg = String(execucao?.head_commit?.message || "").split("\n")[0];
     const autor = String(execucao?.head_commit?.author?.name || "N/A");
     const houveFalha =
@@ -1853,6 +1855,8 @@ async function classificarWebhookGithub(
         `*${prefixoTitulo} ${repositorio}: ${nomeWorkflow} (\`${branch}\`)*`,
         `• *Repositório:* \`${repositorio}\``,
         `• *Workflow:* ${nomeWorkflow} (\`${branch}\`)`,
+        ...(tituloExecucao ? [`• *Execução:* ${tituloExecucao}`] : []),
+        ...(eventoGatilho ? [`• *Evento:* \`${eventoGatilho}\``] : []),
         `• *Etapa(s) com Erro:* ${resumoSteps}`,
         `• *Commit:* ${commitMsg} (${autor})`,
         `• *Logs da Execução:* ${urlRun}`,
@@ -1865,6 +1869,8 @@ async function classificarWebhookGithub(
           "",
           `- **Repositório:** \`${repositorio}\``,
           `- **Workflow:** ${nomeWorkflow} (\`${branch}\`)`,
+          ...(tituloExecucao ? [`- **Execução:** ${tituloExecucao}`] : []),
+          ...(eventoGatilho ? [`- **Evento:** \`${eventoGatilho}\``] : []),
           `- **Etapa(s) com Erro:** ${resumoSteps}`,
           `- **Commit:** ${commitMsg} (${autor})`,
           `- **Logs da Execução:** ${urlRun}`,
