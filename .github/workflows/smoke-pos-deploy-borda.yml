@@ -1,0 +1,43 @@
+# SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
+# SPDX-License-Identifier: MPL-2.0
+
+name: Smoke Sintético Pós-Deploy na Borda (Read-Only)
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 11 * * *"
+  workflow_run:
+    workflows:
+      - "Deploy Supabase Functions & Migrations"
+    types:
+      - completed
+
+permissions:
+  contents: read
+
+concurrency:
+  group: smoke-pos-deploy-borda
+  cancel-in-progress: true
+
+jobs:
+  smoke-borda-read-only:
+    name: Validar Saúde e Cabeçalhos de Segurança na Borda
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Deno
+        uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        with:
+          deno-version: v2.x
+
+      - name: Executar Smoke Sintético Read-Only (Portal + Workers Públicos)
+        env:
+          CEMADEN_PROXY_CF_ACCESS_CLIENT_ID: ${{ secrets.CEMADEN_PROXY_CF_ACCESS_CLIENT_ID }}
+          CEMADEN_PROXY_CF_ACCESS_CLIENT_SECRET: ${{ secrets.CEMADEN_PROXY_CF_ACCESS_CLIENT_SECRET }}
+        run: |
+          deno run --allow-net --allow-env --config supabase/functions/deno.json \
+            supabase/functions/compartilhado/verificador_smoke_borda.ts
