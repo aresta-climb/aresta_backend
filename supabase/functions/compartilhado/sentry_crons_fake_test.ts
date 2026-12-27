@@ -21,6 +21,13 @@ Deno.test("sentry_crons_fake: registra check-ins in_progress, ok e error com con
     status: "in_progress",
   });
   assertEquals(dsnIndefinido, false);
+  const dsnMalformado = await fake.enviarCheckIn({
+    dsn: "https://o1.ingest.sentry.io/42",
+    monitorSlug: "atualizar-dados-dinamicos",
+    checkInId: "abc123",
+    status: "in_progress",
+  });
+  assertEquals(dsnMalformado, false);
   assertEquals(fake.checkIns.length, 0);
 
   const okInicio = await fake.enviarCheckIn({

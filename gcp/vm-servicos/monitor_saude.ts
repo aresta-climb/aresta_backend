@@ -18,7 +18,7 @@ import {
   gerarIdCheckInSentryVm,
   type InterfaceClienteSentryVm,
 } from "./cliente_sentry_vm.ts";
-import type { NivelAlertaSentryVm } from "./cliente_sentry_vm_fake.ts";
+import type { NivelAlertaSentryVm } from "./cliente_sentry_vm.ts";
 
 export const INTERVALO_BATIMENTO_PERSISTENCIA_MS = 6 * 60 * 60 * 1000;
 export const LIMITE_RAM_PADRAO_PCT = 85;

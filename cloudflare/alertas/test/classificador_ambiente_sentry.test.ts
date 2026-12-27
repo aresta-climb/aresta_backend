@@ -5,7 +5,7 @@ import {
   assertEquals,
   assertStringIncludes,
 } from "@std/assert";
-import { VerificadorLojasPublicacaoFake } from "../src/verificador_lojas_publicacao_fake.ts";
+import { VerificadorLojasPublicacaoFake } from "./verificador_lojas_publicacao_fake.ts";
 import {
   avaliarPromocaoMonotonicaIssue,
   classificarOcorrenciaSentry,

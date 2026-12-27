@@ -18,32 +18,9 @@ export interface ListasDebitoLegadoBackend {
  * Listas fechadas e transitórias de débitos legados a serem drenados e zerados
  * nos PRs 4, 5 e 6. Qualquer regressão nova ou entrada já saneada falha o CI.
  */
-export const DEBITO_IMPORTS_FAKE_EM_PRODUCAO: readonly string[] = [
-  "cloudflare/alertas/src/classificador_ambiente_sentry.ts",
-  "cloudflare/alertas/src/coordenador_alertas_do.ts",
-  "cloudflare/alertas/src/index.ts",
-  "cloudflare/alertas/src/verificador_lojas_publicacao.ts",
-  "cloudflare/fixalog/src/extrator_indice_epub.ts",
-  "cloudflare/fixalog/src/index.ts",
-  "cloudflare/fixalog/src/moderador_midia_ia.ts",
-  "gcp/vm-servicos/cliente_sentry_vm.ts",
-  "gcp/vm-servicos/monitor_saude.ts",
-  "scripts/datalake/cliente_google_drive.ts",
-  "scripts/datalake/cliente_r2_s3_datalake.ts",
-  "supabase/functions/atualizar-dados-dinamicos/arquivador_datalake_r2.ts",
-  "supabase/functions/atualizar-dados-dinamicos/index.ts",
-  "supabase/functions/atualizar-dados-dinamicos/publicador_comunidade_dinamico.ts",
-  "supabase/functions/atualizar-dados-dinamicos/publicador_r2_sigv4.ts",
-  "supabase/functions/compartilhado/relator_sentry.ts",
-  "supabase/functions/compartilhado/sentry_crons.ts",
-];
+export const DEBITO_IMPORTS_FAKE_EM_PRODUCAO: readonly string[] = [];
 
-export const DEBITO_FAKES_EM_SRC: readonly string[] = [
-  "cloudflare/alertas/src/cliente_notificacao_fake.ts",
-  "cloudflare/alertas/src/coordenador_alertas_fake.ts",
-  "cloudflare/alertas/src/verificador_lojas_publicacao_fake.ts",
-  "cloudflare/fixalog/src/fakes/ambiente_fixalog_fake.ts",
-];
+export const DEBITO_FAKES_EM_SRC: readonly string[] = [];
 
 export const DEBITO_SEM_ESPELHAMENTO_1_1: readonly string[] = [
   "cloudflare/previa/src/cliente_auditoria_supabase.ts",
@@ -56,10 +33,7 @@ export const DEBITO_SEM_ESPELHAMENTO_1_1: readonly string[] = [
 ];
 
 export const DEBITO_PADROES_PROIBIDOS_TESTES: readonly string[] = [
-  "cloudflare/alertas/test/index.test.ts",
-  "cloudflare/app-links/test/worker_test.ts",
   "cloudflare/feedback/test/worker_test.ts",
-  "cloudflare/fixalog/src/moderador_midia_ia.test.ts",
   "cloudflare/previa/test/worker.test.ts",
   "supabase/functions/app-feedback/handler.test.ts",
 ];
@@ -75,6 +49,8 @@ const DIRETORIOS_IGNORADOS = new Set([
 ]);
 
 const ARQUIVOS_APENAS_TIPOS = new Set([
+  "cloudflare/alertas/src/tipos.ts",
+  "cloudflare/fixalog/src/tipos.ts",
   "cloudflare/previa/src/tipos.ts",
   "supabase/functions/atualizar-dados-dinamicos/tipos_clima.ts",
 ]);

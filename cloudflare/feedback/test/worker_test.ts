@@ -252,3 +252,57 @@ Deno.test("feedback-gateway: bloqueia path traversal, non-UUID e arquivos nao pe
     assertEquals(res.status, 400);
   }
 });
+
+Deno.test("feedback-gateway: aplica Cache-Control no-store em 404/5xx e reporta 5xx da origem e falha de cache ao Sentry", async () => {
+  const originalFetch = globalThis.fetch;
+  const descOriginal = Object.getOwnPropertyDescriptor(globalThis, "caches")!;
+  const relatorFake = new RelatorSentryFake();
+
+  try {
+    // 1. 404 da origem -> no-store, sem evento no Sentry
+    globalThis.fetch = () => Promise.resolve(new Response("Not found", { status: 404 }));
+    const res404 = await processarRequisicao(
+      new Request("https://feedback.arestaclimb.com/anexos/e70d7e05-c998-4100-9091-cb5275a34833/screenshot.png"),
+      { SENTRY_DSN: "https://pub@o1.ingest.sentry.io/1", relatorSentry: relatorFake },
+    );
+    assertEquals(res404.status, 404);
+    assertEquals(res404.headers.get("Cache-Control"), "no-store");
+    assertEquals(relatorFake.eventos.length, 0);
+
+    // 2. 500 da origem -> no-store + reporta erro ao Sentry
+    globalThis.fetch = () => Promise.resolve(new Response("Storage error", { status: 500 }));
+    const res500 = await processarRequisicao(
+      new Request("https://feedback.arestaclimb.com/anexos/e70d7e05-c998-4100-9091-cb5275a34833/screenshot.png"),
+      { SENTRY_DSN: "https://pub@o1.ingest.sentry.io/1", relatorSentry: relatorFake },
+    );
+    assertEquals(res500.status, 500);
+    assertEquals(res500.headers.get("Cache-Control"), "no-store");
+    assertEquals(relatorFake.eventos.length, 1);
+    assertEquals(relatorFake.eventos[0].tags.etapa, "origem_storage_5xx");
+    assertEquals(relatorFake.eventos[0].tags.status_origem, "500");
+
+    // 3. Falha na Cache API -> reporta warning ao Sentry e busca origem normalmente
+    relatorFake.limpar();
+    Object.defineProperty(globalThis, "caches", {
+      value: {
+        default: {
+          match: () => Promise.reject(new Error("Cache API corrompida")),
+          put: () => Promise.resolve(),
+        },
+      },
+      configurable: true,
+    });
+    globalThis.fetch = () => Promise.resolve(new Response("ok", { status: 200 }));
+    const resCacheErro = await processarRequisicao(
+      new Request("https://feedback.arestaclimb.com/anexos/e70d7e05-c998-4100-9091-cb5275a34833/screenshot.png"),
+      { SENTRY_DSN: "https://pub@o1.ingest.sentry.io/1", relatorSentry: relatorFake },
+    );
+    assertEquals(resCacheErro.status, 200);
+    assertEquals(relatorFake.eventos.length, 1);
+    assertEquals(relatorFake.eventos[0].nivel, "warning");
+    assertEquals(relatorFake.eventos[0].tags.etapa, "cache_borda_match");
+  } finally {
+    Object.defineProperty(globalThis, "caches", descOriginal);
+    globalThis.fetch = originalFetch;
+  }
+});

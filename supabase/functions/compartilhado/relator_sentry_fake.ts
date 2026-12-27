@@ -1,29 +1,20 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
 // SPDX-License-Identifier: MPL-2.0
 
-/**
- * Representa o contexto de execução assíncrona de Cloudflare Workers ou Supabase Edge Functions (`ctx.waitUntil`).
- */
-export interface ContextoExecucaoAssincrona {
-  waitUntil(promessa: Promise<unknown>): void;
-}
+import {
+  type ContextoExecucaoAssincrona,
+  extrairConfiguracaoDsn,
+  type InterfaceRelatorSentry,
+  type OpcoesRelatoSentry,
+  sanitizarCabecalhos,
+} from "./relator_sentry.ts";
 
-/**
- * Parâmetros de contexto para relato de exceções ao Sentry.
- */
-export interface OpcoesRelatoSentry {
-  dsn?: string;
-  servico: string;
-  ambiente?: string;
-  nivel?: "warning" | "error" | "fatal";
-  fingerprint?: string[];
-  requisicao?: Request;
-  tags?: Record<string, string>;
-  extras?: Record<string, unknown>;
-  contextoExecucao?: ContextoExecucaoAssincrona;
-  fetchFn?: typeof fetch;
-  timeoutMs?: number;
-}
+export type {
+  ContextoExecucaoAssincrona,
+  InterfaceRelatorSentry,
+  OpcoesRelatoSentry,
+};
+export { sanitizarCabecalhos };
 
 /**
  * Estrutura de um evento capturado para inspeção determinística em testes.
@@ -44,40 +35,6 @@ export interface EventoCapturadoSentry {
 }
 
 /**
- * Contrato comum para relatores de erro do Sentry (produção e fake determinístico).
- */
-export interface InterfaceRelatorSentry {
-  relatarErro(erro: unknown, opcoes: OpcoesRelatoSentry): Promise<boolean>;
-}
-
-const CABECALHOS_SENSIVEIS = new Set([
-  "authorization",
-  "cookie",
-  "set-cookie",
-  "x-api-key",
-  "cf-access-client-secret",
-  "x-supabase-auth",
-]);
-
-/**
- * Remove cabeçalhos sensíveis de autenticação e sessão antes de enviá-los à telemetria.
- */
-export function sanitizarCabecalhos(
-  headers: Headers,
-): Record<string, string> {
-  const resultado: Record<string, string> = {};
-  headers.forEach((valor, chave) => {
-    const chaveMinuscula = chave.toLowerCase();
-    if (CABECALHOS_SENSIVEIS.has(chaveMinuscula)) {
-      resultado[chaveMinuscula] = "[REDACTED]";
-    } else {
-      resultado[chaveMinuscula] = valor;
-    }
-  });
-  return resultado;
-}
-
-/**
  * Biblioteca Fake determinística em memória para testar a fronteira de telemetria Sentry
  * em Workers e Edge Functions sem realizar chamadas externas de rede.
  */
@@ -92,8 +49,7 @@ export class RelatorSentryFake implements InterfaceRelatorSentry {
     erro: unknown,
     opcoes: OpcoesRelatoSentry,
   ): Promise<boolean> {
-    const dsn = opcoes.dsn?.trim() ?? "";
-    if (!dsn) {
+    if (!extrairConfiguracaoDsn(opcoes.dsn)) {
       return Promise.resolve(false);
     }
 
@@ -120,7 +76,10 @@ export class RelatorSentryFake implements InterfaceRelatorSentry {
         cabecalhosSanitizados: opcoes.requisicao
           ? sanitizarCabecalhos(opcoes.requisicao.headers)
           : undefined,
-        tags: { ...(opcoes.tags ?? {}) },
+        tags: {
+          servico: opcoes.servico,
+          ...(opcoes.tags ?? {}),
+        },
         extras: { ...(opcoes.extras ?? {}) },
       };
 

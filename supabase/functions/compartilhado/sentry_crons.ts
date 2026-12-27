@@ -2,17 +2,30 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { extrairConfiguracaoDsn } from "./relator_sentry.ts";
-import type {
-  InterfaceRelatorSentryCrons,
-  OpcoesCheckInSentry,
-  StatusCheckInSentry,
-} from "./sentry_crons_fake.ts";
 
-export type {
-  InterfaceRelatorSentryCrons,
-  OpcoesCheckInSentry,
-  StatusCheckInSentry,
-};
+/** Status suportados pelo protocolo Sentry Crons (`type: "check_in"`). */
+export type StatusCheckInSentry = "in_progress" | "ok" | "error";
+
+/** Parâmetros para envio de um check-in do Sentry Crons. */
+export interface OpcoesCheckInSentry {
+  dsn?: string;
+  monitorSlug: string;
+  checkInId: string;
+  status: StatusCheckInSentry;
+  ambiente?: string;
+  duracaoSegundos?: number;
+  expressaoCron?: string;
+  fetchFn?: typeof fetch;
+  timeoutMs?: number;
+  maxTentativas?: number;
+  esperarMs?: (ms: number) => Promise<void>;
+  registrarDiagnostico?: (mensagem: string) => void;
+}
+
+/** Contrato comum para clientes de Sentry Crons (produção e fake determinístico). */
+export interface InterfaceRelatorSentryCrons {
+  enviarCheckIn(opcoes: OpcoesCheckInSentry): Promise<boolean>;
+}
 
 export const TIMEOUT_SENTRY_CRONS_PADRAO_MS = 5_000;
 export const MAX_TENTATIVAS_SENTRY_CRONS_PADRAO = 3;

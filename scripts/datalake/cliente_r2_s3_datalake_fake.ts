@@ -13,20 +13,13 @@ import type {
   RequisicaoRemoverObjetoR2,
   RespostaPublicarObjetoR2,
   RespostaRemoverObjetoR2,
-} from "../../supabase/functions/atualizar-dados-dinamicos/publicador_r2_fake.ts";
+} from "../../supabase/functions/atualizar-dados-dinamicos/publicador_r2_sigv4.ts";
+import type {
+  InterfaceClienteR2DataLake,
+  ObjetoListadoR2,
+} from "./cliente_r2_s3_datalake.ts";
 
-/** Metadado leve retornado para cada chave listada via S3 `ListObjectsV2`. */
-export interface ObjetoListadoR2 {
-  chave: string;
-  tamanhoBytes: number;
-  modificadoEm: string;
-}
-
-/** Contrato completo de leitura, escrita, listagem e remoção no bucket privado do Data Lake R2. */
-export interface InterfaceClienteR2DataLake extends InterfacePublicadorR2 {
-  listarObjetos(bucket: string, prefixo: string): Promise<ObjetoListadoR2[]>;
-  baixarObjeto(bucket: string, chave: string): Promise<Uint8Array | null>;
-}
+export type { InterfaceClienteR2DataLake, ObjetoListadoR2 };
 
 /** Objeto armazenado internamente no `ClienteR2DataLakeFake`. */
 export interface ObjetoArmazenadoR2Fake {

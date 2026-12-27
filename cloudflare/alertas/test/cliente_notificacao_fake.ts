@@ -1,72 +1,90 @@
 // SPDX-License-Identifier: MPL-2.0
 // Copyright (C) 2026 Aresta Contributors
 
+import type {
+  AcaoIssueSentryGithub,
+  AcaoNtfy,
+  ComentarioIssueGithubRegistrado,
+  InterfaceClienteDiscord,
+  InterfaceClienteGithubApp,
+  InterfaceClienteNtfy,
+  InterfaceClienteResend,
+  InterfaceClienteSentry,
+  InterfaceClienteWaha,
+  InterfaceFilaRetentativas,
+  ItemFilaRetentativa,
+  OpcoesAtualizarStatusSentry,
+  OpcoesCriarIssueGithub,
+  OpcoesEnvioDiscord,
+  OpcoesEnvioNtfy,
+  OpcoesEnvioResend,
+  OpcoesEnvioWaha,
+  OpcoesFecharIssuesOperacionais,
+  OpcoesListarIssuesAbertasSentry,
+  OpcoesObterEventoRecenteSentry,
+  OpcoesObterStepsWorkflowGithub,
+  OpcoesRegistrarOuPromoverIssueSentry,
+  OpcoesSincronizarEstadoIssueGithub,
+  ResultadoAtualizarStatusSentry,
+  ResultadoCriarIssueGithub,
+  ResultadoEnvioDiscord,
+  ResultadoEnvioNtfy,
+  ResultadoEnvioResend,
+  ResultadoEnvioWaha,
+  ResultadoFecharIssuesOperacionais,
+  ResultadoListarIssuesAbertasSentry,
+  ResultadoObterEventoRecenteSentry,
+  ResultadoObterStepsWorkflowGithub,
+  ResultadoRegistrarOuPromoverIssueSentry,
+  ResultadoSincronizarEstadoIssueGithub,
+} from "../src/tipos.ts";
+export type {
+  AcaoIssueSentryGithub,
+  AcaoNtfy,
+  ComentarioIssueGithubRegistrado,
+  InterfaceClienteDiscord,
+  InterfaceClienteGithubApp,
+  InterfaceClienteNtfy,
+  InterfaceClienteResend,
+  InterfaceClienteSentry,
+  InterfaceClienteWaha,
+  InterfaceFilaRetentativas,
+  ItemFilaRetentativa,
+  OpcoesAtualizarStatusSentry,
+  OpcoesCriarIssueGithub,
+  OpcoesEnvioDiscord,
+  OpcoesEnvioNtfy,
+  OpcoesEnvioResend,
+  OpcoesEnvioWaha,
+  OpcoesFecharIssuesOperacionais,
+  OpcoesListarIssuesAbertasSentry,
+  OpcoesObterEventoRecenteSentry,
+  OpcoesObterStepsWorkflowGithub,
+  OpcoesRegistrarOuPromoverIssueSentry,
+  OpcoesSincronizarEstadoIssueGithub,
+  ResultadoAtualizarStatusSentry,
+  ResultadoCriarIssueGithub,
+  ResultadoEnvioDiscord,
+  ResultadoEnvioNtfy,
+  ResultadoEnvioResend,
+  ResultadoEnvioWaha,
+  ResultadoFecharIssuesOperacionais,
+  ResultadoListarIssuesAbertasSentry,
+  ResultadoObterEventoRecenteSentry,
+  ResultadoObterStepsWorkflowGithub,
+  ResultadoRegistrarOuPromoverIssueSentry,
+  ResultadoSincronizarEstadoIssueGithub,
+};
+import type { InterfaceRepositorioIssuesCoordenador } from "../src/tipos.ts";
+
 import {
   avaliarPromocaoMonotonicaIssue,
   CategoriaCanalAlerta,
   ClassificacaoSentryCompleta,
-} from "./classificador_ambiente_sentry.ts";
+} from "../src/classificador_ambiente_sentry.ts";
 import {
-  InterfaceRepositorioIssuesCoordenador,
   selecionarIssueCanonicaElegivel,
-} from "./coordenador_alertas_do.ts";
-
-/**
- * Parâmetros para envio de mensagem em grupo do WhatsApp via WAHA (WhatsApp HTTP API).
- */
-export interface OpcoesEnvioWaha {
-  urlBase: string;
-  chaveApi: string;
-  chatId: string;
-  texto: string;
-  sessao?: string;
-  cfAccessClientId?: string;
-  cfAccessClientSecret?: string;
-}
-
-/**
- * Resultado da tentativa de envio via WAHA.
- */
-export interface ResultadoEnvioWaha {
-  sucesso: boolean;
-  statusHttp: number;
-  erro?: string;
-}
-
-/**
- * Contrato de fronteira para o cliente WAHA (WhatsApp HTTP API).
- */
-export interface InterfaceClienteWaha {
-  enviarMensagemGrupo(opcoes: OpcoesEnvioWaha): Promise<ResultadoEnvioWaha>;
-}
-
-/**
- * Parâmetros para envio de e-mail de contingência (fallback) via Resend.
- */
-export interface OpcoesEnvioResend {
-  chaveApi: string;
-  remetente: string;
-  destinatario: string;
-  assunto: string;
-  texto: string;
-  motivoFalhaWaha: string;
-}
-
-/**
- * Resultado da tentativa de envio de e-mail via Resend.
- */
-export interface ResultadoEnvioResend {
-  sucesso: boolean;
-  statusHttp: number;
-  idEmail?: string;
-}
-
-/**
- * Contrato de fronteira para o cliente de e-mail Resend.
- */
-export interface InterfaceClienteResend {
-  enviarEmailFallback(opcoes: OpcoesEnvioResend): Promise<ResultadoEnvioResend>;
-}
+} from "../src/coordenador_alertas_do.ts";
 
 /**
  * Implementação Fake determinística em memória do cliente WAHA para testes comportamentais.
@@ -147,32 +165,6 @@ export class ClienteResendFake implements InterfaceClienteResend {
 }
 
 /**
- * Parâmetros para envio de mensagem em Webhook do Discord.
- */
-export interface OpcoesEnvioDiscord {
-  urlWebhook: string;
-  texto: string;
-  avatarUrl?: string;
-}
-
-/**
- * Resultado da tentativa de envio via Webhook do Discord.
- */
-export interface ResultadoEnvioDiscord {
-  sucesso: boolean;
-  statusHttp: number;
-  urlMensagem?: string;
-  erro?: string;
-}
-
-/**
- * Contrato de fronteira para o cliente Webhook do Discord.
- */
-export interface InterfaceClienteDiscord {
-  enviarMensagemWebhook(opcoes: OpcoesEnvioDiscord): Promise<ResultadoEnvioDiscord>;
-}
-
-/**
  * Implementação Fake determinística em memória do cliente Discord para testes comportamentais.
  */
 export class ClienteDiscordFake implements InterfaceClienteDiscord {
@@ -205,189 +197,6 @@ export class ClienteDiscordFake implements InterfaceClienteDiscord {
     this.statusFalha = 500;
     this.mensagemFalha = "Falha ao enviar webhook ao Discord";
   }
-}
-
-/**
- * Parâmetros para criação automática de Issue operacional no GitHub via GitHub App (`Aresta Climb Bot`).
- */
-export interface OpcoesCriarIssueGithub {
-  clientId: string;
-  privateKey: string;
-  installationId: string;
-  repositorio: string;
-  titulo: string;
-  corpo: string;
-  labels: string[];
-}
-
-/**
- * Resultado da tentativa de criação de Issue operacional no GitHub.
- */
-export interface ResultadoCriarIssueGithub {
-  sucesso: boolean;
-  statusHttp: number;
-  numeroIssue?: number;
-  urlIssue?: string;
-  comentarioAdicionado?: boolean;
-  erro?: string;
-}
-
-/**
- * Tipos de transição executados sobre uma Issue vinculada ao Sentry no GitHub.
- */
-export type AcaoIssueSentryGithub =
-  | "criada"
-  | "reaberta_e_promovida"
-  | "promovida_aberta"
-  | "reaberta_mantida"
-  | "comentada_aberta"
-  | "ignorada_duplicata_recente";
-
-/**
- * Parâmetros para criação, deduplicação por `ID_SENTRY` e promoção monotônica (*High-Water Mark*) no GitHub.
- */
-export interface OpcoesRegistrarOuPromoverIssueSentry {
-  clientId: string;
-  privateKey: string;
-  installationId: string;
-  classificacao: ClassificacaoSentryCompleta;
-  repositorioIssuesCoordenador?: InterfaceRepositorioIssuesCoordenador;
-  janelaSupressaoDuplicataMs?: number;
-}
-
-/**
- * Resultado do upsert / promoção monotônica de uma Issue vinculada ao Sentry no GitHub.
- */
-export interface ResultadoRegistrarOuPromoverIssueSentry {
-  sucesso: boolean;
-  statusHttp: number;
-  numeroIssue?: number;
-  urlIssue?: string;
-  acaoRealizada?: AcaoIssueSentryGithub;
-  houvePromocao?: boolean;
-  tituloFinal?: string;
-  labelsFinais?: string[];
-  canalAlertaEfetivo?: "incidentes_prod" | "bugs_pre_prod";
-  prioridadeNtfyEfetiva?: 2 | 3 | 4 | 5;
-  erro?: string;
-}
-
-/**
- * Representa um comentário de nova ocorrência ou promoção registrado em uma Issue existente no GitHub.
- */
-export interface ComentarioIssueGithubRegistrado {
-  repositorio: string;
-  numeroIssue: number;
-  corpo: string;
-}
-
-/**
- * Parâmetros para sincronização de estado (`open` / `closed`) de Issue no GitHub vinculada a uma Issue do Sentry.
- */
-export interface OpcoesSincronizarEstadoIssueGithub {
-  clientId: string;
-  privateKey: string;
-  installationId: string;
-  idIssueSentry: string;
-  novoEstado: "closed" | "open";
-  repositorioIssuesCoordenador?: InterfaceRepositorioIssuesCoordenador;
-}
-
-/**
- * Parâmetros para listagem fortemente consistente de Issues abertas vinculadas a um `ID_SENTRY`.
- */
-export interface OpcoesListarIssuesAbertasSentry {
-  clientId: string;
-  privateKey: string;
-  installationId: string;
-  repositorio: string;
-  idIssueSentry: string;
-}
-
-/**
- * Resultado da listagem de Issues abertas vinculadas a um `ID_SENTRY` no repositório.
- */
-export interface ResultadoListarIssuesAbertasSentry {
-  sucesso: boolean;
-  statusHttp: number;
-  numerosIssuesAbertas: number[];
-  erro?: string;
-}
-
-/**
- * Resultado da sincronização de estado de Issue no GitHub.
- */
-export interface ResultadoSincronizarEstadoIssueGithub {
-  sucesso: boolean;
-  statusHttp: number;
-  issuesAtualizadas: number;
-  issuesEncontradas: number;
-  erro?: string;
-}
-
-/**
- * Parâmetros para consulta de steps que falharam em uma execução de workflow (`workflow_run`) no GitHub Actions.
- */
-export interface OpcoesObterStepsWorkflowGithub {
-  clientId: string;
-  privateKey: string;
-  installationId: string;
-  repositorio: string;
-  runId: number | string;
-}
-
-/**
- * Resultado da consulta de steps que falharam em um `workflow_run`.
- */
-export interface ResultadoObterStepsWorkflowGithub {
-  sucesso: boolean;
-  statusHttp: number;
-  nomesStepsFalhos: string[];
-  erro?: string;
-}
-
-/**
- * Parâmetros para encerramento automático de Issues operacionais (CI/CD e Deploy) quando o pipeline volta a passar.
- */
-export interface OpcoesFecharIssuesOperacionais {
-  clientId: string;
-  privateKey: string;
-  installationId: string;
-  repositorio: string;
-  titulosAlvo: string[];
-  comentarioResolucao: string;
-}
-
-/**
- * Resultado do encerramento automático de Issues operacionais resolvidas no GitHub.
- */
-export interface ResultadoFecharIssuesOperacionais {
-  sucesso: boolean;
-  statusHttp: number;
-  issuesFechadas: number;
-  erro?: string;
-}
-
-/**
- * Contrato de fronteira para o cliente do GitHub App (`Aresta Climb Bot`).
- */
-export interface InterfaceClienteGithubApp {
-  criarIssueEmergencia(opcoes: OpcoesCriarIssueGithub): Promise<ResultadoCriarIssueGithub>;
-  registrarOuPromoverIssueSentry(
-    opcoes: OpcoesRegistrarOuPromoverIssueSentry,
-  ): Promise<ResultadoRegistrarOuPromoverIssueSentry>;
-  sincronizarEstadoIssuePorIdSentry(
-    opcoes: OpcoesSincronizarEstadoIssueGithub,
-  ): Promise<ResultadoSincronizarEstadoIssueGithub>;
-  listarIssuesAbertasPorIdSentry?(
-    opcoes: OpcoesListarIssuesAbertasSentry,
-  ): Promise<ResultadoListarIssuesAbertasSentry>;
-  obterStepsFalhosWorkflowRun?(
-    opcoes: OpcoesObterStepsWorkflowGithub,
-  ): Promise<ResultadoObterStepsWorkflowGithub>;
-  fecharIssuesOperacionaisResolvidas?(
-    opcoes: OpcoesFecharIssuesOperacionais,
-  ): Promise<ResultadoFecharIssuesOperacionais>;
 }
 
 interface IssueSimuladaMemoria extends OpcoesCriarIssueGithub {
@@ -696,8 +505,8 @@ export class ClienteGithubAppFake implements InterfaceClienteGithubApp {
     return {
       sucesso: true,
       statusHttp: 200,
-      issuesAtualizadas: 1,
-      issuesEncontradas: 1,
+      issuesAtualizadas: 0,
+      issuesEncontradas: 0,
     };
   }
 
@@ -828,52 +637,6 @@ export class ClienteGithubAppFake implements InterfaceClienteGithubApp {
 }
 
 /**
- * Parâmetros para atualização de status (`resolved` / `unresolved`) de uma Issue na API do Sentry.
- */
-export interface OpcoesAtualizarStatusSentry {
-  tokenApi: string;
-  idIssueSentry: string;
-  novoStatus: "resolved" | "unresolved";
-}
-
-/**
- * Resultado da tentativa de atualização de status de Issue no Sentry.
- */
-export interface ResultadoAtualizarStatusSentry {
-  sucesso: boolean;
-  statusHttp: number;
-  erro?: string;
-}
-
-/**
- * Parâmetros para busca do evento mais recente de uma Issue na API do Sentry.
- */
-export interface OpcoesObterEventoRecenteSentry {
-  tokenApi: string;
-  idIssueSentry: string;
-}
-
-/**
- * Resultado da busca do evento mais recente de uma Issue no Sentry.
- */
-export interface ResultadoObterEventoRecenteSentry {
-  sucesso: boolean;
-  statusHttp: number;
-  evento?: Record<string, any>;
-  erro?: string;
-}
-
-/**
- * Contrato de fronteira para o cliente de API do Sentry.
- */
-export interface InterfaceClienteSentry {
-  atualizarStatusIssue(opcoes: OpcoesAtualizarStatusSentry): Promise<ResultadoAtualizarStatusSentry>;
-  obterEventoMaisRecenteIssue(
-    opcoes: OpcoesObterEventoRecenteSentry,
-  ): Promise<ResultadoObterEventoRecenteSentry>;
-}
-
-/**
  * Implementação Fake determinística em memória do cliente Sentry para testes comportamentais.
  */
 export class ClienteSentryFake implements InterfaceClienteSentry {
@@ -920,11 +683,18 @@ export class ClienteSentryFake implements InterfaceClienteSentry {
 
     this.consultasEventoRecente.push({ ...opcoes });
     const encontrado = this.eventosPorIssueId.get(String(opcoes.idIssueSentry));
+    if (!encontrado) {
+      return {
+        sucesso: false,
+        statusHttp: 404,
+        erro: "Issue não encontrada no Sentry",
+      };
+    }
 
     return {
       sucesso: true,
       statusHttp: 200,
-      evento: encontrado ? structuredClone(encontrado) : undefined,
+      evento: structuredClone(encontrado),
     };
   }
 
@@ -936,47 +706,6 @@ export class ClienteSentryFake implements InterfaceClienteSentry {
     this.statusFalha = 500;
     this.mensagemFalha = "API do Sentry indisponível";
   }
-}
-
-/**
- * Ação clicável (botão) em uma notificação push do `ntfy`.
- */
-export interface AcaoNtfy {
-  action: "view";
-  label: string;
-  url: string;
-}
-
-/**
- * Parâmetros para envio de notificação push móvel via `ntfy`.
- */
-export interface OpcoesEnvioNtfy {
-  urlBase: string;
-  topico: string;
-  titulo: string;
-  mensagem: string;
-  prioridade: 1 | 2 | 3 | 4 | 5;
-  tags?: string[];
-  iconeUrl?: string;
-  urlClique?: string;
-  acoes?: AcaoNtfy[];
-  tokenApi?: string;
-}
-
-/**
- * Resultado da tentativa de envio via `ntfy`.
- */
-export interface ResultadoEnvioNtfy {
-  sucesso: boolean;
-  statusHttp: number;
-  erro?: string;
-}
-
-/**
- * Contrato de fronteira para o cliente de notificações push `ntfy`.
- */
-export interface InterfaceClienteNtfy {
-  enviarNotificacaoPush(opcoes: OpcoesEnvioNtfy): Promise<ResultadoEnvioNtfy>;
 }
 
 /**
@@ -1011,38 +740,6 @@ export class ClienteNtfyFake implements InterfaceClienteNtfy {
     this.statusFalha = 502;
     this.mensagemFalha = "Servidor ntfy indisponível";
   }
-}
-
-/**
- * Representa uma tarefa pendente de retentativa (criação/promoção de Issue no GitHub, envio ao Discord ou envio ao ntfy).
- */
-export interface ItemFilaRetentativa {
-  id: string;
-  tipo: "criar_issue_emergencia" | "enviar_notificacao_discord" | "enviar_notificacao_ntfy";
-  criadoEmIso: string;
-  tentativas: number;
-  dadosIssue?: {
-    repositorio: string;
-    titulo: string;
-    corpo: string;
-    labels: string[];
-    textoAlertaBase: string;
-    classificacaoSentry?: ClassificacaoSentryCompleta;
-  };
-  dadosDiscord?: {
-    categoria: CategoriaCanalAlerta;
-    texto: string;
-  };
-  dadosNtfy?: OpcoesEnvioNtfy;
-}
-
-/**
- * Contrato de fronteira para a fila persistente de retentativas.
- */
-export interface InterfaceFilaRetentativas {
-  enfileirar(item: ItemFilaRetentativa): Promise<void>;
-  listarPendentes(): Promise<ItemFilaRetentativa[]>;
-  remover(id: string): Promise<void>;
 }
 
 /**

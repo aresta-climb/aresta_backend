@@ -1,17 +1,49 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
 // SPDX-License-Identifier: MPL-2.0
 
-import type {
-  InterfaceClienteSentryVm,
-  OpcoesCheckInSentryVm,
-  OpcoesEventoSentryVm,
-} from "./cliente_sentry_vm_fake.ts";
+/** Níveis de severidade suportados pelo cliente Sentry da VM de serviços GCP. */
+export type NivelAlertaSentryVm = "warning" | "error" | "fatal";
 
-export type {
-  InterfaceClienteSentryVm,
-  OpcoesCheckInSentryVm,
-  OpcoesEventoSentryVm,
-};
+/** Status suportados pelo protocolo Sentry Crons (`type: "check_in"`). */
+export type StatusCheckInSentryVm = "in_progress" | "ok" | "error";
+
+/** Opções para envio de evento de erro/alerta ao Sentry Envelope API. */
+export interface OpcoesEventoSentryVm {
+  dsn?: string;
+  servico: string;
+  ambiente?: string;
+  nivel?: NivelAlertaSentryVm;
+  fingerprint?: string[];
+  tags?: Record<string, string>;
+  extras?: Record<string, unknown>;
+  fetchFn?: typeof fetch;
+  timeoutMs?: number;
+  maxTentativas?: number;
+  esperarMs?: (ms: number) => Promise<void>;
+  registrarDiagnostico?: (mensagem: string) => void;
+}
+
+/** Opções para envio de check-in periódico ao Sentry Crons. */
+export interface OpcoesCheckInSentryVm {
+  dsn?: string;
+  monitorSlug: string;
+  checkInId: string;
+  status: StatusCheckInSentryVm;
+  ambiente?: string;
+  duracaoSegundos?: number;
+  expressaoCron?: string;
+  fetchFn?: typeof fetch;
+  timeoutMs?: number;
+  maxTentativas?: number;
+  esperarMs?: (ms: number) => Promise<void>;
+  registrarDiagnostico?: (mensagem: string) => void;
+}
+
+/** Contrato comum entre o cliente HTTP de produção e o fake determinístico de testes. */
+export interface InterfaceClienteSentryVm {
+  enviarEvento(erro: unknown, opcoes: OpcoesEventoSentryVm): Promise<boolean>;
+  enviarCheckIn(opcoes: OpcoesCheckInSentryVm): Promise<boolean>;
+}
 
 export const TIMEOUT_SENTRY_VM_PADRAO_MS = 5_000;
 export const MAX_TENTATIVAS_SENTRY_VM_PADRAO = 3;

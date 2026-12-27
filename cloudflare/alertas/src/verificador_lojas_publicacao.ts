@@ -6,7 +6,7 @@ import {
   OpcoesVerificarBuildProducaoLoja,
   PlataformaLojaMobile,
   ResultadoVerificacaoLoja,
-} from "./verificador_lojas_publicacao_fake.ts";
+} from "./tipos.ts";
 
 /**
  * Subconjunto compatível do Cloudflare KV para cache de faixas de produção das lojas.

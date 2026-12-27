@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
 // SPDX-License-Identifier: MPL-2.0
 
-import { BucketR2Fixalog } from "./fakes/ambiente_fixalog_fake.ts";
+import { BucketR2Fixalog } from "./tipos.ts";
 
 /**
  * Metadados de deslocamento de um arquivo empacotado dentro do container ZIP/EPUB 3.

@@ -3,7 +3,11 @@
 
 import { expect } from "jsr:@std/expect";
 import { GerenciadorSessao } from "../src/gerenciador_sessao.ts";
-import worker, { gerenciador, sanitizarEventoSentryPrevia } from "../src/index.ts";
+import worker, {
+  gerenciador,
+  sanitizarEventoSentryPrevia,
+  SessaoDurableObject,
+} from "../src/index.ts";
 import { registrarInicioSessao, registrarFimSessao, obterQuantidadeSessoesAtivasBanco } from "../src/cliente_auditoria_supabase.ts";
 import { validarTokenJwt, decodificarPayloadJwt, extrairJwtDeCabecalho } from "../src/validador_jwt.ts";
 
@@ -235,7 +239,7 @@ Deno.test("Cliente Auditoria Supabase - deve registrar início e fim de sessão 
     },
     {
       SUPABASE_URL: "https://mock.supabase.co",
-      SUPABASE_SERVICE_ROLE_KEY: "mock_secret_key",
+      SUPABASE_SECRET_KEY: "mock_secret_key",
       executarFetch: mockFetch,
     },
   );
@@ -254,7 +258,7 @@ Deno.test("Cliente Auditoria Supabase - deve registrar início e fim de sessão 
     },
     {
       SUPABASE_URL: "https://mock.supabase.co",
-      SUPABASE_SERVICE_ROLE_KEY: "mock_secret_key",
+      SUPABASE_SECRET_KEY: "mock_secret_key",
       executarFetch: mockFetch,
     },
   );
@@ -752,7 +756,7 @@ Deno.test("Cliente Auditoria Supabase - cenários de erro e encerramento", async
     urlPrevia: "https://previa.arestaclimb.com/cod1",
   }, {
     SUPABASE_URL: "https://mock.supabase.co",
-    SUPABASE_SERVICE_ROLE_KEY: "key",
+    SUPABASE_SECRET_KEY: "key",
     executarFetch: async () => { throw new Error("Erro"); },
   });
   expect(erroFetchInicio).toBeNull();
@@ -764,7 +768,7 @@ Deno.test("Cliente Auditoria Supabase - cenários de erro e encerramento", async
     motivoEncerramento: "normal",
   }, {
     SUPABASE_URL: "https://mock.supabase.co",
-    SUPABASE_SERVICE_ROLE_KEY: "key",
+    SUPABASE_SECRET_KEY: "key",
     executarFetch: async () => new Response("Erro interno", { status: 500 }),
   });
   expect(fim500).toBe(false);
@@ -775,7 +779,7 @@ Deno.test("Cliente Auditoria Supabase - cenários de erro e encerramento", async
 
   const contagemHead = await obterQuantidadeSessoesAtivasBanco({
     SUPABASE_URL: "https://mock.supabase.co",
-    SUPABASE_SERVICE_ROLE_KEY: "key",
+    SUPABASE_SECRET_KEY: "key",
     executarFetch: async () => new Response(null, {
       status: 200,
       headers: { "content-range": "0-2/3" },
@@ -785,7 +789,7 @@ Deno.test("Cliente Auditoria Supabase - cenários de erro e encerramento", async
 
   const contagemGet = await obterQuantidadeSessoesAtivasBanco({
     SUPABASE_URL: "https://mock.supabase.co",
-    SUPABASE_SERVICE_ROLE_KEY: "key",
+    SUPABASE_SECRET_KEY: "key",
     executarFetch: async () => new Response(JSON.stringify([{ id: 1 }, { id: 2 }]), {
       status: 200,
     }),
@@ -799,7 +803,7 @@ Deno.test("Worker HTTP - /health deve consultar Supabase quando memória do isol
   const res = await worker.fetch(req, {
     gerenciadorPersonalizado: gmVazio,
     SUPABASE_URL: "https://mock.supabase.co",
-    SUPABASE_SERVICE_ROLE_KEY: "key",
+    SUPABASE_SECRET_KEY: "key",
     executarFetch: async () => new Response(null, {
       status: 200,
       headers: { "content-range": "*/4" },
@@ -1499,6 +1503,96 @@ Deno.test("Segurança Prévia - rejeita códigos inválidos antes de instanciar 
   expect(eventoSanitizado.request.url).not.toContain("tic_secreto");
   expect(eventoSanitizado.request.query_string).not.toContain("jwt_secreto");
   expect(eventoSanitizado.request.query_string).not.toContain("tic_secreto");
+});
+
+Deno.test("Validador JWT e Auditoria P0 - rejeita banned_until futuro, propaga this.env em aoEncerrarSessao do DO e anexa AbortSignal", async () => {
+  const payloadB64 = btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 }));
+  const token = `hdr.${payloadB64}.sig`;
+
+  // 1. Rejeita usuário banido (banned_until no futuro) e envia AbortSignal
+  let signalJwt: AbortSignal | null | undefined;
+  const usuarioBanido = await validarTokenJwt(token, {
+    SUPABASE_URL: "https://fake.supabase.co",
+    SUPABASE_PUBLISHABLE_KEY: "sb_publishable_teste",
+    executarFetch: (_url, init) => {
+      signalJwt = init?.signal;
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            id: "usr_ban",
+            email: "banido@arestaclimb.com",
+            banned_until: new Date(Date.now() + 60_000).toISOString(),
+          }),
+          { status: 200 },
+        ),
+      );
+    },
+  });
+  expect(usuarioBanido).toBeNull();
+  expect(signalJwt instanceof AbortSignal).toBe(true);
+
+  // 2. Aceita usuário com banned_until no passado
+  const usuarioDesbanido = await validarTokenJwt(token, {
+    SUPABASE_URL: "https://fake.supabase.co",
+    SUPABASE_PUBLISHABLE_KEY: "sb_publishable_teste",
+    executarFetch: () =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            id: "usr_ok",
+            email: "ok@arestaclimb.com",
+            banned_until: new Date(Date.now() - 60_000).toISOString(),
+          }),
+          { status: 200 },
+        ),
+      ),
+  });
+  expect(usuarioDesbanido?.idUsuario).toBe("usr_ok");
+
+  // 3. SessaoDurableObject repassa this.env ao registrarFimSessao no aoEncerrarSessao
+  let chamadaAuditoriaFim: { url: string; apikey: string | null; signal: unknown } | null = null;
+  const doInstancia = new SessaoDurableObject(
+    { storage: { delete: () => Promise.resolve(), put: () => Promise.resolve(), get: () => Promise.resolve(null) } },
+    {
+      SUPABASE_URL: "https://fake.supabase.co",
+      SUPABASE_SECRET_KEY: "sb_secret_do_teste",
+      executarFetch: (url: string | URL | Request, init?: RequestInit) => {
+        const headers = new Headers(init?.headers);
+        chamadaAuditoriaFim = {
+          url: String(url),
+          apikey: headers.get("apikey"),
+          signal: init?.signal,
+        };
+        return Promise.resolve(new Response(null, { status: 204 }));
+      },
+    },
+  );
+  const sessaoDo = doInstancia.gerenciador.criarSessao("usr_1", "u@aresta.com");
+  doInstancia.gerenciador.removerSessao(sessaoDo.codigo, 1000, "encerramento_teste");
+  await new Promise((r) => setTimeout(r, 10));
+  expect(chamadaAuditoriaFim).not.toBeNull();
+  expect((chamadaAuditoriaFim as any).url).toContain("/rest/v1/auditoria_sessoes_previa");
+  expect((chamadaAuditoriaFim as any).apikey).toBe("sb_secret_do_teste");
+  expect((chamadaAuditoriaFim as any).signal instanceof AbortSignal).toBe(true);
+
+  // 4. Proxy /resumo/pr e /pr.../... anexa AbortSignal.timeout
+  const sinaisServing: unknown[] = [];
+  const fetchServingTeste: typeof fetch = (_url, init) => {
+    sinaisServing.push(init?.signal);
+    return Promise.resolve(new Response("<html>ok</html>", { status: 200 }));
+  };
+  const resResumo = await worker.fetch(
+    new Request("https://previa.arestaclimb.com/resumo/pr000042"),
+    { executarFetchServing: fetchServingTeste },
+  );
+  expect(resResumo.status).toBe(200);
+  const resArtefato = await worker.fetch(
+    new Request("https://previa.arestaclimb.com/pr000042/indice.binarypb"),
+    { executarFetchServing: fetchServingTeste },
+  );
+  expect(resArtefato.status).toBe(200);
+  expect(sinaisServing.length).toBe(2);
+  expect(sinaisServing.every((s) => s instanceof AbortSignal)).toBe(true);
 });
 
 

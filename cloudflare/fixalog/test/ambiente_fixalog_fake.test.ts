@@ -7,6 +7,7 @@ import {
 } from "@std/assert";
 import {
   AmbienteFixalogFake,
+  construirMp4ComAtomosStssTeste,
   construirTokensAssinadosTeste,
   converterP1363ParaAsn1DerTeste,
 } from "./ambiente_fixalog_fake.ts";
@@ -284,4 +285,33 @@ Deno.test("AmbienteFixalogFake: serve JWKS reais, autentica /auth/v1/user e gera
   assertEquals(der[0], 0x30);
   const sigB64 = await tokens.assinarSignedInfoXml("<SignedInfo/>", "der");
   assertEquals(sigB64.length > 20, true);
+
+  const resAlerta = await env.fetchExterno(env.ALERTA_URL, { method: "POST" });
+  assertEquals(resAlerta.status, 200);
+  env.statusWebhookAlerta = 502;
+  const resAlertaFalha = await env.fetchExterno(env.ALERTA_URL, { method: "POST" });
+  assertEquals(resAlertaFalha.status, 502);
+  env.erroRedeWebhookAlerta = true;
+  await assertRejects(
+    () => env.fetchExterno(env.ALERTA_URL, { method: "POST" }),
+    Error,
+    "Falha de rede simulada",
+  );
+  env.erroRedeWebhookAlerta = false;
+  env.statusWebhookAlerta = 200;
+
+  const resSentry = await env.fetchExterno(
+    "https://o1.ingest.us.sentry.io/api/4512313384239104/envelope/",
+    { method: "POST" },
+  );
+  assertEquals(resSentry.status, 200);
+
+  await assertRejects(
+    () => env.fetchExterno("https://desconhecido.invalido/rota"),
+    Error,
+    "URL não registrada no fake",
+  );
+
+  const mp4 = construirMp4ComAtomosStssTeste([1, 301]);
+  assertEquals(mp4.byteLength > 256, true);
 });

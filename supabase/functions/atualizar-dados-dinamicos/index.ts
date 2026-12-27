@@ -137,7 +137,7 @@ import {
   publicarComunidadePicosPendentes,
   type ResultadoPublicacaoComunidade,
 } from "./publicador_comunidade_dinamico.ts";
-import type { InterfacePublicadorR2 } from "./publicador_r2_fake.ts";
+import type { InterfacePublicadorR2 } from "./publicador_r2_sigv4.ts";
 import { PublicadorR2SigV4 } from "./publicador_r2_sigv4.ts";
 import {
   atualizarBackoffAposFalha,

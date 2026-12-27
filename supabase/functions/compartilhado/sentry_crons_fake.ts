@@ -1,24 +1,18 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
 // SPDX-License-Identifier: MPL-2.0
 
-/** Status suportados pelo protocolo Sentry Crons (`type: "check_in"`). */
-export type StatusCheckInSentry = "in_progress" | "ok" | "error";
+import { extrairConfiguracaoDsn } from "./relator_sentry.ts";
+import type {
+  InterfaceRelatorSentryCrons,
+  OpcoesCheckInSentry,
+  StatusCheckInSentry,
+} from "./sentry_crons.ts";
 
-/** Parâmetros para envio de um check-in do Sentry Crons. */
-export interface OpcoesCheckInSentry {
-  dsn?: string;
-  monitorSlug: string;
-  checkInId: string;
-  status: StatusCheckInSentry;
-  ambiente?: string;
-  duracaoSegundos?: number;
-  expressaoCron?: string;
-  fetchFn?: typeof fetch;
-  timeoutMs?: number;
-  maxTentativas?: number;
-  esperarMs?: (ms: number) => Promise<void>;
-  registrarDiagnostico?: (mensagem: string) => void;
-}
+export type {
+  InterfaceRelatorSentryCrons,
+  OpcoesCheckInSentry,
+  StatusCheckInSentry,
+};
 
 /** Registro capturado em memória para validação determinística em testes. */
 export interface CheckInCapturadoSentry {
@@ -30,11 +24,6 @@ export interface CheckInCapturadoSentry {
   expressaoCron?: string;
 }
 
-/** Contrato comum para clientes de Sentry Crons (produção e fake determinístico). */
-export interface InterfaceRelatorSentryCrons {
-  enviarCheckIn(opcoes: OpcoesCheckInSentry): Promise<boolean>;
-}
-
 /**
  * Biblioteca Fake determinística em memória para validar check-ins do Sentry Crons
  * sem realizar requisições externas.
@@ -44,8 +33,7 @@ export class RelatorSentryCronsFake implements InterfaceRelatorSentryCrons {
   public simularFalhaRede = false;
 
   public enviarCheckIn(opcoes: OpcoesCheckInSentry): Promise<boolean> {
-    const dsn = opcoes.dsn?.trim() ?? "";
-    if (!dsn || this.simularFalhaRede) {
+    if (!extrairConfiguracaoDsn(opcoes.dsn) || this.simularFalhaRede) {
       return Promise.resolve(false);
     }
 

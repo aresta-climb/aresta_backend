@@ -16,18 +16,18 @@ import {
   ClienteSentryFake,
   ClienteWahaFake,
   FilaRetentativasFake,
-} from "../src/cliente_notificacao_fake.ts";
+} from "./cliente_notificacao_fake.ts";
 import {
   EstadoDurableObjectSqlFake,
   NamespaceCoordenadorAlertasFake,
-} from "../src/coordenador_alertas_fake.ts";
+} from "./coordenador_alertas_fake.ts";
 import { RepositorioIssuesCoordenadorSql } from "../src/coordenador_alertas_do.ts";
 import {
   URL_ICONE_BUGS_PRE_PROD,
   URL_ICONE_COMUNIDADE_PRS,
   URL_ICONE_INCIDENTES_PROD,
 } from "../src/icones_alertas_webp.ts";
-import { VerificadorLojasPublicacaoFake } from "../src/verificador_lojas_publicacao_fake.ts";
+import { VerificadorLojasPublicacaoFake } from "./verificador_lojas_publicacao_fake.ts";
 import worker, {
   AmbienteAlertas,
   assinarHmacSha256Hex,
@@ -494,8 +494,8 @@ Deno.test("alertas-worker: promove monotonicamente issue fechada ou aberta de DE
         title: "KeyError: 'via_esportiva'",
         level: "error",
         release: "aresta-editor@0.6.11-dev",
+        url: "https://sentry.io/api/0/projects/aresta-climb/aresta-editor/events/5550/",
         web_url: "https://aresta-climb.sentry.io/issues/5550/",
-        tags: [["service", "aresta-editor"]],
       },
     },
   });
@@ -1517,8 +1517,9 @@ Deno.test("Clientes HTTP reais (Discord, ntfy, WAHA, Resend, Sentry e GitHub App
         title: "Bug escalavel",
         level: "error",
         release: "aresta-editor@0.6.10",
+        url: "https://sentry.io/api/0/projects/aresta-climb/aresta-editor/events/8800/",
         web_url: "https://aresta-climb.sentry.io/issues/8800/",
-        tags: [["service", "aresta-editor"], ["canal", "producao"]],
+        tags: [["canal", "producao"]],
       },
     },
   });
@@ -1552,31 +1553,28 @@ Deno.test("Clientes HTTP reais (Discord, ntfy, WAHA, Resend, Sentry e GitHub App
   );
   assertEquals(discordFakeBorda.mensagensEnviadas.at(-1)?.urlWebhook, envBorda.DISCORD_WEBHOOK_COMUNIDADE_URL);
 
-  const fetchOriginal = globalThis.fetch;
-  try {
-    globalThis.fetch = async () => new Response(JSON.stringify({ token: "t", items: [] }), { status: 200 });
-    const envRealDefault: AmbienteAlertas = {
-      SENTRY_WEBHOOK_SECRET: "seg",
-      GITHUB_WEBHOOK_SECRET: "gh",
-      RESEND_API_KEY: "re",
-      ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID: "Iv1.1",
-      ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY: pemPkcs8,
-      ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID: "1",
-    };
-    const rawClose = JSON.stringify({ action: "resolved", data: { issue: { id: "99" } } });
-    const sigClose = await assinarHmacSha256Hex("seg", rawClose);
-    const resDef = await worker.fetch(
-      new Request("https://alertas.arestaclimb.com/webhook/sentry", {
-        method: "POST",
-        headers: { "sentry-hook-signature": sigClose, "sentry-hook-resource": "issue" },
-        body: rawClose,
-      }),
-      envRealDefault,
-    );
-    assertEquals(resDef.status, 200);
-  } finally {
-    globalThis.fetch = fetchOriginal;
-  }
+  const fetchDeterministico: typeof fetch = () =>
+    Promise.resolve(new Response(JSON.stringify({ token: "t", items: [] }), { status: 200 }));
+  const envRealDefault: AmbienteAlertas = {
+    SENTRY_WEBHOOK_SECRET: "seg",
+    GITHUB_WEBHOOK_SECRET: "gh",
+    RESEND_API_KEY: "re",
+    ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID: "Iv1.1",
+    ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY: pemPkcs8,
+    ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID: "1",
+    fetchFn: fetchDeterministico,
+  };
+  const rawClose = JSON.stringify({ action: "resolved", data: { issue: { id: "99" } } });
+  const sigClose = await assinarHmacSha256Hex("seg", rawClose);
+  const resDef = await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/sentry", {
+      method: "POST",
+      headers: { "sentry-hook-signature": sigClose, "sentry-hook-resource": "issue" },
+      body: rawClose,
+    }),
+    envRealDefault,
+  );
+  assertEquals(resDef.status, 200);
 });
 
 Deno.test("alertas-worker: ignora recusa legitima de governanca PEA em PR do aresta_db e fecha automaticamente alertas de CI/Deploy quando main volta a passar", async () => {
@@ -3553,4 +3551,120 @@ Deno.test("alertas-worker: workflow_run inclui display_title e event no alerta e
   const issue2 = githubFake.issuesCriadas[1];
   assertEquals(issue2.corpo.includes("**Execução:**"), false);
   assertEquals(issue2.corpo.includes("**Evento:**"), false);
+});
+
+Deno.test("alertas-worker: reporta ao Sentry quando acionamento do fallback Resend ocorre ou falha", async () => {
+  const discordFake = new ClienteDiscordFake();
+  discordFake.deveFalhar = true;
+  const resendFake = new ClienteResendFake();
+  const sentryFake = new RelatorSentryFake();
+
+  const env: AmbienteAlertas = {
+    DISCORD_WEBHOOK_EMERGENCIAS_URL: "https://discord.com/api/webhooks/1/emerg",
+    SENTRY_WEBHOOK_SECRET: "seg-sentry",
+    GITHUB_WEBHOOK_SECRET: "seg-github",
+    SENTRY_DSN: "https://chave@o1.ingest.sentry.io/99",
+    RESEND_API_KEY: "re_key",
+    ALERTAS_INTERNAL_TOKEN: "token-interno-seguro-teste-32bytes",
+    clienteDiscord: discordFake,
+    clienteResend: resendFake,
+    relatorSentry: sentryFake,
+  };
+
+  const payload = JSON.stringify({
+    origem: "fixalog-worker",
+    tipo_evento: "csam_detectado",
+    nivel: "fatal",
+    id_sessao: "sess_1",
+    versao: 1,
+    motivo: "Deteccao critica",
+  });
+
+  // 1. Resend entrega com sucesso -> reporta warning de contingencia no Sentry
+  const resWarning = await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/api/v1/alertas", {
+      method: "POST",
+      headers: { Authorization: "Bearer token-interno-seguro-teste-32bytes" },
+      body: payload,
+    }),
+    env,
+  );
+  assertEquals(resWarning.status, 200);
+  assertEquals(sentryFake.eventos.length, 1);
+  assertEquals(sentryFake.eventos[0].nivel, "warning");
+  assertEquals(sentryFake.eventos[0].tags.canal_contingencia, "resend");
+  assertEquals(sentryFake.eventos[0].tags.sucesso_resend, "true");
+
+  // 2. Resend tambem falha -> reporta error no Sentry
+  resendFake.deveFalhar = true;
+  const resErro = await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/api/v1/alertas", {
+      method: "POST",
+      headers: { Authorization: "Bearer token-interno-seguro-teste-32bytes" },
+      body: payload,
+    }),
+    env,
+  );
+  assertEquals(resErro.status, 200);
+  assertEquals(sentryFake.eventos.length, 2);
+  assertEquals(sentryFake.eventos[1].nivel, "error");
+  assertEquals(sentryFake.eventos[1].tags.sucesso_resend, "false");
+});
+
+Deno.test("alertas-worker: processarFilaRetentativas falha explicitamente quando Durable Object retorna HTTP nao-2xx", async () => {
+  const { classificarOcorrenciaSentry } = await import(
+    "../src/classificador_ambiente_sentry.ts"
+  );
+  const filaFake = new FilaRetentativasFake();
+  const githubFake = new ClienteGithubAppFake();
+  const clsDo = await classificarOcorrenciaSentry({
+    issue: {
+      id: "999111",
+      title: "Crash DO",
+      level: "fatal",
+      project: { slug: "aresta-app" },
+    },
+    evento: {
+      release: "app.escalada.croquis@1.0.0+1",
+      environment: "production",
+    },
+  });
+  await filaFake.enfileirar({
+    id: "retry-do-503",
+    criadoEmIso: "2026-12-27T00:00:00.000Z",
+    tentativas: 0,
+    tipo: "criar_issue_emergencia",
+    dadosIssue: {
+      repositorio: clsDo.repositorio,
+      titulo: clsDo.tituloIssue,
+      corpo: clsDo.corpoIssueMarkdown,
+      labels: clsDo.labels,
+      textoAlertaBase: clsDo.resumoAlertaTexto,
+      classificacaoSentry: clsDo,
+    },
+  });
+
+  const envComDoFalho: AmbienteAlertas = {
+    SENTRY_WEBHOOK_SECRET: "seg",
+    GITHUB_WEBHOOK_SECRET: "gh",
+    RESEND_API_KEY: "re",
+    ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID: "cid",
+    ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY: "pk",
+    ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID: "1",
+    filaRetentativas: filaFake,
+    clienteGithubApp: githubFake,
+    COORDENADOR_ALERTAS_DO: {
+      idFromName: (nome: string) => nome,
+      get: () => ({
+        fetch: () => Promise.resolve(new Response("erro interno DO", { status: 503 })),
+      }),
+    },
+  };
+
+  await assertRejects(
+    () => processarFilaRetentativas(envComDoFalho),
+    Error,
+    "HTTP 503",
+  );
+  assertEquals((await filaFake.listarPendentes()).length, 1);
 });

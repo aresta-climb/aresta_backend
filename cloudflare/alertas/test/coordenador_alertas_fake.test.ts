@@ -6,7 +6,7 @@ import {
   ArmazenamentoSqlFake,
   EstadoDurableObjectSqlFake,
   NamespaceCoordenadorAlertasFake,
-} from "../src/coordenador_alertas_fake.ts";
+} from "./coordenador_alertas_fake.ts";
 
 Deno.test("ArmazenamentoSqlFake: exige criacao da tabela, persiste/substitui/remove registros e simula falhas", () => {
   const sql = new ArmazenamentoSqlFake();

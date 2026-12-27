@@ -13,7 +13,7 @@ import {
 import {
   EstadoDurableObjectSqlFake,
   NamespaceCoordenadorAlertasFake,
-} from "../src/coordenador_alertas_fake.ts";
+} from "./coordenador_alertas_fake.ts";
 
 Deno.test("RepositorioIssuesCoordenadorSql: inicializa tabela, persiste, atualiza e remove registros canônicos", () => {
   const estado = new EstadoDurableObjectSqlFake();

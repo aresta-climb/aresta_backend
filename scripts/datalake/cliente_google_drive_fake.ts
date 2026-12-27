@@ -8,41 +8,19 @@
  */
 
 import { calcularSha256Hex } from "../../supabase/functions/atualizar-dados-dinamicos/publicador_r2_sigv4.ts";
+import {
+  type InterfaceClienteGoogleDrive,
+  type MetadadosArquivoDrive,
+  MIME_PASTA_GOOGLE_DRIVE,
+  type RequisicaoUploadDrive,
+} from "./cliente_google_drive.ts";
 
-export const MIME_PASTA_GOOGLE_DRIVE = "application/vnd.google-apps.folder";
-
-/** Metadados verificados devolvidos pela Google Drive API v3 (`fields=id,name,size,sha256Checksum`). */
-export interface MetadadosArquivoDrive {
-  id: string;
-  name: string;
-  tamanhoBytes: number;
-  sha256Checksum: string | null;
-}
-
-/** Parâmetros de upload resumable com verificação criptográfica obrigatória de SHA-256. */
-export interface RequisicaoUploadDrive {
-  pastaPaiId: string;
-  nomeArquivo: string;
-  contentType: string;
-  bytes: Uint8Array;
-  sha256Esperado: string;
-}
-
-/** Contrato da camada de persistência fria no Google Drive (OAuth 2.0 `drive.file`). */
-export interface InterfaceClienteGoogleDrive {
-  criarPastaRaiz(nomePasta: string): Promise<MetadadosArquivoDrive>;
-  garantirPasta(
-    pastaPaiId: string,
-    segmentosCaminho: ReadonlyArray<string>,
-  ): Promise<string>;
-  buscarArquivoPorNome(
-    pastaPaiId: string,
-    nomeArquivo: string,
-  ): Promise<MetadadosArquivoDrive | null>;
-  enviarArquivoResumable(
-    req: RequisicaoUploadDrive,
-  ): Promise<MetadadosArquivoDrive>;
-}
+export { MIME_PASTA_GOOGLE_DRIVE };
+export type {
+  InterfaceClienteGoogleDrive,
+  MetadadosArquivoDrive,
+  RequisicaoUploadDrive,
+};
 
 interface ItemDriveFake {
   id: string;

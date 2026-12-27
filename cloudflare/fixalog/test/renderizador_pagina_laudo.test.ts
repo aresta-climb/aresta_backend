@@ -13,7 +13,7 @@ import {
   SCRIPT_EM_ANALISE_LAUDO,
   SCRIPT_LAUDO_PUBLICO,
   serializarJsonLdSeguro,
-} from "./renderizador_pagina_laudo.ts";
+} from "../src/renderizador_pagina_laudo.ts";
 
 Deno.test("renderizador_pagina_laudo: reescreve caminhos de mídia e materiais e injeta barra de verificação criptográfica, meta tags OpenGraph e materiais anexos para impressão", () => {
   const xhtml = `<html><body>

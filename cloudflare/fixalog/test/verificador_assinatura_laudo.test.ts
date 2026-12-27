@@ -2,18 +2,18 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { assertEquals } from "@std/assert";
-import { construirZipEpubEmMemoria } from "./extrator_indice_epub.ts";
+import { construirZipEpubEmMemoria } from "../src/extrator_indice_epub.ts";
 import {
   AmbienteFixalogFake,
   construirTokensAssinadosTeste,
-} from "./fakes/ambiente_fixalog_fake.ts";
+} from "./ambiente_fixalog_fake.ts";
 import {
   calcularSha256Base64,
   extrairUsuarioJwtSupabase,
   validarAtestadoOidcOpenPubkey,
   validarTokenAppCheck,
   verificarAssinaturaEpubXmlDsig,
-} from "./verificador_assinatura_laudo.ts";
+} from "../src/verificador_assinatura_laudo.ts";
 
 Deno.test("verificador_assinatura_laudo: valida criptograficamente Firebase App Check (JWKS RS256 + exp + aud), JWT Supabase (/auth/v1/user) e atestado OIDC OpenPubkey (JWKS RS256 + aud)", async () => {
   const env = new AmbienteFixalogFake();

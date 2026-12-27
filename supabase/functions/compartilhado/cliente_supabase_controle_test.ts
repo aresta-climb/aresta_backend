@@ -133,8 +133,8 @@ Deno.test("cliente_supabase_controle: obterClienteSupabaseAdmin e extrairChaveSe
   Deno.env.set("SUPABASE_SECRET_KEYS", JSON.stringify({ default: "sb_secret_chave_json" }));
   assertEquals(typeof obterClienteSupabaseAdmin().from, "function");
 
-  Deno.env.set("SUPABASE_SECRET_KEYS", JSON.stringify({ service_role: "sb_secret_sr" }));
-  assertEquals(extrairChaveSecretaSupabase(), "sb_secret_sr");
+  Deno.env.set("SUPABASE_SECRET_KEYS", JSON.stringify({ service_role: "eyJ_legado" }));
+  assertEquals(extrairChaveSecretaSupabase(), "");
 
   Deno.env.set("SUPABASE_SECRET_KEYS", JSON.stringify({ custom: "sb_secret_custom" }));
   assertEquals(extrairChaveSecretaSupabase(), "sb_secret_custom");

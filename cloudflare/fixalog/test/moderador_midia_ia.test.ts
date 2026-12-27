@@ -5,16 +5,17 @@ import {
   assertEquals,
   assertRejects,
 } from "@std/assert";
-import { construirZipEpubEmMemoria } from "./extrator_indice_epub.ts";
-import { AmbienteFixalogFake } from "./fakes/ambiente_fixalog_fake.ts";
+import { construirZipEpubEmMemoria } from "../src/extrator_indice_epub.ts";
+import { AmbienteFixalogFake } from "./ambiente_fixalog_fake.ts";
 import {
   classificarRespostaModeracaoVision,
+  dispararAlertaSegurancaFixalog,
   executarModeracaoAssincronaLaudo,
   gerarTokenHmacCsamScan,
   gerarTokenHmacModeracaoInterna,
   verificarTokenHmacCsamScan,
   verificarTokenHmacModeracaoInterna,
-} from "./moderador_midia_ia.ts";
+} from "../src/moderador_midia_ia.ts";
 
 Deno.test("moderador_midia_ia: aprova fotos, poster e keyframes de vídeo (_kf_*s.jpg), aceita licença 5016 automaticamente e promove status para ativo", async () => {
   const env = new AmbienteFixalogFake();
@@ -356,44 +357,26 @@ Deno.test("moderador_midia_ia: em produção sem fetchExterno evita sub-requisi�
     { nome: "OEBPS/midias/foto_prod.webp", dados: new Uint8Array(600) },
   ]);
 
-  const fetchOriginal = globalThis.fetch;
-  try {
-    // No Cloudflare Workers, fetch() para a própria zona Worker-only retorna HTTP 522
-    globalThis.fetch = (async (input: string | URL | Request) => {
-      const url = typeof input === "string"
-        ? input
-        : input instanceof URL
-        ? input.toString()
-        : input.url;
-      if (url.startsWith("https://fixalog.app/")) {
-        return new Response("Origin Connection Time-out", { status: 522 });
-      }
-      return new Response(JSON.stringify({ ok: true }), { status: 200 });
-    }) as typeof fetch;
+  const resultado = await executarModeracaoAssincronaLaudo({
+    env,
+    idSessao: "sessao_prod_sem_loopback",
+    versao: 1,
+    userId: "usr_1",
+    epubBytes: epub,
+  });
 
-    const resultado = await executarModeracaoAssincronaLaudo({
-      env,
-      idSessao: "sessao_prod_sem_loopback",
-      versao: 1,
-      userId: "usr_1",
-      epubBytes: epub,
-    });
+  assertEquals(resultado.status, "ativo");
+  assertEquals(resultado.motivo, null);
+  assertEquals(resultado.totalImagensInspecionadas, 1);
 
-    assertEquals(resultado.status, "ativo");
-    assertEquals(resultado.motivo, null);
-    assertEquals(resultado.totalImagensInspecionadas, 1);
-
-    // Verifica que a imagem foi registrada no Cache de Borda da zona para inspeção CSAM
-    const chavesCache = Array.from(env.cacheBorda.entradas.keys());
-    assertEquals(
-      chavesCache.some((u) =>
-        u.includes("/__csam_scan/sessao_prod_sem_loopback/v1/OEBPS/midias/foto_prod.webp")
-      ),
-      true,
-    );
-  } finally {
-    globalThis.fetch = fetchOriginal;
-  }
+  // Verifica que a imagem foi registrada no Cache de Borda da zona para inspeção CSAM
+  const chavesCache = Array.from(env.cacheBorda.entradas.keys());
+  assertEquals(
+    chavesCache.some((u) =>
+      u.includes("/__csam_scan/sessao_prod_sem_loopback/v1/OEBPS/midias/foto_prod.webp")
+    ),
+    true,
+  );
 });
 
 Deno.test("moderador_midia_ia: não gera falso-positivo quando o modelo Llama 3.2 Vision responde SAFE citando ausência de S4/CSAM ou S12/NSFW", async () => {
@@ -627,4 +610,87 @@ Deno.test("moderador_midia_ia: processa em lotes curtos (maximoImagensPorExecuca
   assertEquals(lote3.status, "ativo");
   assertEquals(lote3.verificacaoConcluida, 7);
   assertEquals(lote3.verificacaoTotal, 7);
+});
+
+Deno.test("moderador_midia_ia: reporta ao Sentry quando webhook de alerta retorna HTTP 5xx ou falha de rede e aplica AbortSignal.timeout no scan CSAM", async () => {
+  const env = new AmbienteFixalogFake();
+  env.statusWebhookAlerta = 502;
+
+  await dispararAlertaSegurancaFixalog({
+    env,
+    idSessao: "sess_alerta_502",
+    versao: 1,
+    tipoEvento: "BLOQUEIO_CSAM_NSFW",
+    motivo: "UNSAFE_S12",
+  });
+
+  const envelopesSentryHttp = env.requisicoesExternas.filter((r) =>
+    r.url.includes(".sentry.io/api/")
+  );
+  // 1 envelope do evento principal + 1 envelope da falha HTTP 502 no webhook de alerta
+  assertEquals(envelopesSentryHttp.length, 2);
+  assertEquals(
+    String(envelopesSentryHttp[1].init?.body ?? "").includes("HTTP 502"),
+    true,
+  );
+
+  env.requisicoesExternas.length = 0;
+  env.erroRedeWebhookAlerta = true;
+  await dispararAlertaSegurancaFixalog({
+    env,
+    idSessao: "sess_alerta_rede",
+    versao: 2,
+    tipoEvento: "DENUNCIA_LAUDO",
+    motivo: "Conteudo improprio",
+  });
+
+  const envelopesSentryRede = env.requisicoesExternas.filter((r) =>
+    r.url.includes(".sentry.io/api/")
+  );
+  assertEquals(envelopesSentryRede.length, 2);
+  assertEquals(
+    String(envelopesSentryRede[1].init?.body ?? "").includes(
+      "Falha de rede simulada no webhook de alertas",
+    ),
+    true,
+  );
+
+  // Verifica que o scan CSAM envia AbortSignal via init.signal
+  env.requisicoesExternas.length = 0;
+  env.erroRedeWebhookAlerta = false;
+  env.statusWebhookAlerta = 200;
+  await env.DB.prepare(
+    "INSERT INTO versoes_laudo_fixalog VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  )
+    .bind(
+      "sess_signal_csam",
+      1,
+      "laudos/sess_signal_csam/v1.epub",
+      500,
+      "hash",
+      "fp",
+      "Renato",
+      "FEMERJ",
+      "{}",
+      "[]",
+      "em_analise",
+      null,
+      0,
+      1,
+      "2026-11-10T00:00:00Z",
+    )
+    .run();
+  const epub = construirZipEpubEmMemoria([
+    { nome: "OEBPS/midias/foto_1.webp", dados: new Uint8Array(600) },
+  ]);
+  const res = await executarModeracaoAssincronaLaudo({
+    env,
+    idSessao: "sess_signal_csam",
+    versao: 1,
+    userId: "usr_1",
+    epubBytes: epub,
+  });
+  assertEquals(res.status, "ativo");
+  const reqCsam = env.requisicoesExternas.find((r) => r.url.includes("/__csam_scan/"));
+  assertEquals(reqCsam?.init?.signal instanceof AbortSignal, true);
 });

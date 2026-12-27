@@ -10,6 +10,7 @@
 import {
   calcularSha256Hex,
   codificarCaminhoRfc3986,
+  type InterfacePublicadorR2,
   type OpcoesPublicadorR2SigV4,
   PublicadorR2SigV4,
   type RequisicaoPublicarObjetoR2,
@@ -18,12 +19,19 @@ import {
   type RespostaRemoverObjetoR2,
   TIMEOUT_R2_PADRAO_MS,
 } from "../../supabase/functions/atualizar-dados-dinamicos/publicador_r2_sigv4.ts";
-import type {
-  InterfaceClienteR2DataLake,
-  ObjetoListadoR2,
-} from "./cliente_r2_s3_datalake_fake.ts";
 
-export type { InterfaceClienteR2DataLake, ObjetoListadoR2 };
+/** Metadado leve retornado para cada chave listada via S3 `ListObjectsV2`. */
+export interface ObjetoListadoR2 {
+  chave: string;
+  tamanhoBytes: number;
+  modificadoEm: string;
+}
+
+/** Contrato completo de leitura, escrita, listagem e remoção no bucket privado do Data Lake R2. */
+export interface InterfaceClienteR2DataLake extends InterfacePublicadorR2 {
+  listarObjetos(bucket: string, prefixo: string): Promise<ObjetoListadoR2[]>;
+  baixarObjeto(bucket: string, chave: string): Promise<Uint8Array | null>;
+}
 
 const ENCODER_UTF8 = new TextEncoder();
 const REGIAO_R2 = "auto";

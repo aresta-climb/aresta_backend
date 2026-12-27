@@ -4,7 +4,7 @@
 import {
   InterfaceVerificadorLojasPublicacao,
   PlataformaLojaMobile,
-} from "./verificador_lojas_publicacao_fake.ts";
+} from "./tipos.ts";
 
 /**
  * Níveis canônicos de maturidade da origem de um erro do Sentry.

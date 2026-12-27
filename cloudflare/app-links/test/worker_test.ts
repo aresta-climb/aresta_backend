@@ -515,8 +515,12 @@ Deno.test("worker app-links: GET e HEAD /og/<id_slug>.webp (com ou sem ?v=) serv
 
 Deno.test("ClienteServingCdnHttp padrao e criarOpcoesSentry: instancia cliente HTTP por padrao quando env.clienteServing omitido e higieniza cabecalhos sensiveis", async () => {
   const banco = criarBancoComVia();
-  const fetchOriginal = globalThis.fetch;
-  globalThis.fetch = ((input: RequestInfo | URL): Promise<Response> => {
+  const sinaisRecebidos: unknown[] = [];
+  const fetchDeterministico: typeof fetch = (
+    input: RequestInfo | URL,
+    init?: RequestInit,
+  ): Promise<Response> => {
+    sinaisRecebidos.push(init?.signal);
     const url = String(input);
     if (url.endsWith("/indice.binarypb")) {
       return Promise.resolve(new Response(null, { status: 404 }));
@@ -527,21 +531,21 @@ Deno.test("ClienteServingCdnHttp padrao e criarOpcoesSentry: instancia cliente H
         headers: { "Content-Type": "image/webp" },
       })
     );
-  }) as typeof fetch;
-  try {
-    const resIndiceDefault = await processarRequisicao(
-      new Request("https://arestaclimb.com/croquis"),
-      { DB: banco }
-    );
-    assertEquals(resIndiceDefault.status, 200);
+  };
 
-    const resDefault = await processarRequisicao(
-      new Request("https://aresta.cc/og/br_mg_serra_do_cipo.webp")
-    );
-    assertEquals(resDefault.status, 200);
-  } finally {
-    globalThis.fetch = fetchOriginal;
-  }
+  const resIndiceDefault = await processarRequisicao(
+    new Request("https://arestaclimb.com/croquis"),
+    { DB: banco, fetchFn: fetchDeterministico }
+  );
+  assertEquals(resIndiceDefault.status, 200);
+
+  const resDefault = await processarRequisicao(
+    new Request("https://aresta.cc/og/br_mg_serra_do_cipo.webp"),
+    { fetchFn: fetchDeterministico }
+  );
+  assertEquals(resDefault.status, 200);
+  assertEquals(sinaisRecebidos.length >= 2, true);
+  assertEquals(sinaisRecebidos.every((s) => s instanceof AbortSignal), true);
 
   const opcoesSentry = criarOpcoesSentry({
     SENTRY_DSN: "https://pub@o1.ingest.sentry.io/1",

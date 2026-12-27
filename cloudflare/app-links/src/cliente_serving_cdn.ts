@@ -54,12 +54,15 @@ export function abreviarChecksumThumbnail(checksum: string): string | null {
   return limpo ? limpo.slice(0, 12) : null;
 }
 
+const TIMEOUT_HTTP_SERVING_CDN_MS = 10_000;
+
 function criarOpcoesFetchCdn(
   metodo: string,
   cacheTtl: number
 ): RequestInit {
   return {
     method: metodo,
+    signal: AbortSignal.timeout(TIMEOUT_HTTP_SERVING_CDN_MS),
     ...({
       cf: {
         cacheTtl,

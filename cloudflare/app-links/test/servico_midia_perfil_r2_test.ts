@@ -74,9 +74,10 @@ Deno.test("servico_midia_perfil_r2: rejeita métodos HTTP inválidos com 405 e A
   assertEquals(resRemover.headers.get("Allow"), "DELETE, OPTIONS");
 });
 
-Deno.test("servico_midia_perfil_r2: retorna 503 quando binding SERVING_BUCKET não está configurado na rota do usuário", async () => {
+Deno.test("servico_midia_perfil_r2: retorna 503 e reporta ao Sentry quando binding SERVING_BUCKET não está configurado na rota do usuário", async () => {
   const verificador = new VerificadorPerfilSupabaseFake();
   verificador.registrarSessao("jwt-valido", "hv7YWgTBQGyWOX");
+  const relatorSentry = new RelatorSentryFake();
 
   const res = await processarRequisicaoMidiaPerfil(
     new Request(`https://serving.arestaclimb.com${ROTA_ENVIAR_AVATAR_MIDIA_PERFIL}`, {
@@ -84,10 +85,17 @@ Deno.test("servico_midia_perfil_r2: retorna 503 quando binding SERVING_BUCKET n�
       headers: { Authorization: "Bearer jwt-valido" },
       body: criarBytesWebpTeste(),
     }),
-    { verificadorPerfil: verificador },
+    {
+      verificadorPerfil: verificador,
+      SENTRY_DSN: "https://public@sentry.example.com/1",
+      relatorSentry,
+    },
   );
 
   assertEquals(res.status, 503);
+  assertEquals(relatorSentry.eventos.length, 1);
+  assertEquals(relatorSentry.eventos[0].nivel, "fatal");
+  assertEquals(relatorSentry.eventos[0].tags.etapa, "binding_r2_ausente");
 });
 
 Deno.test("servico_midia_perfil_r2: retorna 401 quando JWT está ausente ou sessão não autorizada", async () => {
