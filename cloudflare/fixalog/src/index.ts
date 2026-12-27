@@ -58,7 +58,7 @@ import {
   verificarAssinaturaEpubXmlDsig,
 } from "./verificador_assinatura_laudo.ts";
 
-export const cabecalhosCorsFixalog = {
+const cabecalhosCorsFixalog = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
   "Access-Control-Allow-Headers":
@@ -217,7 +217,7 @@ async function garantirColunasProgressoNoD1(
   }
 }
 
-export const PRAZO_EXPIRACAO_STAGING_MS = 7 * 24 * 60 * 60 * 1000;
+const PRAZO_EXPIRACAO_STAGING_MS = 7 * 24 * 60 * 60 * 1000;
 
 /**
  * Remove do bucket R2 todos os blocos temporários (`staging/`) cuja data de

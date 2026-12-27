@@ -218,7 +218,7 @@ export function formatarTextoMuralDiscord(texto: string): string {
     : textoLimpo;
 }
 
-export const TIMEOUT_HTTP_ALERTAS_PADRAO_MS = 10_000;
+const TIMEOUT_HTTP_ALERTAS_PADRAO_MS = 10_000;
 
 function criarFetchComTimeout(
   fetchImpl: typeof fetch,

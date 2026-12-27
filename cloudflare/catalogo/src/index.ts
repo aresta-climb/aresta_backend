@@ -55,7 +55,7 @@ export type RegistroDeltaD1 = Pick<
 
 const TTL_CACHE_SEGUNDOS = 31536000;
 
-export const cabecalhosCors = {
+const cabecalhosCors = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type",
@@ -66,7 +66,7 @@ export const cabecalhosCors = {
  * Cabeçalho de cache imutável de 1 ano para pares determinísticos (versao_local, versao_destino).
  * Retido diretamente na camada de CDN da Cloudflare via Cache Rule, sem invocar o Worker em cache hits.
  */
-export const CABECALHO_CACHE_IMUTAVEL = `public, max-age=${TTL_CACHE_SEGUNDOS}, s-maxage=${TTL_CACHE_SEGUNDOS}, immutable`;
+const CABECALHO_CACHE_IMUTAVEL = `public, max-age=${TTL_CACHE_SEGUNDOS}, s-maxage=${TTL_CACHE_SEGUNDOS}, immutable`;
 
 /**
  * Condensa (Delta Squash) múltiplos deltas sequenciais em um único conjunto final de upserts e deletes.

@@ -83,7 +83,7 @@ export interface ContextoExecucaoAppLinks extends ContextoExecucaoAssincrona {
   cache?: CacheWorkersPurga;
 }
 
-export const TAG_CACHE_VITRINE_INDICE = "vitrine-indice";
+const TAG_CACHE_VITRINE_INDICE = "vitrine-indice";
 
 const URL_FAVICON_ICO_OFICIAL = "https://arestaclimb.com/favicon.ico";
 const CONTEUDO_ROBOTS_TXT_ARESTA_CC = `User-agent: *\nDisallow: /cdn-cgi/\nAllow: /\nSitemap: ${DOMINIO_VITRINE_CANONICO}${ROTA_OBTER_SITEMAP_VITRINE}\n`;
@@ -139,22 +139,22 @@ function responderRobotsTxtPorHost(hostname: string): Response {
   });
 }
 
-export const cabecalhosCors = {
+const cabecalhosCors = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type",
 };
 
-export const CABECALHO_CACHE_WELL_KNOWN = `public, max-age=86400, s-maxage=${TTL_BORDA_UM_ANO_SEGUNDOS}`;
+const CABECALHO_CACHE_WELL_KNOWN = `public, max-age=86400, s-maxage=${TTL_BORDA_UM_ANO_SEGUNDOS}`;
 
-export const CABECALHO_CACHE_PAGINA_LINK = `public, max-age=14400, s-maxage=${TTL_BORDA_SETE_DIAS_SEGUNDOS}, stale-while-revalidate=${TTL_BORDA_UM_DIA_SEGUNDOS}`;
+const CABECALHO_CACHE_PAGINA_LINK = `public, max-age=14400, s-maxage=${TTL_BORDA_SETE_DIAS_SEGUNDOS}, stale-while-revalidate=${TTL_BORDA_UM_DIA_SEGUNDOS}`;
 
-export const CABECALHO_CACHE_REDIRECIONAMENTO_LONGO = `public, max-age=86400, s-maxage=${TTL_BORDA_TRINTA_DIAS_SEGUNDOS}, stale-while-revalidate=${TTL_BORDA_UM_DIA_SEGUNDOS}`;
+const CABECALHO_CACHE_REDIRECIONAMENTO_LONGO = `public, max-age=86400, s-maxage=${TTL_BORDA_TRINTA_DIAS_SEGUNDOS}, stale-while-revalidate=${TTL_BORDA_UM_DIA_SEGUNDOS}`;
 
-export const CABECALHO_CACHE_REDIRECIONAMENTO_HOST_PRIVADO =
+const CABECALHO_CACHE_REDIRECIONAMENTO_HOST_PRIVADO =
   "private, max-age=86400";
 
-export const CABECALHO_CACHE_THUMBNAIL_OG = `public, max-age=86400, s-maxage=${TTL_BORDA_SETE_DIAS_SEGUNDOS}, stale-while-revalidate=${TTL_BORDA_UM_DIA_SEGUNDOS}`;
+const CABECALHO_CACHE_THUMBNAIL_OG = `public, max-age=86400, s-maxage=${TTL_BORDA_SETE_DIAS_SEGUNDOS}, stale-while-revalidate=${TTL_BORDA_UM_DIA_SEGUNDOS}`;
 
 const CONTEUDO_ASSETLINKS_ANDROID = [
   {
