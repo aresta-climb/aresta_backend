@@ -17,6 +17,8 @@ import type { ParLonLat, PicoCoordenada } from "./tipos_clima.ts";
 
 export const URL_INMET_AVISOS_ATIVOS =
   "https://apiprevmet3.inmet.gov.br/avisos/ativos";
+/** Timeout padrão (`12 s`) para o payload GeoJSON nacional (~800 KB) do endpoint `avisos/ativos` do INMET. */
+export const TIMEOUT_INMET_AVISOS_PADRAO_MS = 12_000;
 
 export interface OpcoesColetaAlertasInmet {
   picos: ReadonlyArray<PicoCoordenada>;
@@ -169,7 +171,7 @@ export async function coletarAlertasInmet(
 ): Promise<ResultadoColetaAlertasInmet> {
   const urlEndpoint = opcoes.urlEndpoint ?? URL_INMET_AVISOS_ATIVOS;
   const fetchFn = opcoes.fetchFn ?? fetch;
-  const timeoutMs = opcoes.timeoutMs ?? 8000;
+  const timeoutMs = opcoes.timeoutMs ?? TIMEOUT_INMET_AVISOS_PADRAO_MS;
   const agoraMs = opcoes.agora.getTime();
   const coletadoEm = opcoes.agora.toISOString();
 

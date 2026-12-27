@@ -643,3 +643,85 @@ test(
     assert.equal(sentryFake.eventos[0].tags["transicao"], "queda");
   },
 );
+
+test(
+  "reportarTransicoesSaudeSentry exige 3 ciclos consecutivos reais para alertar oscilação pontual de inmet_avisos",
+  async () => {
+    const sentryFake = new RelatorSentryFake();
+    const dsn = "https://chave@o1.ingest.sentry.io/999";
+
+    const t0 = new Date("2026-12-26T13:03:00.000Z");
+    const t1 = new Date("2026-12-26T13:13:00.000Z");
+    const tBackoff = new Date("2026-12-26T13:23:00.000Z");
+    const t2 = new Date("2026-12-26T13:33:00.000Z");
+
+    // 1ª falha isolada (timeout transitório do gov.br): NÃO dispara Sentry
+    const saude1 = new RegistroSaudeFontes(() => t0);
+    saude1.registrarFalha("inmet_avisos", new Error("Signal timed out."));
+    const enviados1 = await reportarTransicoesSaudeSentry({
+      saudeAtual: saude1,
+      saudeAnterior: {
+        inmet_avisos: {
+          status: "ok",
+          verificado_em: "2026-12-26T12:33:00.000Z",
+          detalhe: "4 avisos ativos sobre picos",
+        },
+      },
+      relator: sentryFake,
+      dsn,
+      agora: t0,
+    });
+    assert.equal(enviados1, 0);
+    assert.equal(sentryFake.eventos.length, 0);
+    assert.match(
+      saude1.paraJson().inmet_avisos.detalhe ?? "",
+      /\[falhas_consecutivas=1\]/,
+    );
+
+    // 2ª falha real consecutiva ainda absorvida sem abrir issue P1
+    const saude2 = new RegistroSaudeFontes(() => t1);
+    saude2.registrarFalha("inmet_avisos", new Error("Signal timed out."));
+    const enviados2 = await reportarTransicoesSaudeSentry({
+      saudeAtual: saude2,
+      saudeAnterior: saude1.paraJson(),
+      relator: sentryFake,
+      dsn,
+      agora: t1,
+    });
+    assert.equal(enviados2, 0);
+    assert.equal(sentryFake.eventos.length, 0);
+    assert.match(
+      saude2.paraJson().inmet_avisos.detalhe ?? "",
+      /\[falhas_consecutivas=2\]/,
+    );
+
+    // Ciclo intermediário propagado em backoff não infla falhas_consecutivas
+    const saudeProp = new RegistroSaudeFontes(() => tBackoff);
+    saudeProp.propagarNaoExecutadas(saude2.paraJson(), ["inmet_avisos"]);
+    const enviadosProp = await reportarTransicoesSaudeSentry({
+      saudeAtual: saudeProp,
+      saudeAnterior: saude2.paraJson(),
+      relator: sentryFake,
+      dsn,
+      agora: tBackoff,
+    });
+    assert.equal(enviadosProp, 0);
+    assert.equal(sentryFake.eventos.length, 0);
+
+    // 3ª falha real consecutiva dispara alerta ao Sentry (indisponibilidade real)
+    const saude3 = new RegistroSaudeFontes(() => t2);
+    saude3.registrarFalha("inmet_avisos", new Error("Signal timed out."));
+    const enviados3 = await reportarTransicoesSaudeSentry({
+      saudeAtual: saude3,
+      saudeAnterior: saudeProp.paraJson(),
+      relator: sentryFake,
+      dsn,
+      agora: t2,
+    });
+    assert.equal(enviados3, 1);
+    assert.equal(sentryFake.eventos.length, 1);
+    assert.equal(sentryFake.eventos[0].tags["fonte"], "inmet_avisos");
+    assert.equal(sentryFake.eventos[0].tags["transicao"], "queda");
+    assert.equal(sentryFake.eventos[0].extras["falhas_consecutivas"], 3);
+  },
+);

@@ -7,6 +7,7 @@ import { NivelAlertaInmet_Enum } from "../../../aresta_api/proto/generated/ts/di
 import {
   calcularNivelMaximoAlertaInmet,
   coletarAlertasInmet,
+  TIMEOUT_INMET_AVISOS_PADRAO_MS,
 } from "./coletor_alertas_inmet.ts";
 import { RegistroSaudeFontes } from "./saude_fontes.ts";
 import type { PicoCoordenada } from "./tipos_clima.ts";
@@ -57,6 +58,7 @@ Deno.test("coletor_alertas_inmet: filtra encerrados/expirados, deduplica retific
 
   let statusHttp = 200;
   const servidor = http.createServer((_req, res) => {
+    res.setHeader("connection", "close");
     if (statusHttp !== 200) {
       res.writeHead(statusHttp).end("erro");
       return;
@@ -169,6 +171,7 @@ Deno.test("coletor_alertas_inmet: filtra encerrados/expirados, deduplica retific
   const base = `http://127.0.0.1:${(servidor.address() as { port: number }).port}`;
 
   try {
+    assertEquals(TIMEOUT_INMET_AVISOS_PADRAO_MS, 12_000);
     const agora = new Date("2026-12-19T15:00:00.000Z"); // 12:00 BRT
     const saude = new RegistroSaudeFontes(() => agora);
 
@@ -220,6 +223,7 @@ Deno.test("coletor_alertas_inmet: filtra encerrados/expirados, deduplica retific
     assertEquals(resFalha.ok, false);
     assertEquals(saudeFalha.paraJson().inmet_avisos.status, "falha");
   } finally {
+    servidor.closeAllConnections?.();
     servidor.close();
   }
 });
