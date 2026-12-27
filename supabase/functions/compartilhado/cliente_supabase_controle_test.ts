@@ -129,26 +129,35 @@ Deno.test("cliente_supabase_controle: obterRegistroBranch, registrarNovaBranch e
 });
 
 Deno.test("cliente_supabase_controle: obterClienteSupabaseAdmin e extrairChaveSecretaSupabase tratam JSON, string e ausência", () => {
-  Deno.env.set("SUPABASE_URL", "http://localhost:54321");
-  Deno.env.set("SUPABASE_SECRET_KEYS", JSON.stringify({ default: "sb_secret_chave_json" }));
-  assertEquals(typeof obterClienteSupabaseAdmin().from, "function");
+  const urlAnterior = Deno.env.get("SUPABASE_URL");
+  const chavesAnterior = Deno.env.get("SUPABASE_SECRET_KEYS");
+  try {
+    Deno.env.set("SUPABASE_URL", "http://localhost:54321");
+    Deno.env.set("SUPABASE_SECRET_KEYS", JSON.stringify({ default: "sb_secret_chave_json" }));
+    assertEquals(typeof obterClienteSupabaseAdmin().from, "function");
 
-  Deno.env.set("SUPABASE_SECRET_KEYS", JSON.stringify({ service_role: "eyJ_legado" }));
-  assertEquals(extrairChaveSecretaSupabase(), "");
+    Deno.env.set("SUPABASE_SECRET_KEYS", JSON.stringify({ service_role: "eyJ_legado" }));
+    assertEquals(extrairChaveSecretaSupabase(), "");
 
-  Deno.env.set("SUPABASE_SECRET_KEYS", JSON.stringify({ custom: "sb_secret_custom" }));
-  assertEquals(extrairChaveSecretaSupabase(), "sb_secret_custom");
+    Deno.env.set("SUPABASE_SECRET_KEYS", JSON.stringify({ custom: "sb_secret_custom" }));
+    assertEquals(extrairChaveSecretaSupabase(), "sb_secret_custom");
 
-  Deno.env.set("SUPABASE_SECRET_KEYS", JSON.stringify("sb_secret_json_string"));
-  assertEquals(extrairChaveSecretaSupabase(), "sb_secret_json_string");
+    Deno.env.set("SUPABASE_SECRET_KEYS", JSON.stringify("sb_secret_json_string"));
+    assertEquals(extrairChaveSecretaSupabase(), "sb_secret_json_string");
 
-  Deno.env.set("SUPABASE_SECRET_KEYS", "12345");
-  assertEquals(extrairChaveSecretaSupabase(), "");
+    Deno.env.set("SUPABASE_SECRET_KEYS", "12345");
+    assertEquals(extrairChaveSecretaSupabase(), "");
 
-  Deno.env.set("SUPABASE_SECRET_KEYS", "sb_secret_chave_direta");
-  assertEquals(typeof obterClienteSupabaseAdmin().from, "function");
+    Deno.env.set("SUPABASE_SECRET_KEYS", "sb_secret_chave_direta");
+    assertEquals(typeof obterClienteSupabaseAdmin().from, "function");
 
-  Deno.env.delete("SUPABASE_SECRET_KEYS");
-  assertEquals(extrairChaveSecretaSupabase(), "");
-  assertThrows(() => obterClienteSupabaseAdmin(), Error, "supabaseKey is required");
+    Deno.env.delete("SUPABASE_SECRET_KEYS");
+    assertEquals(extrairChaveSecretaSupabase(), "");
+    assertThrows(() => obterClienteSupabaseAdmin(), Error, "supabaseKey is required");
+  } finally {
+    if (urlAnterior === undefined) Deno.env.delete("SUPABASE_URL");
+    else Deno.env.set("SUPABASE_URL", urlAnterior);
+    if (chavesAnterior === undefined) Deno.env.delete("SUPABASE_SECRET_KEYS");
+    else Deno.env.set("SUPABASE_SECRET_KEYS", chavesAnterior);
+  }
 });

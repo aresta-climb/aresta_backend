@@ -48,14 +48,9 @@ export function decodificarPayloadJwt(token: string): any | null {
 export async function validarTokenJwt(
   tokenOuCabecalho: string | null,
   ambiente?: ContextoValidacaoJwt,
-  validadorPersonalizado?: (token: string) => Promise<DadosUsuarioAutenticado | null>,
 ): Promise<DadosUsuarioAutenticado | null> {
   const token = extrairJwtDeCabecalho(tokenOuCabecalho);
   if (!token) return null;
-
-  if (validadorPersonalizado) {
-    return await validadorPersonalizado(token);
-  }
 
   // 1. Decodificação inicial do payload e checagem de expiração
   const payload = decodificarPayloadJwt(token);

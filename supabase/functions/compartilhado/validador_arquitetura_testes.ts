@@ -23,10 +23,6 @@ export const DEBITO_IMPORTS_FAKE_EM_PRODUCAO: readonly string[] = [];
 export const DEBITO_FAKES_EM_SRC: readonly string[] = [];
 
 export const DEBITO_SEM_ESPELHAMENTO_1_1: readonly string[] = [
-  "cloudflare/previa/src/cliente_auditoria_supabase.ts",
-  "cloudflare/previa/src/gerenciador_sessao.ts",
-  "cloudflare/previa/src/validador_jwt.ts",
-  "supabase/functions/app-feedback/index.ts",
   "supabase/functions/atualizar-dados-dinamicos/altimetria_srtm.ts",
   "supabase/functions/atualizar-dados-dinamicos/geometria_contornos.ts",
   "supabase/functions/atualizar-dados-dinamicos/malha_viaria_osm.ts",
@@ -34,8 +30,6 @@ export const DEBITO_SEM_ESPELHAMENTO_1_1: readonly string[] = [
 
 export const DEBITO_PADROES_PROIBIDOS_TESTES: readonly string[] = [
   "cloudflare/feedback/test/worker_test.ts",
-  "cloudflare/previa/test/worker.test.ts",
-  "supabase/functions/app-feedback/handler.test.ts",
 ];
 
 const DIRETORIOS_IGNORADOS = new Set([

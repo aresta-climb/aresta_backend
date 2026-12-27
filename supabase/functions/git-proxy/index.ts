@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // Copyright (C) 2026 Aresta Contributors
 
+import type { SupabaseClient } from "@supabase/supabase-js";
 import {
   ROTA_GIT_PROXY_BASE,
   ROTA_GIT_PROXY_INFO_REFS,
@@ -33,10 +34,11 @@ const SUFIXO_INFO_REFS = ROTA_GIT_PROXY_INFO_REFS.slice(ROTA_GIT_PROXY_BASE.leng
 const SUFIXO_RECEIVE_PACK = ROTA_GIT_PROXY_RECEIVE_PACK.slice(ROTA_GIT_PROXY_BASE.length);
 
 export interface ContextoGitProxy {
+  clienteSupabase?: SupabaseClient;
+  octokitGithub?: any;
   validarJwt?: (token: string) => Promise<DadosUsuarioAutenticado | null>;
   verificarBranchExisteNoGithub?: (branch: string) => Promise<boolean>;
   obterRegistroBranch?: (branch: string) => Promise<RegistroBranchSugestao | null>;
-  obterAutorOriginalBranch?: (branch: string) => Promise<{ emailAutor: string; nomeAutor: string } | null>;
   registrarNovaBranch?: (dados: {
     branchName: string;
     authorId: string | null;
@@ -101,7 +103,9 @@ async function executarFluxoGitProxy(
     });
   }
 
-  const funcaoValidarJwt = contexto?.validarJwt || validarTokenJwt;
+  const funcaoValidarJwt =
+    contexto?.validarJwt ||
+    ((token: string) => validarTokenJwt(token, contexto?.clienteSupabase));
   const usuario = await funcaoValidarJwt(cabecalhoAuth);
   if (!usuario) {
     return new Response("Não autorizado: token inválido ou expirado.", {
@@ -169,9 +173,20 @@ async function executarFluxoGitProxy(
       });
     }
 
-    const funcaoVerificarExiste = contexto?.verificarBranchExisteNoGithub || verificarBranchExisteNoGithub;
-    const funcaoObterRegistro = contexto?.obterRegistroBranch || obterRegistroBranch;
-    const funcaoRegistrarNova = contexto?.registrarNovaBranch || registrarNovaBranch;
+    const funcaoVerificarExiste =
+      contexto?.verificarBranchExisteNoGithub ||
+      ((b: string) => verificarBranchExisteNoGithub(b, contexto?.octokitGithub));
+    const funcaoObterRegistro =
+      contexto?.obterRegistroBranch ||
+      ((b: string) => obterRegistroBranch(b, contexto?.clienteSupabase));
+    const funcaoRegistrarNova =
+      contexto?.registrarNovaBranch ||
+      ((dados: {
+        branchName: string;
+        authorId: string | null;
+        authorEmail: string;
+        authorName: string;
+      }) => registrarNovaBranch(dados, contexto?.clienteSupabase));
     const branchesParaRegistrar: string[] = [];
 
     for (const cmd of comandos) {
@@ -199,39 +214,26 @@ async function executarFluxoGitProxy(
         branchesParaRegistrar.push(nomeSimplesBranch);
       } else {
         // Atualização de branch existente: exige registro de autoria (fail-closed)
-        if (contexto?.obterAutorOriginalBranch) {
-          const autorMock = await contexto.obterAutorOriginalBranch(nomeSimplesBranch);
-          if (
-            !autorMock ||
-            autorMock.emailAutor.toLowerCase() !== usuario.email.toLowerCase()
-          ) {
-            return new Response("Acesso negado: esta sugestão pertence a outro autor.", {
+        const registro = await funcaoObterRegistro(nomeSimplesBranch);
+        if (!registro) {
+          return new Response(
+            "Acesso negado: branch não registrada ou sem vínculo de autoria.",
+            {
               status: 403,
               headers: CABECALHOS_CORS,
-            });
-          }
-        } else {
-          const registro = await funcaoObterRegistro(nomeSimplesBranch);
-          if (!registro) {
-            return new Response(
-              "Acesso negado: branch não registrada ou sem vínculo de autoria.",
-              {
-                status: 403,
-                headers: CABECALHOS_CORS,
-              },
-            );
-          }
-          const pertenceAoAutor =
-            (Boolean(registro.author_id) &&
-              registro.author_id === usuario.idUsuario) ||
-            (Boolean(registro.author_email) &&
-              registro.author_email.toLowerCase() === usuario.email.toLowerCase());
-          if (!pertenceAoAutor) {
-            return new Response("Acesso negado: esta sugestão pertence a outro autor.", {
-              status: 403,
-              headers: CABECALHOS_CORS,
-            });
-          }
+            },
+          );
+        }
+        const pertenceAoAutor =
+          (Boolean(registro.author_id) &&
+            registro.author_id === usuario.idUsuario) ||
+          (Boolean(registro.author_email) &&
+            registro.author_email.toLowerCase() === usuario.email.toLowerCase());
+        if (!pertenceAoAutor) {
+          return new Response("Acesso negado: esta sugestão pertence a outro autor.", {
+            status: 403,
+            headers: CABECALHOS_CORS,
+          });
         }
       }
     }

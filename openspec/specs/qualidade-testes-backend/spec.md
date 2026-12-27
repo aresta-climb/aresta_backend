@@ -18,7 +18,7 @@ O repositório MUST executar um validador arquitetural em `supabase/functions/co
 - **THEN** o validador arquitetural reporta a localização proibida e falha o teste sem exceções legadas
 
 ### Requirement: Espelhamento 1:1 e Proibição de Mocks, Mutações Globais e Imports Legados
-O validador arquitetural SHALL verificar o espelhamento 1:1 de arquivos `.ts` de produção e Fakes e bloquear `vi.mock`/`vi.spyOn`/`vi.fn`, atribuições a `globalThis.fetch`, imports de `deno.land/std@`, acesso a propriedades privadas via `as any` e tags sintéticas `service` em payloads de teste `event_alert`, denunciando qualquer entrada obsoleta nas listas fechadas de débito legado.
+O validador arquitetural SHALL exigir espelhamento 1:1 de arquivos `.ts` e bloquear mocks, atribuições a `globalThis.fetch`, `deno.land/std@`, acessos `as any` a campos privados e tags sintéticas `service`, cobrindo integralmente `previa`, `app-feedback`, `create-pr`, `git-proxy` e `compartilhado` sem exceções legadas nesses escopos.
 
 #### Scenario: Novo teste com `globalThis.fetch =` ou `deno.land/std@` falha o CI
 - **WHEN** um arquivo de teste fora da lista fechada muta `globalThis.fetch` ou importa `deno.land/std@`

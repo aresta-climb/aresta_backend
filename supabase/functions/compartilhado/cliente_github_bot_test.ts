@@ -1,115 +1,99 @@
+// SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
 // SPDX-License-Identifier: MPL-2.0
-// Copyright (C) 2026 Aresta Contributors
 
 import { assertEquals } from "@std/assert";
 import {
+  criarPullRequestGithub,
+  excluirBranchRemota,
+  obterArquivosModificadosBranch,
+  obterInstanciaOctokit,
+  obterTokenArestaClimbBot,
   obterTokenAutenticacaoGithub,
   obterTokenEditorAresta,
-  obterTokenArestaClimbBot,
-  obterInstanciaOctokit,
   verificarBranchExisteNoGithub,
-  obterArquivosModificadosBranch,
-  excluirBranchRemota,
-  criarPullRequestGithub,
 } from "./cliente_github_bot.ts";
+import { ClienteGithubBotFake } from "./cliente_github_bot_fake.ts";
 
-Deno.test("cliente_github_bot: verificarBranchExisteNoGithub retorna true quando branch existe e false quando nao", async () => {
-  const octokitMock: any = {
-    rest: {
-      repos: {
-        getBranch: async ({ branch }: { branch: string }) => {
-          if (branch === "sugestao-existente") {
-            return { status: 200, data: { name: "sugestao-existente" } };
-          }
-          const erro: any = new Error("Not Found");
-          erro.status = 404;
-          throw erro;
-        },
-      },
-    },
-  };
+async function comVariaveisAmbiente<T>(
+  alteracoes: Record<string, string | undefined>,
+  fn: () => Promise<T> | T,
+): Promise<T> {
+  const anteriores = new Map<string, string | undefined>();
+  for (const [chave, valor] of Object.entries(alteracoes)) {
+    anteriores.set(chave, Deno.env.get(chave));
+    if (valor === undefined) {
+      Deno.env.delete(chave);
+    } else {
+      Deno.env.set(chave, valor);
+    }
+  }
+  try {
+    return await fn();
+  } finally {
+    for (const [chave, valorAnterior] of anteriores.entries()) {
+      if (valorAnterior === undefined) {
+        Deno.env.delete(chave);
+      } else {
+        Deno.env.set(chave, valorAnterior);
+      }
+    }
+  }
+}
 
-  const existe = await verificarBranchExisteNoGithub("sugestao-existente", octokitMock);
-  assertEquals(existe, true);
+Deno.test("cliente_github_bot: verificarBranchExisteNoGithub distingue existente, 404 e falha 500 via ClienteGithubBotFake", async () => {
+  const fake = new ClienteGithubBotFake();
+  fake.registrarBranch("sugestao-existente");
 
-  const naoExiste = await verificarBranchExisteNoGithub("sugestao-inexistente", octokitMock);
-  assertEquals(naoExiste, false);
+  assertEquals(
+    await verificarBranchExisteNoGithub("sugestao-existente", fake.comoOctokit()),
+    true,
+  );
+  assertEquals(
+    await verificarBranchExisteNoGithub("sugestao-inexistente", fake.comoOctokit()),
+    false,
+  );
 
-  const octokitComErro: any = {
-    rest: {
-      repos: {
-        getBranch: async () => {
-          throw new Error("GitHub API Network Failure / 500");
-        },
-      },
-    },
-  };
-  const resultadoErro = await verificarBranchExisteNoGithub("qualquer-branch", octokitComErro);
-  assertEquals(resultadoErro, false);
+  fake.forcarErroGetBranch500 = true;
+  assertEquals(
+    await verificarBranchExisteNoGithub("sugestao-existente", fake.comoOctokit()),
+    false,
+  );
 });
 
-Deno.test("cliente_github_bot: obterArquivosModificadosBranch retorna a lista de caminhos de arquivos", async () => {
-  const octokitMock: any = {
-    rest: {
-      repos: {
-        compareCommits: async () => ({
-          status: 200,
-          data: {
-            files: [
-              { filename: "database/lapinha/croqui.yaml" },
-              { filename: "database/lapinha/foto.webp" },
-            ],
-          },
-        }),
-      },
-    },
-  };
+Deno.test("cliente_github_bot: obterArquivosModificadosBranch e excluirBranchRemota operam contra ClienteGithubBotFake", async () => {
+  const fake = new ClienteGithubBotFake();
+  fake.registrarBranch("sugestao-123", [
+    "database/lapinha/croqui.yaml",
+    "database/lapinha/foto.webp",
+  ]);
+  fake.registrarBranch("sugestao-maliciosa", ["README.md"]);
 
-  const arquivos = await obterArquivosModificadosBranch("sugestao-123", "main", octokitMock);
+  const arquivos = await obterArquivosModificadosBranch(
+    "sugestao-123",
+    "main",
+    fake.comoOctokit(),
+  );
   assertEquals(arquivos, [
     "database/lapinha/croqui.yaml",
     "database/lapinha/foto.webp",
   ]);
+
+  assertEquals(
+    await excluirBranchRemota("sugestao-maliciosa", fake.comoOctokit()),
+    true,
+  );
+  assertEquals(fake.branchesExcluidas, ["sugestao-maliciosa"]);
+
+  fake.forcarErroDeleteRef = true;
+  assertEquals(
+    await excluirBranchRemota("sugestao-123", fake.comoOctokit()),
+    false,
+  );
 });
 
-Deno.test("cliente_github_bot: excluirBranchRemota deleta ref no github", async () => {
-  let refExcluida = "";
-  const octokitMock: any = {
-    rest: {
-      git: {
-        deleteRef: async ({ ref }: { ref: string }) => {
-          refExcluida = ref;
-          return { status: 204 };
-        },
-      },
-    },
-  };
-
-  const sucesso = await excluirBranchRemota("sugestao-maliciosa", octokitMock);
-  assertEquals(sucesso, true);
-  assertEquals(refExcluida, "heads/sugestao-maliciosa");
-});
-
-Deno.test("cliente_github_bot: criarPullRequestGithub cria PR com template formatado e assinatura", async () => {
-  let payloadPr: any = null;
-  const octokitMock: any = {
-    rest: {
-      pulls: {
-        create: async (payload: any) => {
-          payloadPr = payload;
-          return {
-            status: 201,
-            data: {
-              number: 42,
-              html_url: "https://github.com/aresta-climb/aresta_db/pull/42",
-            },
-          };
-        },
-      },
-    },
-  };
-
-  const resultado = await criarPullRequestGithub(
+Deno.test("cliente_github_bot: criarPullRequestGithub cria PR com DCO, recupera PR já existente em 422 e trata token do usuário com fallback para bot", async () => {
+  const fake = new ClienteGithubBotFake();
+  const res1 = await criarPullRequestGithub(
     {
       branch: "sugestao-lapinha-123",
       titulo: "Sugestão: Lapinha",
@@ -117,46 +101,16 @@ Deno.test("cliente_github_bot: criarPullRequestGithub cria PR com template forma
       nomeAutor: "Renato Utsch",
       emailAutor: "renatoutsch@gmail.com",
     },
-    octokitMock,
+    fake.comoOctokit(),
   );
+  assertEquals(res1.numeroPr, 42);
+  assertEquals(res1.urlPr, "https://github.com/aresta-climb/aresta_db/pull/42");
+  const prSalvo = fake.pullRequests.get("aresta-climb:sugestao-lapinha-123")!;
+  assertEquals(prSalvo.titulo, "Sugestão: Lapinha");
+  assertEquals(prSalvo.corpo.includes("Signed-off-by: Renato Utsch <renatoutsch@gmail.com>"), true);
 
-  assertEquals(resultado.numeroPr, 42);
-  assertEquals(resultado.urlPr, "https://github.com/aresta-climb/aresta_db/pull/42");
-  assertEquals(payloadPr.title, "Sugestão: Lapinha");
-  assertEquals(payloadPr.head, "sugestao-lapinha-123");
-  assertEquals(payloadPr.base, "main");
-  assertEquals(payloadPr.body.includes("Renato Utsch"), true);
-  assertEquals(payloadPr.body.includes("renatoutsch@gmail.com"), true);
-  assertEquals(payloadPr.body.includes("Signed-off-by: Renato Utsch <renatoutsch@gmail.com>"), true);
-});
-
-Deno.test("cliente_github_bot: criarPullRequestGithub faz fallback para PR existente se create falhar", async () => {
-  const octokitMock: any = {
-    rest: {
-      pulls: {
-        create: async () => {
-          const erro: any = new Error("A pull request already exists for aresta-climb:sugestao-lapinha-123");
-          erro.status = 422;
-          throw erro;
-        },
-        list: async ({ head }: { head: string }) => {
-          if (head === "aresta-climb:sugestao-lapinha-123") {
-            return {
-              data: [
-                {
-                  number: 99,
-                  html_url: "https://github.com/aresta-climb/aresta_db/pull/99",
-                },
-              ],
-            };
-          }
-          return { data: [] };
-        },
-      },
-    },
-  };
-
-  const resultado = await criarPullRequestGithub(
+  // Segunda tentativa na mesma branch dispara 422 no Fake -> recupera o PR #42 existente
+  const resExistente = await criarPullRequestGithub(
     {
       branch: "sugestao-lapinha-123",
       titulo: "Sugestão: Lapinha",
@@ -164,35 +118,12 @@ Deno.test("cliente_github_bot: criarPullRequestGithub faz fallback para PR exist
       nomeAutor: "Renato",
       emailAutor: "renato@teste.com",
     },
-    octokitMock,
+    fake.comoOctokit(),
   );
+  assertEquals(resExistente.numeroPr, 42);
 
-  assertEquals(resultado.numeroPr, 99);
-  assertEquals(resultado.urlPr, "https://github.com/aresta-climb/aresta_db/pull/99");
-});
-
-Deno.test("cliente_github_bot: criarPullRequestGithub utiliza Octokit com tokenUsuarioGithub quando informado", async () => {
-  let octokitUtilizado: any = null;
-  const fabriqueOctokitMock = (token: string) => {
-    return {
-      rest: {
-        pulls: {
-          create: async (payload: any) => {
-            octokitUtilizado = token;
-            return {
-              status: 201,
-              data: {
-                number: 101,
-                html_url: "https://github.com/aresta-climb/aresta_db/pull/101",
-              },
-            };
-          },
-        },
-      },
-    };
-  };
-
-  const resultado = await criarPullRequestGithub(
+  // Token OAuth válido do usuário
+  const resUsuario = await criarPullRequestGithub(
     {
       branch: "edicao-teste-123",
       titulo: "Edição do Usuário",
@@ -204,52 +135,19 @@ Deno.test("cliente_github_bot: criarPullRequestGithub utiliza Octokit com tokenU
     undefined,
     undefined,
     "gho_token_usuario_oauth_abc",
-    fabriqueOctokitMock as any,
+    (token) => fake.comoOctokit(token),
+  );
+  assertEquals(resUsuario.numeroPr, 43);
+  assertEquals(
+    fake.pullRequests.get("aresta-climb:edicao-teste-123")?.tokenUsado,
+    "gho_token_usuario_oauth_abc",
   );
 
-  assertEquals(resultado.numeroPr, 101);
-  assertEquals(resultado.urlPr, "https://github.com/aresta-climb/aresta_db/pull/101");
-  assertEquals(octokitUtilizado, "gho_token_usuario_oauth_abc");
-});
-
-Deno.test("cliente_github_bot: criarPullRequestGithub faz fallback para bot se tokenUsuarioGithub falhar", async () => {
-  let fallbackChamado = false;
-  const fabriqueOctokitMock = (token?: string) => {
-    if (token === "gho_token_invalido") {
-      return {
-        rest: {
-          pulls: {
-            create: async () => {
-              const erro: any = new Error("Bad credentials");
-              erro.status = 401;
-              throw erro;
-            },
-          },
-        },
-      };
-    }
-    // Bot fallback
-    return {
-      rest: {
-        pulls: {
-          create: async () => {
-            fallbackChamado = true;
-            return {
-              status: 201,
-              data: {
-                number: 102,
-                html_url: "https://github.com/aresta-climb/aresta_db/pull/102",
-              },
-            };
-          },
-        },
-      },
-    };
-  };
-
-  const resultado = await criarPullRequestGithub(
+  // Token do usuário inválido -> fallback automático para o Bot
+  fake.tokensRejeitados.add("gho_token_invalido");
+  const resFallbackBot = await criarPullRequestGithub(
     {
-      branch: "edicao-teste-123",
+      branch: "edicao-fallback-123",
       titulo: "Edição com Fallback",
       descricao: "Detalhes",
       nomeAutor: "Escalador",
@@ -259,61 +157,54 @@ Deno.test("cliente_github_bot: criarPullRequestGithub faz fallback para bot se t
     undefined,
     undefined,
     "gho_token_invalido",
-    fabriqueOctokitMock as any,
+    (token) => fake.comoOctokit(token),
+  );
+  assertEquals(resFallbackBot.numeroPr, 44);
+  assertEquals(
+    fake.pullRequests.get("aresta-climb:edicao-fallback-123")?.tokenUsado,
+    undefined,
+  );
+});
+
+Deno.test("cliente_github_bot: leitura de tokens e instanciação de Octokit com isolamento de Deno.env", async () => {
+  await comVariaveisAmbiente({ GITHUB_BOT_TOKEN: "token-bot-teste" }, async () => {
+    const octokit = await obterInstanciaOctokit();
+    assertEquals(typeof octokit.rest.repos.getBranch, "function");
+    assertEquals(await obterTokenAutenticacaoGithub(), "token-bot-teste");
+  });
+
+  await comVariaveisAmbiente(
+    {
+      GITHUB_BOT_TOKEN: undefined,
+      EDITOR_ARESTA_GITHUB_APP_CLIENT_ID: undefined,
+      EDITOR_ARESTA_GITHUB_APP_PRIVATE_KEY: undefined,
+      EDITOR_ARESTA_GITHUB_APP_INSTALLATION_ID: undefined,
+    },
+    async () => {
+      assertEquals(await obterTokenEditorAresta(), "");
+    },
   );
 
-  assertEquals(resultado.numeroPr, 102);
-  assertEquals(resultado.urlPr, "https://github.com/aresta-climb/aresta_db/pull/102");
-  assertEquals(fallbackChamado, true);
-});
+  await comVariaveisAmbiente(
+    {
+      GITHUB_BOT_TOKEN: undefined,
+      EDITOR_ARESTA_GITHUB_APP_CLIENT_ID: "Iv23fake",
+      EDITOR_ARESTA_GITHUB_APP_PRIVATE_KEY: "chave_invalida",
+      EDITOR_ARESTA_GITHUB_APP_INSTALLATION_ID: "12345",
+    },
+    async () => {
+      assertEquals(await obterTokenEditorAresta(), "");
+    },
+  );
 
-
-Deno.test("cliente_github_bot: obterInstanciaOctokit instancia cliente com token do ambiente", async () => {
-  Deno.env.set("GITHUB_BOT_TOKEN", "token-bot-teste");
-  const octokit = await obterInstanciaOctokit();
-  assertEquals(typeof octokit.rest.repos.getBranch, "function");
-  Deno.env.delete("GITHUB_BOT_TOKEN");
-});
-
-Deno.test("cliente_github_bot: obterTokenAutenticacaoGithub retorna GITHUB_BOT_TOKEN quando configurado", async () => {
-  Deno.env.set("GITHUB_BOT_TOKEN", "token-pat-teste");
-  const token = await obterTokenAutenticacaoGithub();
-  assertEquals(token, "token-pat-teste");
-  Deno.env.delete("GITHUB_BOT_TOKEN");
-});
-
-Deno.test("cliente_github_bot: obterTokenEditorAresta retorna string vazia quando sem variaveis", async () => {
-  Deno.env.delete("GITHUB_BOT_TOKEN");
-  Deno.env.delete("EDITOR_ARESTA_GITHUB_APP_CLIENT_ID");
-  Deno.env.delete("EDITOR_ARESTA_GITHUB_APP_PRIVATE_KEY");
-  Deno.env.delete("EDITOR_ARESTA_GITHUB_APP_INSTALLATION_ID");
-  const token = await obterTokenEditorAresta();
-  assertEquals(token, "");
-});
-
-Deno.test("cliente_github_bot: obterTokenEditorAresta captura erro gracefully com chave invalida", async () => {
-  Deno.env.delete("GITHUB_BOT_TOKEN");
-  Deno.env.set("EDITOR_ARESTA_GITHUB_APP_CLIENT_ID", "Iv23fake");
-  Deno.env.set("EDITOR_ARESTA_GITHUB_APP_PRIVATE_KEY", "chave_invalida");
-  Deno.env.set("EDITOR_ARESTA_GITHUB_APP_INSTALLATION_ID", "12345");
-
-  const token = await obterTokenEditorAresta();
-  assertEquals(token, "");
-
-  Deno.env.delete("EDITOR_ARESTA_GITHUB_APP_CLIENT_ID");
-  Deno.env.delete("EDITOR_ARESTA_GITHUB_APP_PRIVATE_KEY");
-  Deno.env.delete("EDITOR_ARESTA_GITHUB_APP_INSTALLATION_ID");
-});
-
-Deno.test("cliente_github_bot: obterTokenArestaClimbBot opera exclusivamente com ARESTA_CLIMB_BOT_GITHUB_APP_*", async () => {
-  Deno.env.set("ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID", "Iv23clienteAresta");
-  Deno.env.set("ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY", "chave_rsa_teste");
-  Deno.env.set("ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID", "88888");
-
-  const token = await obterTokenArestaClimbBot();
-  assertEquals(token, ""); // falha de parseamento de chave RSA de teste é capturada graciosamente
-
-  Deno.env.delete("ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID");
-  Deno.env.delete("ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY");
-  Deno.env.delete("ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID");
+  await comVariaveisAmbiente(
+    {
+      ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID: "Iv23clienteAresta",
+      ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY: "chave_rsa_teste",
+      ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID: "88888",
+    },
+    async () => {
+      assertEquals(await obterTokenArestaClimbBot(), "");
+    },
+  );
 });
