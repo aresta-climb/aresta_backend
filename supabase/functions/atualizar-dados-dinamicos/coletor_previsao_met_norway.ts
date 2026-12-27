@@ -19,11 +19,15 @@ export const URL_BASE_MET_NORWAY =
   "https://api.met.no/weatherapi/locationforecast/2.0/complete";
 export const USER_AGENT_MET_NORWAY =
   "ArestaClimb/1.0 (+https://arestaclimb.com)";
+/** Teto de requisições HTTP ao MET Norway por tick (cobre ~195 células em 3 ticks de 10 min sob CPU/RAM seguros). */
+export const MAX_CELULAS_REQUISICAO_POR_TICK_MET_NORWAY = 65;
 const FATOR_MS_PARA_KMH = 3.6;
 
 export interface CacheMetNorwayCelula {
   expires_em?: string;
   last_modified?: string;
+  /** Carimbo ISO-8601 da última verificação HTTP (`200`/`304`) desta célula (coordena ciclos multi-tick). */
+  ultima_verificacao_em?: string;
   /** Horizonte completo (h) da última rodada coletada, preservado entre 304/200 mesmo sem `serieAnterior`. */
   ultimo_horizonte_horas?: number;
   /** Último `rodada_modelo_utc` (`meta.updated_at`) observado na célula (evita duplicação em células privadas). */
@@ -44,6 +48,10 @@ export interface OpcoesColetaMetNorway {
   saude?: RegistroSaudeFontes;
   concorrencia?: number;
   timeoutMs?: number;
+  /** Teto de requisições HTTP por tick (padrão `MAX_CELULAS_REQUISICAO_POR_TICK_MET_NORWAY = 65`). */
+  maxCelulasRequisicaoPorTick?: number;
+  /** Início ISO-8601 do ciclo multi-tick em andamento; células já verificadas desde este instante são puladas sem HTTP. */
+  cicloIniciadoEm?: string;
   fetchFn?: typeof fetch;
 }
 
@@ -56,6 +64,8 @@ export interface ResultadoColetaMetNorway {
   cacheAtualizado: Record<string, CacheMetNorwayCelula>;
   /** Quantidade de células que efetivamente receberam nova rodada meteorológica nesta invocação. */
   atualizadosNaRodada: number;
+  /** Quantidade de células pendentes adiadas para os próximos ticks pelo teto `maxCelulasRequisicaoPorTick`. */
+  celulasPendentesRestantes: number;
   erroResumo?: string;
 }
 
@@ -223,6 +233,14 @@ export async function coletarPrevisaoMetNorway(
   const fetchFn = opcoes.fetchFn ?? fetch;
   const timeoutMs = opcoes.timeoutMs ?? 8000;
   const concorrencia = Math.max(1, opcoes.concorrencia ?? 4);
+  const maxRequisicoesPorTick = Math.max(
+    1,
+    opcoes.maxCelulasRequisicaoPorTick ??
+      MAX_CELULAS_REQUISICAO_POR_TICK_MET_NORWAY,
+  );
+  const cicloIniciadoMs = opcoes.cicloIniciadoEm
+    ? Date.parse(opcoes.cicloIniciadoEm)
+    : Number.NaN;
   const agoraMs = opcoes.agora.getTime();
   const coletadoEm = opcoes.agora.toISOString();
 
@@ -231,12 +249,65 @@ export async function coletarPrevisaoMetNorway(
   const cacheAtualizado: Record<string, CacheMetNorwayCelula> = {
     ...opcoes.cacheAnterior,
   };
-  let celulasPreservadasSemSerie = 0;
+  let celulasAtendidas = 0;
   let atualizadosNaRodada = 0;
   let falhas = 0;
   let abortadoPorCota = false;
   let ultimoErro = "";
   let idx = 0;
+
+  const celulasElegiveisHttp: CelulaGradeClima[] = [];
+  for (const celula of opcoes.celulas) {
+    const cacheCelula = opcoes.cacheAnterior[celula.celulaId];
+    const serieAnterior = opcoes.seriesAnterioresPorCelula[celula.celulaId];
+    const possuiReferenciaAnterior = Boolean(
+      serieAnterior ||
+        (cacheCelula?.ultima_rodada_modelo_utc &&
+          cacheCelula.ultima_rodada_modelo_utc.length > 0),
+    );
+    const dentroJanelaExpires = Boolean(
+      possuiReferenciaAnterior &&
+        cacheCelula?.expires_em &&
+        Date.parse(cacheCelula.expires_em) > agoraMs,
+    );
+    const jaVerificadaNoCiclo = Boolean(
+      Number.isFinite(cicloIniciadoMs) &&
+        cacheCelula?.ultima_verificacao_em &&
+        Date.parse(cacheCelula.ultima_verificacao_em) >= cicloIniciadoMs,
+    );
+
+    // Respeita janela Expires e células já concluídas no ciclo multi-tick sem gerar tráfego redundante
+    if (dentroJanelaExpires || jaVerificadaNoCiclo) {
+      if (serieAnterior) {
+        seriesPorCelula[celula.celulaId] = serieAnterior;
+      }
+      celulasAtendidas++;
+      continue;
+    }
+
+    celulasElegiveisHttp.push(celula);
+  }
+
+  // Prioriza células menos recentemente verificadas (evita starvation entre lotes)
+  celulasElegiveisHttp.sort((a, b) => {
+    const tA = opcoes.cacheAnterior[a.celulaId]?.ultima_verificacao_em;
+    const tB = opcoes.cacheAnterior[b.celulaId]?.ultima_verificacao_em;
+    const msA = tA && Number.isFinite(Date.parse(tA)) ? Date.parse(tA) : -Infinity;
+    const msB = tB && Number.isFinite(Date.parse(tB)) ? Date.parse(tB) : -Infinity;
+    return msA - msB;
+  });
+
+  const celulasDoLote = celulasElegiveisHttp.slice(0, maxRequisicoesPorTick);
+  const celulasAdiadas = celulasElegiveisHttp.slice(maxRequisicoesPorTick);
+  const celulasPendentesRestantes = celulasAdiadas.length;
+
+  // Preserva séries públicas anteriores das células adiadas para não apagar estado em memória
+  for (const celulaAdiada of celulasAdiadas) {
+    const serieAnterior = opcoes.seriesAnterioresPorCelula[celulaAdiada.celulaId];
+    if (serieAnterior) {
+      seriesPorCelula[celulaAdiada.celulaId] = serieAnterior;
+    }
+  }
 
   const processarCelula = async (celula: CelulaGradeClima): Promise<void> => {
     const cacheCelula = opcoes.cacheAnterior[celula.celulaId];
@@ -246,20 +317,6 @@ export async function coletarPrevisaoMetNorway(
         (cacheCelula?.ultima_rodada_modelo_utc &&
           cacheCelula.ultima_rodada_modelo_utc.length > 0),
     );
-
-    // Respeita janela Expires sem gerar tráfego redundante (inclusive para células privadas)
-    if (
-      possuiReferenciaAnterior &&
-      cacheCelula?.expires_em &&
-      Date.parse(cacheCelula.expires_em) > agoraMs
-    ) {
-      if (serieAnterior) {
-        seriesPorCelula[celula.celulaId] = serieAnterior;
-      } else {
-        celulasPreservadasSemSerie++;
-      }
-      return;
-    }
 
     const params = new URLSearchParams({
       lat: celula.latitude.toFixed(4),
@@ -294,12 +351,12 @@ export async function coletarPrevisaoMetNorway(
       await resp.body?.cancel();
       if (serieAnterior) {
         seriesPorCelula[celula.celulaId] = serieAnterior;
-      } else {
-        celulasPreservadasSemSerie++;
       }
+      celulasAtendidas++;
       cacheAtualizado[celula.celulaId] = {
         expires_em: novoExpires ?? cacheCelula?.expires_em,
         last_modified: novoLastModified ?? cacheCelula?.last_modified,
+        ultima_verificacao_em: coletadoEm,
         ultimo_horizonte_horas: cacheCelula?.ultimo_horizonte_horas,
         ultima_rodada_modelo_utc: cacheCelula?.ultima_rodada_modelo_utc ??
           serieAnterior?.rodada_modelo_utc,
@@ -331,18 +388,18 @@ export async function coletarPrevisaoMetNorway(
       // Servidor devolveu HTTP 200 sem nova rodada meteorológica: preserva estado e evita duplicação no R2
       if (serieAnterior) {
         seriesPorCelula[celula.celulaId] = serieAnterior;
-      } else {
-        celulasPreservadasSemSerie++;
       }
     } else {
       seriesPorCelula[celula.celulaId] = novaSerie;
       seriesAtualizadasPorCelula[celula.celulaId] = novaSerie;
       atualizadosNaRodada++;
     }
+    celulasAtendidas++;
 
     cacheAtualizado[celula.celulaId] = {
       ...(novoExpires ? { expires_em: novoExpires } : {}),
       ...(novoLastModified ? { last_modified: novoLastModified } : {}),
+      ultima_verificacao_em: coletadoEm,
       ultimo_horizonte_horas: novaSerie.horizonte_horas,
       ...(novaSerie.rodada_modelo_utc.length > 0
         ? { ultima_rodada_modelo_utc: novaSerie.rodada_modelo_utc }
@@ -353,10 +410,10 @@ export async function coletarPrevisaoMetNorway(
 
   await Promise.all(
     Array.from(
-      { length: Math.min(concorrencia, opcoes.celulas.length) },
+      { length: Math.min(concorrencia, celulasDoLote.length) },
       async () => {
-        while (idx < opcoes.celulas.length && !abortadoPorCota) {
-          const celula = opcoes.celulas[idx++];
+        while (idx < celulasDoLote.length && !abortadoPorCota) {
+          const celula = celulasDoLote[idx++];
           try {
             await processarCelula(celula);
           } catch (erro) {
@@ -368,9 +425,9 @@ export async function coletarPrevisaoMetNorway(
     ),
   );
 
-  const totalDisponivel =
-    Object.keys(seriesPorCelula).length + celulasPreservadasSemSerie;
-  if (abortadoPorCota || totalDisponivel === 0) {
+  const todasRequisicoesFalharam =
+    celulasDoLote.length > 0 && falhas === celulasDoLote.length;
+  if (abortadoPorCota || celulasAtendidas === 0 || todasRequisicoesFalharam) {
     const detalhe = ultimoErro || "Nenhuma célula coletada";
     opcoes.saude?.registrarFalha("met_norway", detalhe);
     return {
@@ -380,11 +437,12 @@ export async function coletarPrevisaoMetNorway(
       seriesAtualizadasPorCelula,
       cacheAtualizado,
       atualizadosNaRodada,
+      celulasPendentesRestantes,
       erroResumo: detalhe,
     };
   }
   if (falhas > 0) {
-    const detalhe = `${totalDisponivel}/${opcoes.celulas.length} células (${ultimoErro})`;
+    const detalhe = `${celulasAtendidas}/${opcoes.celulas.length} células (${ultimoErro})`;
     opcoes.saude?.registrarParcial("met_norway", detalhe);
     return {
       status: "parcial",
@@ -393,6 +451,7 @@ export async function coletarPrevisaoMetNorway(
       seriesAtualizadasPorCelula,
       cacheAtualizado,
       atualizadosNaRodada,
+      celulasPendentesRestantes,
       erroResumo: detalhe,
     };
   }
@@ -402,10 +461,10 @@ export async function coletarPrevisaoMetNorway(
       seriesPorCelula[celula.celulaId]?.horizonte_horas ?? 0;
     if (h > maiorHorizonte) maiorHorizonte = h;
   }
-  opcoes.saude?.registrarSucesso(
-    "met_norway",
-    `${totalDisponivel} células (${atualizadosNaRodada} atualizadas, até ${maiorHorizonte} h)`,
-  );
+  const detalheOk = celulasPendentesRestantes > 0
+    ? `${celulasDoLote.length} células no lote (${atualizadosNaRodada} atualizadas, ${celulasPendentesRestantes} pendentes, até ${maiorHorizonte} h)`
+    : `${celulasAtendidas} células (${atualizadosNaRodada} atualizadas, até ${maiorHorizonte} h)`;
+  opcoes.saude?.registrarSucesso("met_norway", detalheOk);
   return {
     status: "ok",
     abortadoPorCota: false,
@@ -413,5 +472,6 @@ export async function coletarPrevisaoMetNorway(
     seriesAtualizadasPorCelula,
     cacheAtualizado,
     atualizadosNaRodada,
+    celulasPendentesRestantes,
   };
 }

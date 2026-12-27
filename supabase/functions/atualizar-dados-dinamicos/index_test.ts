@@ -928,12 +928,12 @@ test(
       assert.equal(decPardigPub.precipitacao_mm_por_ponto.br_mg_cume, 1);
       assert.equal(decPardigCal.precipitacao_mm_por_ponto[SENTINELA_ID], 5);
 
-      // 5. Duas rodadas WeatherNext 3 no MESMO tick sem colisão de chave R2 (público + calibração)!
+      // 5. WeatherNext 3 limitado a 1 rodada por tick (06Z no Tick 1; 07Z fica para o Tick 2 sem colisão!)
       const wn06Pub = r2Fake.obterObjeto(
         "aresta-clima-historico",
         "v2/previsoes/ano=2026/mes=12/dia=26/weathernext_3_20261226T060000Z.json.gz",
       );
-      const wn07Pub = r2Fake.obterObjeto(
+      const wn07PubAntes = r2Fake.obterObjeto(
         "aresta-clima-historico",
         "v2/previsoes/ano=2026/mes=12/dia=26/weathernext_3_20261226T070000Z.json.gz",
       );
@@ -941,16 +941,13 @@ test(
         "aresta-clima-historico",
         "v2/calibracao/previsoes/ano=2026/mes=12/dia=26/weathernext_3_20261226T060000Z.json.gz",
       );
-      const wn07Cal = r2Fake.obterObjeto(
-        "aresta-clima-historico",
-        "v2/calibracao/previsoes/ano=2026/mes=12/dia=26/weathernext_3_20261226T070000Z.json.gz",
-      );
-      assert.ok(wn06Pub && wn07Pub && wn06Cal && wn07Cal);
+      assert.ok(wn06Pub && wn06Cal);
+      assert.equal(wn07PubAntes, undefined);
       const decWn06Cal = await descomprimirJsonGzip<MicroArquivoPrevisaoR2>(wn06Cal.corpo);
       assert.deepEqual(Object.keys(decWn06Cal.previsoes_por_celula), ["g0.1:-3.100,-60.000"]);
       assert.equal(
         (estadoOrq!.cache_estado_tempo_real as Record<string, unknown>).ultimo_init_weathernext_utc,
-        "2026-12-26T07:00:00Z",
+        "2026-12-26T06:00:00Z",
       );
 
       // 6. Catálogos diários v2 (público e calibração com escopo_por_fonte) + Avisos INMET v2
@@ -1062,6 +1059,17 @@ test(
         )!.corpo,
       );
       assert.equal(decTr2.bolhas_incendio_resumo, null);
+      // WeatherNext 3 (1 rodada/tick) conclui a rodada 07Z no Tick 2
+      assert.ok(
+        r2Fake.obterObjeto(
+          "aresta-clima-historico",
+          "v2/previsoes/ano=2026/mes=12/dia=26/weathernext_3_20261226T070000Z.json.gz",
+        ),
+      );
+      assert.equal(
+        (estadoOrq!.cache_estado_tempo_real as Record<string, unknown>).ultimo_init_weathernext_utc,
+        "2026-12-26T07:00:00Z",
+      );
 
       // Tick 3: mudança em altitudesPorPico (cume 1400 -> 1500 m) força republicação imediata com novo ajuste SRTM!
       altitudeCumeAtual = 1500;
@@ -1260,12 +1268,13 @@ test(
         GCP_WEATHERNEXT_SA_JSON: credenciaisJsonLocal,
         SENTRY_DSN: "https://pub@o1.ingest.sentry.io/777",
       };
-      const resp = await criarManipuladorAtualizarDadosDinamicos({
+      let relogioCaos = new Date("2026-12-26T14:53:00.000Z");
+      const manipuladorCaos = criarManipuladorAtualizarDadosDinamicos({
         obterVariavelAmbiente: (k) => vars[k],
         relatorSentry: sentryFake,
         relatorSentryCrons: cronsFake,
         publicadorR2: r2Fake,
-        relogio: () => new Date("2026-12-26T14:53:00.000Z"),
+        relogio: () => relogioCaos,
         urlRainViewerMapas: `${base}/public/weather-maps.json`,
         urlBaseInpe: `${base}/inpe`,
         urlCemadenCadastroJsonp: `${base}/cemaden/cadastro.json`,
@@ -1275,7 +1284,8 @@ test(
         urlAlertasInmet: `${base}/inmet/avisos`,
         urlBasePardig: `${base}/pardig`,
         urlBaseBigQuery: servidorBq.urlBaseBigQuery,
-      })(
+      });
+      const resp = await manipuladorCaos(
         new Request(`${base}/sync`, {
           method: "POST",
           headers: { Authorization: "Bearer sr" },
@@ -1287,6 +1297,22 @@ test(
 
       // 1. Ponteiros avançaram contiguamente SOMENTE até o 1º item confirmado (14:15Z e 06:00Z)!
       assert.equal(estadoOrq.ultimo_quadro_pardig_utc, "2026-12-26T14:15:00.000Z");
+      assert.equal(
+        (estadoOrq.cache_estado_tempo_real as Record<string, unknown>).ultimo_init_weathernext_utc,
+        "2026-12-26T06:00:00Z",
+      );
+
+      // Tick 2 (15:03Z): WeatherNext (1 rodada/tick) tenta 07:00Z, falha no R2 503 e NÃO avança o cursor!
+      relogioCaos = new Date("2026-12-26T15:03:00.000Z");
+      const resp2 = await manipuladorCaos(
+        new Request(`${base}/sync`, {
+          method: "POST",
+          headers: { Authorization: "Bearer sr" },
+        }),
+      );
+      assert.equal(resp2.status, 200);
+      const j2 = await resp2.json();
+      assert.equal(j2.saude_fontes.arquivamento_r2_historico.status, "parcial");
       assert.equal(
         (estadoOrq.cache_estado_tempo_real as Record<string, unknown>).ultimo_init_weathernext_utc,
         "2026-12-26T06:00:00Z",
@@ -2466,6 +2492,320 @@ test(
       assert.equal(
         (estadoOrq.backoff_por_fonte as Record<string, unknown>).open_meteo_gem,
         undefined,
+      );
+    } finally {
+      servidor.close();
+    }
+  },
+);
+
+test(
+  "index (MET Norway multi-tick): descarta ciclo expirado (>=5h), fatia em lotes com continuação fora do slot 5, preserva ciclo em lote parcial e avança ultima_atualizacao apenas ao zerar pendentes",
+  async () => {
+    const sentryFake = new RelatorSentryFake();
+    const cronsFake = new RelatorSentryCronsFake();
+    const r2Fake = new PublicadorR2Fake();
+    const pngVazio = await gerarPngRgba256(0, 0, 0, 0);
+    const picos3 = [
+      { id: "br_mg_lote_a", latE7: -190800000, lonE7: -434700000, latitude: -19.08, longitude: -43.47 },
+      { id: "br_mg_lote_b", latE7: -198000000, lonE7: -439200000, latitude: -19.8, longitude: -43.92 },
+      { id: "br_rj_lote_c", latE7: -224100000, lonE7: -429300000, latitude: -22.41, longitude: -42.93 },
+    ];
+    const indiceBytes = construirIndiceBinaryPb(picos3);
+    const hashViario = calcularHashCatalogoViario(picos3);
+
+    const estadoCelulasBanco = new Map<string, LinhaEstadoCelulaClima>();
+    const ultimaMetAnterior = "2026-12-27T06:50:00.000Z";
+    const atualizacaoRecenteOutras = "2026-12-27T12:43:00.000Z";
+    for (
+      const [fid, grade] of [
+        ["open_meteo_ecmwf_ifs", 0.09],
+        ["open_meteo_ecmwf_aifs", 0.25],
+        ["open_meteo_gfs", 0.125],
+        ["open_meteo_icon", 0.125],
+        ["open_meteo_ukmo", 0.09],
+        ["open_meteo_gem", 0.15],
+        ["met_norway", 0.09],
+      ] as const
+    ) {
+      estadoCelulasBanco.set(`${fid}::g${grade}:-19.080,-43.470`, {
+        fonte_id: fid,
+        celula_id: `g${grade}:-19.080,-43.470`,
+        grade_graus: grade,
+        latitude_celula: -19.08,
+        longitude_celula: -43.47,
+        altitude_modelo_m: 900,
+        rodada_modelo_utc: "2026-12-27T06:00:00Z",
+        serie_120h: {
+          fonte_id: fid,
+          nome_fonte: fid,
+          coletado_em: fid === "met_norway"
+            ? ultimaMetAnterior
+            : atualizacaoRecenteOutras,
+          rodada_modelo_utc: "2026-12-27T06:00:00Z",
+          inicio_utc: "2026-12-27T06:00:00Z",
+          passo_horas: 1,
+          horizonte_horas: 1,
+          resolucao_nativa_horas: 1,
+          temp_c: [20],
+        },
+      });
+    }
+
+    let estadoOrq: Record<string, unknown> = {
+      chave: "principal",
+      ultima_atualizacao_por_fonte: {
+        open_meteo_ecmwf_ifs: atualizacaoRecenteOutras,
+        open_meteo_ecmwf_aifs: atualizacaoRecenteOutras,
+        open_meteo_gfs: atualizacaoRecenteOutras,
+        open_meteo_icon: atualizacaoRecenteOutras,
+        open_meteo_ukmo: atualizacaoRecenteOutras,
+        open_meteo_gem: atualizacaoRecenteOutras,
+        met_norway: ultimaMetAnterior,
+        nasa_firms_inpe: atualizacaoRecenteOutras,
+        inmet_avisos: atualizacaoRecenteOutras,
+        leitura_altimetria_supabase: atualizacaoRecenteOutras,
+        leitura_malha_viaria_supabase: atualizacaoRecenteOutras,
+      },
+      ultimo_quadro_pardig_utc: "2026-12-27T12:50:00.000Z",
+      ultima_data_arquivada_utc: "2026-12-26",
+      backoff_por_fonte: {},
+      saude_fontes: {
+        leitura_altimetria_supabase: { status: "ok", verificado_em: atualizacaoRecenteOutras, detalhe: "ok" },
+        leitura_malha_viaria_supabase: { status: "ok", verificado_em: atualizacaoRecenteOutras, detalhe: "ok" },
+        overpass_osm: { status: "ok", verificado_em: atualizacaoRecenteOutras, detalhe: "ok" },
+      },
+      cache_met_norway_por_pico: {},
+      cache_estado_tempo_real: {
+        ultimo_hash_limpeza_celulas_orfas: hashViario,
+        altimetria_verificada_em: atualizacaoRecenteOutras,
+        altimetria_hash_picos: hashViario,
+        altitudes_por_pico: Object.fromEntries(picos3.map((p) => [p.id, 900])),
+        malha_viaria_verificada_em: atualizacaoRecenteOutras,
+        malha_viaria_hash_picos: hashViario,
+        // Ciclo antigo (> 5h) deve ser descartado antes de iniciar novo ciclo limpo
+        met_norway_ciclo_iniciado_em: "2026-12-27T07:00:00.000Z",
+      },
+      estado_picos: {},
+    };
+
+    const chamadasMetCoords: string[] = [];
+    let falharSegundaChamadaMet = true;
+
+    const servidor = http.createServer(async (req, res) => {
+      const u = new URL(req.url ?? "/", "http://127.0.0.1");
+      const json = (corpo: unknown, status = 200) => {
+        res.writeHead(status, { "content-type": "application/json" });
+        res.end(JSON.stringify(corpo));
+      };
+      if (u.pathname === "/v4/indice.binarypb") {
+        res.writeHead(200).end(indiceBytes);
+        return;
+      }
+      if (u.pathname === ROTA_ESTADO_ORQUESTRADOR_CLIMA) {
+        json([estadoOrq]);
+        return;
+      }
+      if (u.pathname === ROTA_ESTADO_CELULAS_CLIMA) {
+        json([...estadoCelulasBanco.values()]);
+        return;
+      }
+      if (u.pathname === ROTA_PONTOS_CALIBRACAO_PRIVADOS) {
+        json([]);
+        return;
+      }
+      if (u.pathname === ROTA_RPC_UPSERT_ESTADO_CELULAS) {
+        const p = JSON.parse(await lerCorpoHttp(req)) as { p_linhas: LinhaEstadoCelulaClima[] };
+        for (const l of p.p_linhas) {
+          estadoCelulasBanco.set(`${l.fonte_id}::${l.celula_id}`, l);
+        }
+        res.writeHead(200).end(String(p.p_linhas.length));
+        return;
+      }
+      if (u.pathname === ROTA_RPC_SALVAR_ESTADO_ORQUESTRADOR) {
+        const p = JSON.parse(await lerCorpoHttp(req));
+        estadoOrq = {
+          chave: "principal",
+          ultima_atualizacao_por_fonte: p.p_ultima_atualizacao_por_fonte,
+          ultimo_quadro_pardig_utc: p.p_ultimo_quadro_pardig_utc,
+          ultima_data_arquivada_utc: p.p_ultima_data_arquivada_utc,
+          backoff_por_fonte: p.p_backoff_por_fonte,
+          saude_fontes: p.p_saude_fontes,
+          cache_met_norway_por_pico: p.p_cache_met_norway_por_pico,
+          cache_estado_tempo_real: p.p_cache_estado_tempo_real,
+          estado_picos: p.p_estado_picos,
+        };
+        res.writeHead(204).end();
+        return;
+      }
+      if (
+        u.pathname === ROTA_CACHE_CADASTRO_CEMADEN ||
+        u.pathname === ROTA_CONSULTAR_HISTORICO_CHUVA_PICOS ||
+        u.pathname === ROTA_PICOS_COMUNIDADE_PENDENTES
+      ) {
+        json([]);
+        return;
+      }
+      if (u.pathname === ROTA_RPC_AUDITAR_SAUDE_INFRA_CLIMA) {
+        json({ tamanho_banco_bytes: 1024, maior_id_http_response: 1, falhas_http: [] });
+        return;
+      }
+      if (u.pathname.startsWith("/rest/v1/rpc/")) {
+        await lerCorpoHttp(req);
+        res.writeHead(200).end("0");
+        return;
+      }
+      if (u.pathname === "/cemaden/cadastro.json") {
+        res.writeHead(200).end("jsonCallback({\"estacoes\":[]})");
+        return;
+      }
+      if (u.pathname === "/cemaden/leituras.php") {
+        json({ cemaden: [] });
+        return;
+      }
+      if (u.pathname === "/public/weather-maps.json") {
+        json({ host: base, radar: { past: [{ time: 1798375800, path: "/r/1" }] } });
+        return;
+      }
+      if (u.pathname.startsWith("/r/1/") || u.pathname.startsWith("/v2/coverage/")) {
+        res.writeHead(200, { "content-type": "image/png" }).end(pngVazio);
+        return;
+      }
+      if (u.pathname === "/met-norway/complete") {
+        chamadasMetCoords.push(`${u.searchParams.get("lat")},${u.searchParams.get("lon")}`);
+        if (falharSegundaChamadaMet && chamadasMetCoords.length === 2) {
+          falharSegundaChamadaMet = false;
+          res.writeHead(503).end("erro transitorio celula 2");
+          return;
+        }
+        res.writeHead(200, {
+          "content-type": "application/json",
+          Expires: "Sun, 27 Dec 2026 12:55:00 GMT",
+          "Last-Modified": "Sun, 27 Dec 2026 12:00:00 GMT",
+        });
+        res.end(
+          JSON.stringify({
+            geometry: { type: "Point", coordinates: [-43.5, -19.1, 900] },
+            properties: {
+              meta: { updated_at: "2026-12-27T12:00:00Z" },
+              timeseries: [
+                {
+                  time: "2026-12-27T13:00:00Z",
+                  data: {
+                    instant: { details: { air_temperature: 23.0 } },
+                    next_1_hours: { details: { precipitation_amount: 0.0 } },
+                  },
+                },
+              ],
+            },
+          }),
+        );
+        return;
+      }
+      res.writeHead(404).end();
+    });
+
+    await new Promise<void>((r) => servidor.listen(0, "127.0.0.1", r));
+    const base = `http://127.0.0.1:${(servidor.address() as { port: number }).port}`;
+
+    try {
+      let relogioAtual = new Date("2026-12-27T12:53:00.000Z"); // slot 5
+      const vars: Record<string, string> = {
+        SUPABASE_URL: base,
+        SUPABASE_SERVICE_ROLE_KEY: "sr",
+        ARESTA_SERVING_INDICE_URL: `${base}/v4/indice.binarypb`,
+        NASA_FIRMS_MAP_KEY: "",
+        SENTRY_DSN: "https://pub@o1.ingest.sentry.io/777",
+      };
+      const executar = () =>
+        criarManipuladorAtualizarDadosDinamicos({
+          obterVariavelAmbiente: (k) => vars[k],
+          relatorSentry: sentryFake,
+          relatorSentryCrons: cronsFake,
+          publicadorR2: r2Fake,
+          relogio: () => relogioAtual,
+          urlRainViewerMapas: `${base}/public/weather-maps.json`,
+          urlCemadenCadastroJsonp: `${base}/cemaden/cadastro.json`,
+          urlCemadenLeiturasUfBase: `${base}/cemaden/leituras.php`,
+          urlBaseOpenMeteo: `${base}/open-meteo/v1/forecast`,
+          urlBaseMetNorway: `${base}/met-norway/complete`,
+          maxCelulasMetNorwayPorTick: 2,
+          urlAlertasInmet: `${base}/inmet/avisos`,
+          urlBasePardig: `${base}/pardig`,
+        })(
+          new Request(`${base}/sync`, {
+            method: "POST",
+            headers: { Authorization: "Bearer sr" },
+          }),
+        );
+
+      // Tick 1 (12:53Z, slot 5): ciclo antigo 07:00Z é descartado; lote de 2 tem 1 sucesso + 1 erro 503 -> "parcial",
+      // grava met_norway_ciclo_iniciado_em = 12:53Z, entra em backoff (9 min) e NÃO avança ultima_atualizacao_por_fonte
+      const r1 = await executar();
+      assert.equal(r1.status, 200);
+      const j1 = await r1.json();
+      assert.equal(j1.saude_fontes.met_norway.status, "parcial");
+      assert.equal(chamadasMetCoords.length, 2);
+      assert.equal(
+        (estadoOrq.cache_estado_tempo_real as Record<string, unknown>).met_norway_ciclo_iniciado_em,
+        "2026-12-27T12:53:00.000Z",
+      );
+      assert.equal(
+        (estadoOrq.ultima_atualizacao_por_fonte as Record<string, string>).met_norway,
+        ultimaMetAnterior,
+      );
+
+      // Tick 2 (13:03Z, slot 0 — fora do slot 5, após backoff 13:02Z): continuação via fontesEmContinuacao!
+      // Pula a 1ª célula já verificada às 12:53Z (mesmo após Expires 12:55Z) e coleta exatamente as 2 restantes (célula 2 + célula 3),
+      // zerando pendentes, limpando met_norway_ciclo_iniciado_em e avançando ultima_atualizacao_por_fonte!
+      relogioAtual = new Date("2026-12-27T13:03:00.000Z");
+      const r2 = await executar();
+      assert.equal(r2.status, 200);
+      const j2 = await r2.json();
+      assert.equal(j2.saude_fontes.met_norway.status, "ok");
+      assert.equal(chamadasMetCoords.length, 4); // 2 no tick 1 + 2 no tick 2 (zero reconsulta da célula 1!)
+      assert.equal(
+        (estadoOrq.cache_estado_tempo_real as Record<string, unknown>).met_norway_ciclo_iniciado_em,
+        undefined,
+      );
+      assert.equal(
+        (estadoOrq.ultima_atualizacao_por_fonte as Record<string, string>).met_norway,
+        "2026-12-27T13:03:00.000Z",
+      );
+
+      // Tick 3 (19:53Z, novo ciclo com max 1 célula/tick): 1 sucesso + 2 pendentes -> status "ok",
+      // persiste met_norway_ciclo_iniciado_em sem avançar ultima_atualizacao_por_fonte
+      relogioAtual = new Date("2026-12-27T19:53:00.000Z");
+      const r3 = await criarManipuladorAtualizarDadosDinamicos({
+        obterVariavelAmbiente: (k) => vars[k],
+        relatorSentry: sentryFake,
+        relatorSentryCrons: cronsFake,
+        publicadorR2: r2Fake,
+        relogio: () => relogioAtual,
+        urlRainViewerMapas: `${base}/public/weather-maps.json`,
+        urlCemadenCadastroJsonp: `${base}/cemaden/cadastro.json`,
+        urlCemadenLeiturasUfBase: `${base}/cemaden/leituras.php`,
+        urlBaseOpenMeteo: `${base}/open-meteo/v1/forecast`,
+        urlBaseMetNorway: `${base}/met-norway/complete`,
+        maxCelulasMetNorwayPorTick: 1,
+        urlAlertasInmet: `${base}/inmet/avisos`,
+        urlBasePardig: `${base}/pardig`,
+      })(
+        new Request(`${base}/sync`, {
+          method: "POST",
+          headers: { Authorization: "Bearer sr" },
+        }),
+      );
+      assert.equal(r3.status, 200);
+      const j3 = await r3.json();
+      assert.equal(j3.saude_fontes.met_norway.status, "ok");
+      assert.equal(
+        (estadoOrq.cache_estado_tempo_real as Record<string, unknown>).met_norway_ciclo_iniciado_em,
+        "2026-12-27T19:53:00.000Z",
+      );
+      assert.equal(
+        (estadoOrq.ultima_atualizacao_por_fonte as Record<string, string>).met_norway,
+        "2026-12-27T13:03:00.000Z",
       );
     } finally {
       servidor.close();

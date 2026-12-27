@@ -220,3 +220,39 @@ Deno.test("registro_fontes_clima: GuardaOrcamentoExecucao sinaliza estouro preve
   assertEquals(guardaCpu.cpuDecorridaMs(), 1400);
   assertEquals(guardaCpu.motivoEstouro(), "cpu");
 });
+
+Deno.test("registro_fontes_clima: fontesEmContinuacao permite concluir lotes pendentes de met_norway fora do slot preferencial junto com Open-Meteo", () => {
+  const agoraSlot0 = new Date("2026-12-27T12:03:00Z"); // slot 0 (ecmwf_ifs), met_norway é slot 5
+  const planoSemCont = selecionarFontesParaTick({
+    agora: agoraSlot0,
+    ultimaAtualizacaoPorFonte: {
+      open_meteo_ecmwf_ifs: "2026-12-27T06:00:00Z",
+      open_meteo_ecmwf_aifs: "2026-12-27T11:00:00Z",
+      open_meteo_gfs: "2026-12-27T11:00:00Z",
+      open_meteo_icon: "2026-12-27T11:00:00Z",
+      open_meteo_ukmo: "2026-12-27T11:00:00Z",
+      open_meteo_gem: "2026-12-27T11:00:00Z",
+      met_norway: "2026-12-27T06:00:00Z", // 363 min (>= 358, < 418 atraso severo)
+    },
+    backoffPorFonte: {},
+  });
+  assertEquals(planoSemCont.executar.includes("open_meteo_ecmwf_ifs"), true);
+  assertEquals(planoSemCont.executar.includes("met_norway"), false);
+
+  const planoComCont = selecionarFontesParaTick({
+    agora: agoraSlot0,
+    ultimaAtualizacaoPorFonte: {
+      open_meteo_ecmwf_ifs: "2026-12-27T06:00:00Z",
+      open_meteo_ecmwf_aifs: "2026-12-27T11:00:00Z",
+      open_meteo_gfs: "2026-12-27T11:00:00Z",
+      open_meteo_icon: "2026-12-27T11:00:00Z",
+      open_meteo_ukmo: "2026-12-27T11:00:00Z",
+      open_meteo_gem: "2026-12-27T11:00:00Z",
+      met_norway: "2026-12-27T06:00:00Z",
+    },
+    backoffPorFonte: {},
+    fontesEmContinuacao: new Set(["met_norway"]),
+  });
+  assertEquals(planoComCont.executar.includes("open_meteo_ecmwf_ifs"), true);
+  assertEquals(planoComCont.executar.includes("met_norway"), true);
+});

@@ -157,6 +157,8 @@ export interface CacheEstadoTempoReal {
   ultimo_hash_catalogo_calibracao_v2?: string;
   /** Último `hashCatalogoPicos` para o qual a limpeza de células órfãs foi executada nas 7 fontes públicas. */
   ultimo_hash_limpeza_celulas_orfas?: string;
+  /** Carimbo ISO-8601 de início do ciclo multi-tick em andamento do MET Norway (`<= 65` células HTTP por tick). */
+  met_norway_ciclo_iniciado_em?: string;
 }
 
 /** Metadados leves persistidos por pico em `estado_orquestrador_clima.estado_picos` (sem séries horárias, ~150 B/pico). */

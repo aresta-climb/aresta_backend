@@ -3,7 +3,10 @@
 
 import { assert, assertEquals } from "@std/assert";
 import http from "node:http";
-import { coletarPrevisaoMetNorway } from "./coletor_previsao_met_norway.ts";
+import {
+  coletarPrevisaoMetNorway,
+  MAX_CELULAS_REQUISICAO_POR_TICK_MET_NORWAY,
+} from "./coletor_previsao_met_norway.ts";
 import type { CelulaGradeClima } from "./grade_celulas_clima.ts";
 import { RegistroSaudeFontes } from "./saude_fontes.ts";
 
@@ -420,4 +423,125 @@ Deno.test("coletor_previsao_met_norway: aplica Expires, If-Modified-Since -> 304
     r304Herdado.cacheAtualizado[CELULA_PRIVADA.celulaId].ultimo_inicio_utc,
     "2026-12-22T06:00:00Z",
   );
+});
+
+Deno.test("coletor_previsao_met_norway: fatia em até 65 células por tick e conclui todas as células em múltiplos ticks sem starvation", async () => {
+  assertEquals(MAX_CELULAS_REQUISICAO_POR_TICK_MET_NORWAY, 65);
+
+  const celulas = [
+    { celulaId: "g0.09:-19.080,-43.470", gradeGraus: 0.09, latitude: -19.08, longitude: -43.47 },
+    { celulaId: "g0.09:-19.350,-43.650", gradeGraus: 0.09, latitude: -19.35, longitude: -43.65 },
+    { celulaId: "g0.09:-19.800,-43.920", gradeGraus: 0.09, latitude: -19.8, longitude: -43.92 },
+    { celulaId: "g0.09:-22.410,-42.930", gradeGraus: 0.09, latitude: -22.41, longitude: -42.93 },
+    { celulaId: "g0.09:-23.580,-46.620", gradeGraus: 0.09, latitude: -23.58, longitude: -46.62 },
+  ];
+
+  const coordsConsultadas: string[] = [];
+  const fetchFake: typeof fetch = (input) => {
+    const u = new URL(String(input));
+    coordsConsultadas.push(`${u.searchParams.get("lat")},${u.searchParams.get("lon")}`);
+    return Promise.resolve(
+      new Response(
+        JSON.stringify({
+          geometry: { type: "Point", coordinates: [-43.5, -19.3, 950] },
+          properties: {
+            meta: { updated_at: "2026-12-27T12:00:00Z" },
+            timeseries: [
+              {
+                time: "2026-12-27T12:00:00Z",
+                data: {
+                  instant: { details: { air_temperature: 22.0, relative_humidity: 60 } },
+                  next_1_hours: { details: { precipitation_amount: 0.0 } },
+                },
+              },
+            ],
+          },
+        }),
+        {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json",
+            // Expires curto (5 min) para provar que cicloIniciadoEm evita reconsultar lote 1 no tick 2
+            Expires: "Sun, 27 Dec 2026 12:05:00 GMT",
+            "Last-Modified": "Sun, 27 Dec 2026 12:00:00 GMT",
+          },
+        },
+      ),
+    );
+  };
+
+  const inicioCiclo = "2026-12-27T12:00:00.000Z";
+  const saude = new RegistroSaudeFontes();
+
+  // Tick 1: coleta apenas 2 de 5 células -> 3 pendentes restantes, status OK
+  const t1 = await coletarPrevisaoMetNorway({
+    celulas,
+    cacheAnterior: {},
+    seriesAnterioresPorCelula: {},
+    agora: new Date("2026-12-27T12:00:00.000Z"),
+    maxCelulasRequisicaoPorTick: 2,
+    cicloIniciadoEm: inicioCiclo,
+    saude,
+    fetchFn: fetchFake,
+  });
+  assertEquals(t1.status, "ok");
+  assertEquals(t1.atualizadosNaRodada, 2);
+  assertEquals(t1.celulasPendentesRestantes, 3);
+  assertEquals(coordsConsultadas.length, 2);
+
+  // Tick 2 (+10 min, após Expires 12:05Z das primeiras 2): pula as 2 já verificadas no ciclo e pega as próximas 2!
+  const t2 = await coletarPrevisaoMetNorway({
+    celulas,
+    cacheAnterior: t1.cacheAtualizado,
+    seriesAnterioresPorCelula: t1.seriesPorCelula,
+    agora: new Date("2026-12-27T12:10:00.000Z"),
+    maxCelulasRequisicaoPorTick: 2,
+    cicloIniciadoEm: inicioCiclo,
+    saude,
+    fetchFn: fetchFake,
+  });
+  assertEquals(t2.status, "ok");
+  assertEquals(t2.atualizadosNaRodada, 2);
+  assertEquals(t2.celulasPendentesRestantes, 1);
+  assertEquals(coordsConsultadas.length, 4);
+
+  // Tick 3 (+20 min): coleta a 5ª célula e conclui o ciclo (0 pendentes)
+  const t3 = await coletarPrevisaoMetNorway({
+    celulas,
+    cacheAnterior: t2.cacheAtualizado,
+    seriesAnterioresPorCelula: t2.seriesPorCelula,
+    agora: new Date("2026-12-27T12:20:00.000Z"),
+    maxCelulasRequisicaoPorTick: 2,
+    cicloIniciadoEm: inicioCiclo,
+    saude,
+    fetchFn: fetchFake,
+  });
+  assertEquals(t3.status, "ok");
+  assertEquals(t3.atualizadosNaRodada, 1);
+  assertEquals(t3.celulasPendentesRestantes, 0);
+  assertEquals(coordsConsultadas.length, 5);
+  assertEquals(new Set(coordsConsultadas).size, 5);
+
+  // Se TODAS as células do lote atual falharem, retorna status "falha" mesmo havendo células adiadas com serieAnterior
+  const tFalhaLote = await coletarPrevisaoMetNorway({
+    celulas,
+    cacheAnterior: {
+      [celulas[0].celulaId]: {
+        ultima_verificacao_em: "2026-12-27T08:00:00.000Z",
+        ultima_rodada_modelo_utc: "2026-12-27T06:00:00Z",
+      },
+      [celulas[1].celulaId]: {
+        ultima_verificacao_em: "2026-12-27T06:00:00.000Z",
+        ultima_rodada_modelo_utc: "2026-12-27T06:00:00Z",
+      },
+    },
+    seriesAnterioresPorCelula: t3.seriesPorCelula,
+    agora: new Date("2026-12-27T18:00:00.000Z"),
+    maxCelulasRequisicaoPorTick: 2,
+    saude,
+    fetchFn: () => Promise.resolve(new Response("indisponivel", { status: 503 })),
+  });
+  assertEquals(tFalhaLote.status, "falha");
+  assertEquals(tFalhaLote.celulasPendentesRestantes, 3);
+  assertEquals(Object.keys(tFalhaLote.seriesPorCelula).length, 3);
 });

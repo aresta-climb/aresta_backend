@@ -251,6 +251,12 @@ export interface EntradaSelecaoFontesTick {
   ultimaAtualizacaoPorFonte: Readonly<Record<string, string>>;
   backoffPorFonte: Readonly<Record<string, BackoffFonte>>;
   maxPrevisoesPorTick?: number;
+  /**
+   * Fontes com ciclo multi-tick em andamento (ex.: `met_norway` fatiado em lotes de 65 células)
+   * autorizadas a prosseguir no próximo tick fora do `slotPreferencial`, respeitando backoff
+   * e teto `maxPrevisoesPorTick`.
+   */
+  fontesEmContinuacao?: ReadonlySet<IdFonteClima>;
 }
 
 export interface PlanoExecucaoTick {
@@ -293,12 +299,15 @@ export function selecionarFontesParaTick(
       continue;
     }
 
+    const emContinuacao = Boolean(
+      entrada.fontesEmContinuacao?.has(fonte.fonteId),
+    );
     const ultimaIso = entrada.ultimaAtualizacaoPorFonte[fonte.fonteId];
     const idadeMinutos = ultimaIso && Number.isFinite(Date.parse(ultimaIso))
       ? (agoraMs - Date.parse(ultimaIso)) / 60_000
       : Infinity;
 
-    if (idadeMinutos < fonte.cicloMinutos) {
+    if (idadeMinutos < fonte.cicloMinutos && !emContinuacao) {
       puladasPorFrescor.push(fonte.fonteId);
       continue;
     }
@@ -322,10 +331,10 @@ export function selecionarFontesParaTick(
     const atrasoSevero =
       !Number.isFinite(idadeMinutos) ||
       idadeMinutos >= fonte.cicloMinutos + TOLERANCIA_ATRASO_SLOT_MINUTOS;
-    if (noSlot || atrasoSevero) {
+    if (noSlot || atrasoSevero || emContinuacao) {
       candidatasPrevisao.push({
         fonte,
-        prioridadeSlot: noSlot ? 0 : 1,
+        prioridadeSlot: noSlot || emContinuacao ? 0 : 1,
         atrasoMinutos: idadeMinutos - fonte.cicloMinutos,
       });
     } else {
