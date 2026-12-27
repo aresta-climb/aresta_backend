@@ -35,7 +35,7 @@ cloudflare/
 gcp/
 └── vm-servicos/          # Docker Compose da VM dedicada GCP (ntfy + WAHA + proxy Open-Meteo Brotli + Cloudflare Tunnel + monitor-saude Sentry)
 scripts/
-└── datalake/             # Camada fria do Data Lake climático v2 (D-14 -> Google Drive .tar ustar, sync INMET 24h, migração v1->v2 e setup OAuth, PEA-0040)
+└── datalake/             # Camada fria do Data Lake climático v2 (backup D-2 / expurgo D-14 -> Google Drive .tar ustar, sync INMET 24h e setup OAuth, PEA-0040)
 docs/
 └── acompanhamento_alertas_celular.md # Instruções públicas para acompanhar alertas no celular via ntfy e Discord
 supabase/
