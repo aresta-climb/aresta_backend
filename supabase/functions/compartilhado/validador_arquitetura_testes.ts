@@ -83,6 +83,29 @@ async function listarArquivosTs(
   return encontrados.sort();
 }
 
+async function listarArtefatosDeploy(
+  raiz: string,
+  subpasta = "",
+): Promise<string[]> {
+  const atual = subpasta ? `${raiz}/${subpasta}` : raiz;
+  const encontrados: string[] = [];
+
+  for await (const entrada of Deno.readDir(atual)) {
+    if (DIRETORIOS_IGNORADOS.has(entrada.name)) continue;
+    const relativo = subpasta ? `${subpasta}/${entrada.name}` : entrada.name;
+    if (entrada.isDirectory) {
+      encontrados.push(...(await listarArtefatosDeploy(raiz, relativo)));
+    } else if (
+      entrada.name.startsWith("Dockerfile") ||
+      /^\.github\/workflows\/deploy-[^/]+\.ya?ml$/.test(relativo)
+    ) {
+      encontrados.push(relativo);
+    }
+  }
+
+  return encontrados.sort();
+}
+
 function candidatosTesteEspelhado(relativo: string): string[] {
   const indiceBarra = relativo.lastIndexOf("/");
   const pasta = relativo.slice(0, indiceBarra);
@@ -225,6 +248,16 @@ export async function validarArquiteturaTestesBackend(
     vistosPadroes,
     erros,
   );
+
+  for (const artefato of await listarArtefatosDeploy(diretorioRaiz)) {
+    const conteudo = await Deno.readTextFile(`${diretorioRaiz}/${artefato}`);
+    const matchFake = conteudo.match(/[A-Za-z0-9_./-]*_fake\.ts\b/);
+    if (matchFake) {
+      erros.push(
+        `${artefato}: referência proibida a Fake em artefato de deploy (${matchFake[0]})`,
+      );
+    }
+  }
 
   return erros.sort();
 }

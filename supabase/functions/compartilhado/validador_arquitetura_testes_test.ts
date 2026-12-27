@@ -77,12 +77,14 @@ Deno.test("validador_arquitetura_testes: aprova arvore conforme e ignora pastas 
   }
 });
 
-Deno.test("validador_arquitetura_testes: bloqueia import de *_fake.ts em producao e Fake dentro de cloudflare/*/src/", async () => {
+Deno.test("validador_arquitetura_testes: bloqueia import de *_fake.ts em producao, Fake dentro de cloudflare/*/src/ e Fake em Dockerfile ou deploy-*.yml", async () => {
   const dir = await criarArvoreTemporaria({
     "cloudflare/w/src/index.ts": 'import { F } from "./sub_fake.ts";\nexport const v = F;\n',
     "cloudflare/w/src/sub_fake.ts": "export const F = 1;\n",
     "cloudflare/w/test/index_test.ts": "export {};\n",
     "cloudflare/w/test/sub_fake_test.ts": "export {};\n",
+    "gcp/vm-servicos/Dockerfile.monitor": "FROM denoland/deno:alpine\nCOPY cliente_sentry_vm_fake.ts ./\n",
+    ".github/workflows/deploy-gcp.yml": "run: cp cliente_sentry_vm_fake.ts /app/\n",
   });
   try {
     const erros = await validarArquiteturaTestesBackend(dir, {
@@ -93,6 +95,8 @@ Deno.test("validador_arquitetura_testes: bloqueia import de *_fake.ts em produca
     });
     assert(erros.some((e) => e.includes("cloudflare/w/src/index.ts") && e.includes("importação proibida de Fake")));
     assert(erros.some((e) => e.includes("cloudflare/w/src/sub_fake.ts") && e.includes("Fake localizado dentro de src/")));
+    assert(erros.some((e) => e.includes("Dockerfile.monitor") && e.includes("artefato de deploy")));
+    assert(erros.some((e) => e.includes("deploy-gcp.yml") && e.includes("artefato de deploy")));
   } finally {
     await Deno.remove(dir, { recursive: true });
   }

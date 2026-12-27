@@ -92,6 +92,7 @@ jobs:
           rm -rf "$COV_DIR"
           cd "cloudflare/${{ matrix.worker }}"
           npm clean-install --dry-run
+          npm audit --audit-level=high
           cd ../..
           deno test -A --config supabase/functions/deno.json \
             --filter "/escopo worker ${{ matrix.worker }}|todos os arquivos/" \

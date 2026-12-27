@@ -32,6 +32,8 @@ import {
 const URL_REPOSITORIO_GITHUB = "https://github.com/aresta-climb/aresta_db.git";
 const SUFIXO_INFO_REFS = ROTA_GIT_PROXY_INFO_REFS.slice(ROTA_GIT_PROXY_BASE.length);
 const SUFIXO_RECEIVE_PACK = ROTA_GIT_PROXY_RECEIVE_PACK.slice(ROTA_GIT_PROXY_BASE.length);
+const SERVICO_GIT_PERMITIDO = "git-receive-pack";
+export const LIMITE_BYTES_RECEIVE_PACK_PADRAO = 50 * 1024 * 1024;
 
 export interface ContextoGitProxy {
   clienteSupabase?: SupabaseClient;
@@ -46,6 +48,7 @@ export interface ContextoGitProxy {
     authorName: string;
   }) => Promise<RegistroBranchSugestao | null>;
   executarFetchGithub?: (url: string, init?: RequestInit) => Promise<Response>;
+  limiteBytesReceivePack?: number;
   tokenBot?: string;
   sentryDsn?: string;
   relatorSentry?: InterfaceRelatorSentry;
@@ -75,7 +78,7 @@ export async function processarRequisicaoGitProxy(
       contexto?.relatorSentry,
     );
     return new Response(
-      `Erro interno no git-proxy: ${erro?.message || erro}`,
+      "Erro interno no git-proxy.",
       {
         status: 500,
         headers: CABECALHOS_CORS,
@@ -120,11 +123,26 @@ async function executarFluxoGitProxy(
   const urlRequisicao = new URL(requisicao.url);
   const funcaoFetchGithub = contexto?.executarFetchGithub || fetch;
 
-  // 1. Rota GET /info/refs?service=git-receive-pack
+  // 1. Rota GET /info/refs?service=git-receive-pack (estritamente push)
   if (requisicao.method === "GET") {
+    const parametros = Array.from(urlRequisicao.searchParams.entries());
+    const servicoSolicitado = urlRequisicao.searchParams.get("service");
+    if (
+      parametros.length !== 1 ||
+      servicoSolicitado !== SERVICO_GIT_PERMITIDO
+    ) {
+      return new Response(
+        "Requisição inválida: apenas o serviço git-receive-pack é permitido.",
+        {
+          status: 400,
+          headers: CABECALHOS_CORS,
+        },
+      );
+    }
+
     const tokenBot = contexto?.tokenBot || (await obterTokenAutenticacaoGithub());
     const credencialGithub = `Basic ${btoa(`x-access-token:${tokenBot}`)}`;
-    const urlGithub = `${URL_REPOSITORIO_GITHUB}${SUFIXO_INFO_REFS}${urlRequisicao.search}`;
+    const urlGithub = `${URL_REPOSITORIO_GITHUB}${SUFIXO_INFO_REFS}?service=${SERVICO_GIT_PERMITIDO}`;
     const respostaGithub = await funcaoFetchGithub(urlGithub, {
       method: "GET",
       headers: {
@@ -162,7 +180,32 @@ async function executarFluxoGitProxy(
 
   // 2. Rota POST /git-receive-pack
   if (requisicao.method === "POST") {
+    const limiteBytes =
+      contexto?.limiteBytesReceivePack ?? LIMITE_BYTES_RECEIVE_PACK_PADRAO;
+    const contentLengthHeader = requisicao.headers.get("Content-Length");
+    if (contentLengthHeader) {
+      const tamanhoDeclarado = Number(contentLengthHeader);
+      if (Number.isFinite(tamanhoDeclarado) && tamanhoDeclarado > limiteBytes) {
+        return new Response(
+          "Payload excede o limite máximo permitido pelo git-proxy.",
+          {
+            status: 413,
+            headers: CABECALHOS_CORS,
+          },
+        );
+      }
+    }
+
     const corpoArrayBuffer = await requisicao.arrayBuffer();
+    if (corpoArrayBuffer.byteLength > limiteBytes) {
+      return new Response(
+        "Payload excede o limite máximo permitido pelo git-proxy.",
+        {
+          status: 413,
+          headers: CABECALHOS_CORS,
+        },
+      );
+    }
     const bufferCompleto = new Uint8Array(corpoArrayBuffer);
 
     const comandos = extrairComandosGit(bufferCompleto);

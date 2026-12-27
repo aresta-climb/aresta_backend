@@ -391,7 +391,7 @@ Deno.test("git-proxy: reporta ao Sentry em erro 500 do GitHub, erro ng no pkt-li
   assertEquals(relatorFake.eventos.length, 1);
   assertEquals(relatorFake.eventos[0].tags.etapa, "registrar_nova_branch");
 
-  // 4. Exceção inesperada na fronteira -> 500 + Sentry
+  // 4. Exceção inesperada na fronteira -> 500 sanitizado (sem vazar erro interno) + Sentry com detalhe original
   relatorFake.limpar();
   const resExcecao = await processarRequisicaoGitProxy(
     new Request("http://localhost/git-proxy/info/refs?service=git-receive-pack", {
@@ -400,11 +400,58 @@ Deno.test("git-proxy: reporta ao Sentry em erro 500 do GitHub, erro ng no pkt-li
     }),
     {
       ...contextoBase,
-      executarFetchGithub: () => Promise.reject(new Error("Falha de rede inesperada no GitHub")),
+      executarFetchGithub: () => Promise.reject(new Error("SEGREDO_INTERNO_GITHUB_STACK")),
     },
   );
   assertEquals(resExcecao.status, 500);
+  const corpo500 = await resExcecao.text();
+  assertEquals(corpo500.includes("SEGREDO_INTERNO_GITHUB_STACK"), false);
   assertEquals(relatorFake.eventos.length, 1);
   assertEquals(relatorFake.eventos[0].servico, "supabase-git-proxy");
   assertEquals(supabaseFake.forcarErroBanco, false);
+});
+
+Deno.test("git-proxy: bloqueia service diferente de git-receive-pack (400), query extra (400) e pack acima do limite (413)", async () => {
+  const { contextoBase } = criarAmbienteGitProxy();
+  let githubChamado = false;
+  const ctxComSonda = {
+    ...contextoBase,
+    executarFetchGithub: () => {
+      githubChamado = true;
+      return Promise.resolve(new Response("ok", { status: 200 }));
+    },
+  };
+
+  for (const urlProibida of [
+    "http://localhost/git-proxy/info/refs?service=git-upload-pack",
+    "http://localhost/git-proxy/info/refs",
+    "http://localhost/git-proxy/info/refs?service=git-receive-pack&extra=1",
+  ]) {
+    const res = await processarRequisicaoGitProxy(
+      new Request(urlProibida, {
+        method: "GET",
+        headers: { Authorization: "Bearer token-jwt-valido" },
+      }),
+      ctxComSonda,
+    );
+    assertEquals(res.status, 400, `Esperava 400 para ${urlProibida}`);
+    await res.body?.cancel();
+  }
+  assertEquals(githubChamado, false);
+
+  const corpoGrande = new Uint8Array(2048);
+  const res413 = await processarRequisicaoGitProxy(
+    new Request("http://localhost/git-proxy/git-receive-pack", {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer token-jwt-valido",
+        "Content-Type": "application/x-git-receive-pack-request",
+      },
+      body: corpoGrande as unknown as BodyInit,
+    }),
+    { ...ctxComSonda, limiteBytesReceivePack: 1024 },
+  );
+  assertEquals(res413.status, 413);
+  await res413.body?.cancel();
+  assertEquals(githubChamado, false);
 });

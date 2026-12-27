@@ -3,6 +3,7 @@
 
 import {
   assertEquals,
+  assertRejects,
   assertThrows,
 } from "@std/assert";
 import {
@@ -179,4 +180,83 @@ Deno.test("extrator_indice_epub: suporta descompressão DEFLATE, MIME types e re
   );
 
   assertThrows(() => extrairIndiceZipEpub(new Uint8Array([1, 2, 3])));
+});
+
+Deno.test("extrator_indice_epub: bloqueia prototype pollution (__proto__), path traversal e ZIP bomb na descompressão", async () => {
+  const encoder = new TextEncoder();
+
+  // 1. Mapa do índice não deve herdar Object.prototype
+  const epubLimpo = construirZipEpubEmMemoria([
+    { nome: "OEBPS/relatorio.xhtml", dados: encoder.encode("<html></html>") },
+  ]);
+  const indiceLimpo = extrairIndiceZipEpub(epubLimpo);
+  assertEquals(Object.getPrototypeOf(indiceLimpo), null);
+
+  // 2. Nomes maliciosos (prototype pollution, path traversal, caminho absoluto, controle) rejeitados
+  for (const nomeProibido of [
+    "__proto__",
+    "OEBPS/__proto__/x",
+    "constructor",
+    "prototype",
+    "../segredo.txt",
+    "OEBPS/../../etc/passwd",
+    "/etc/passwd",
+    "OEBPS/arq\x00.txt",
+  ]) {
+    const epubMalicioso = construirZipEpubEmMemoria([
+      { nome: nomeProibido, dados: encoder.encode("x") },
+    ]);
+    assertThrows(
+      () => extrairIndiceZipEpub(epubMalicioso),
+      Error,
+      "inválido",
+      `Esperava rejeição para entrada ZIP '${nomeProibido}'`,
+    );
+  }
+
+  // 3. ZIP bomb: payload altamente repetitivo (256 KiB de zeros) comprimido em poucos bytes
+  const zeros = new Uint8Array(256 * 1024);
+  const streamBomb = new Blob([zeros])
+    .stream()
+    .pipeThrough(new CompressionStream("deflate-raw"));
+  const bombComprimida = new Uint8Array(await new Response(streamBomb).arrayBuffer());
+  const epubBomb = construirZipEpubEmMemoria([
+    { nome: "OEBPS/bomba.xhtml", dados: bombComprimida, metodo: 8 },
+  ]);
+
+  await assertRejects(
+    () =>
+      extrairArquivoDoEpub(epubBomb, "OEBPS/bomba.xhtml", undefined, {
+        limiteBytesDescomprimidos: 64 * 1024,
+      }),
+    Error,
+    "limite",
+  );
+
+  // Também rejeita via razão máxima de descompressão (ZIP bomb com >100x expansão acima de 64 KiB)
+  await assertRejects(
+    () =>
+      extrairArquivoDoEpub(epubBomb, "OEBPS/bomba.xhtml", undefined, {
+        limiteBytesDescomprimidos: 10 * 1024 * 1024,
+        razaoMaximaDescompressao: 20,
+      }),
+    Error,
+    "razão",
+  );
+
+  // Proteção idêntica no fluxo lerBytesEntradaDoR2
+  const bucketBomb = new BucketR2FixalogFake();
+  await bucketBomb.put("laudos/bomb/v1.epub", epubBomb);
+  const indiceBomb = extrairIndiceZipEpub(epubBomb);
+  await assertRejects(
+    () =>
+      lerBytesEntradaDoR2({
+        bucket: bucketBomb,
+        r2Key: "laudos/bomb/v1.epub",
+        entrada: indiceBomb["OEBPS/bomba.xhtml"],
+        limiteBytesDescomprimidos: 64 * 1024,
+      }),
+    Error,
+    "limite",
+  );
 });
