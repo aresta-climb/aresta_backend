@@ -66,3 +66,10 @@ O workflow `.github/workflows/pr-code-validator.yml` MUST executar `deno lint --
 #### Scenario: Regressão de cobertura ou violação de lint bloqueia Pull Request no CI
 - **WHEN** um Pull Request reduz a cobertura abaixo do piso configurado ou introduz erro de `deno lint` (`no-empty`, `no-unused-vars`, `no-ex-assign`, `no-import-prefix`, `prefer-const`, `no-control-regex`)
 - **THEN** o `validador_cobertura_lcov.ts` ou o `deno lint` reporta os arquivos afetados e encerra com código de saída diferente de zero
+
+### Requirement: Auditoria de Mutation Testing nos Módulos Críticos do Backend
+O repositório SHALL manter `supabase/functions/compartilhado/auditor_mutacao.ts` (com teste espelhado 1:1) e o workflow `.github/workflows/auditoria-mutacao-semanal.yml` (`schedule` + `workflow_dispatch`) avaliando os 6 módulos críticos de segurança e protocolo com limiar mínimo de `80%` de mutantes eliminados.
+
+#### Scenario: Auditoria de mutação executa sem modificar o workspace e reprova abaixo do limiar
+- **WHEN** `auditor_mutacao.ts` gera mutantes semânticos para um módulo crítico (`validador_escopo_arquivos.ts`, `validador_regras_branch.ts`, `analisador_pkt_line.ts`, `extrator_indice_epub.ts`, `verificador_assinatura_laudo.ts`, `validador_jwt.ts`) e executa os testes correspondentes em sandbox isolada
+- **THEN** reporta o Mutation Score e cada mutante sobrevivente (arquivo, linha e transformação), retornando código de saída diferente de zero se o score ficar abaixo do limiar mínimo configurado (`80%`)

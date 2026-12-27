@@ -47,6 +47,7 @@ Deno.test("validador_escopo_arquivos: rejeita path traversal, barras duplicadas,
     "/database/croqui.yaml",
     "database/lapinha/croqui.yaml\x00.txt",
     "database/lapinha/croqui\n.yaml",
+    "database/lapinha/croqui\x1f.yaml",
     "database\\..\\segredo.txt",
   ];
 
