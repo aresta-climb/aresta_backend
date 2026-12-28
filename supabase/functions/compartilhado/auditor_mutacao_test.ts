@@ -9,6 +9,7 @@ import {
   executarCliAuditorMutacao,
   formatarRelatorioMutacao,
   gerarMutantesCodigo,
+  resolverAlvosModificados,
 } from "./auditor_mutacao.ts";
 
 Deno.test("auditor_mutacao: gera mutantes semanticos em linhas executaveis ignorando comentarios, imports e tipos", () => {
@@ -154,4 +155,91 @@ Deno.test("auditor_mutacao: CLI retorna 0 quando score atinge limiar, 1 abaixo d
   assertEquals(resultadoSandbox.totalMutantes, 2);
   assertEquals(resultadoSandbox.eliminados, 2);
   assertEquals(resultadoSandbox.scorePercentual, 100);
+});
+
+Deno.test("auditor_mutacao: resolverAlvosModificados inclui arquivos modificados com teste espelhado e deduplica com alvos criticos", async () => {
+  const arquivosExistentes = new Set([
+    "supabase/functions/compartilhado/validador_escopo_arquivos_test.ts",
+    "supabase/functions/compartilhado/novo_modulo_test.ts",
+    "cloudflare/alertas/test/classificador_ambiente_sentry.test.ts",
+    "gcp/vm-servicos/monitor_saude_test.ts",
+  ]);
+  const alvos = resolverAlvosModificados(
+    [
+      "supabase/functions/compartilhado/validador_escopo_arquivos.ts", // já está nos críticos
+      "supabase/functions/compartilhado/novo_modulo.ts",
+      "supabase/functions/compartilhado/novo_modulo_test.ts", // ignorar teste
+      "supabase/functions/compartilhado/algo_fake.ts", // ignorar fake
+      "cloudflare/alertas/src/classificador_ambiente_sentry.ts",
+      "cloudflare/alertas/worker-configuration.d.ts", // ignorar d.ts
+      "aresta_api/src/contrato.ts", // ignorar submódulo
+      "gcp/vm-servicos/monitor_saude.ts",
+      "README.md",
+    ],
+    (caminho) => arquivosExistentes.has(caminho),
+  );
+
+  assertEquals(
+    alvos.map((a) => a.arquivoFonte),
+    [
+      "supabase/functions/compartilhado/novo_modulo.ts",
+      "cloudflare/alertas/src/classificador_ambiente_sentry.ts",
+      "gcp/vm-servicos/monitor_saude.ts",
+    ],
+  );
+  assertEquals(
+    alvos[1].arquivoTeste,
+    "cloudflare/alertas/test/classificador_ambiente_sentry.test.ts",
+  );
+
+  // CLI une críticos + arquivos modificados via --arquivos-modificados sem duplicar
+  const fontesAvaliadas: string[] = [];
+  const codigo = await executarCliAuditorMutacao(
+    [
+      "--min-score",
+      "80",
+      "--arquivos-modificados",
+      "supabase/functions/compartilhado/validador_escopo_arquivos.ts,gcp/vm-servicos/monitor_saude.ts",
+    ],
+    {
+      existeArquivo: (caminho) => arquivosExistentes.has(caminho),
+      avaliarAlvo: (alvo) => {
+        fontesAvaliadas.push(alvo.arquivoFonte);
+        return Promise.resolve({
+          arquivoFonte: alvo.arquivoFonte,
+          totalMutantes: 5,
+          eliminados: 5,
+          sobreviventes: [],
+          scorePercentual: 100,
+        });
+      },
+      imprimir: () => {},
+    },
+  );
+  assertEquals(codigo, 0);
+  assertEquals(fontesAvaliadas.length, ALVOS_MUTACAO_CRITICOS.length + 1);
+  assert(fontesAvaliadas.includes("gcp/vm-servicos/monitor_saude.ts"));
+
+  // CLI com --base-sha usa listagem git injetada
+  const fontesBaseSha: string[] = [];
+  const codigoBaseSha = await executarCliAuditorMutacao(["--base-sha", "abc1234"], {
+    existeArquivo: (caminho) => arquivosExistentes.has(caminho),
+    listarArquivosModificadosGit: (sha) => {
+      assertEquals(sha, "abc1234");
+      return Promise.resolve(["cloudflare/alertas/src/classificador_ambiente_sentry.ts"]);
+    },
+    avaliarAlvo: (alvo) => {
+      fontesBaseSha.push(alvo.arquivoFonte);
+      return Promise.resolve({
+        arquivoFonte: alvo.arquivoFonte,
+        totalMutantes: 4,
+        eliminados: 4,
+        sobreviventes: [],
+        scorePercentual: 100,
+      });
+    },
+    imprimir: () => {},
+  });
+  assertEquals(codigoBaseSha, 0);
+  assert(fontesBaseSha.includes("cloudflare/alertas/src/classificador_ambiente_sentry.ts"));
 });

@@ -251,6 +251,7 @@ Deno.test("ClienteGithubAppFake: registra criacao e sincronizacao de issues e pe
 
   githubFake.limpar();
   githubFake.definirStepsFalhosWorkflowRun(500, ["Run Validator"]);
+  githubFake.definirJobsFalhosWorkflowRun(500, ["Validar Testes e Preparar Versão Candidata"]);
   const resStepsOk = await githubFake.obterStepsFalhosWorkflowRun({
     clientId: "client-id",
     privateKey: "private-key",
@@ -260,6 +261,7 @@ Deno.test("ClienteGithubAppFake: registra criacao e sincronizacao de issues e pe
   });
   assertEquals(resStepsOk.sucesso, true);
   assertEquals(resStepsOk.nomesStepsFalhos, ["Run Validator"]);
+  assertEquals(resStepsOk.nomesJobsFalhos, ["Validar Testes e Preparar Versão Candidata"]);
   assertEquals(githubFake.consultasStepsWorkflow.length, 1);
 
   githubFake.limpar();

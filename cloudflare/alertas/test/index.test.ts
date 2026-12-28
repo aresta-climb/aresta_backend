@@ -3666,3 +3666,137 @@ Deno.test("alertas-worker: processarFilaRetentativas falha explicitamente quando
   );
   assertEquals((await filaFake.listarPendentes()).length, 1);
 });
+
+Deno.test("alertas-worker: workflows recorrentes de validacao pre-producao e falhas pre-publicacao de release roteiam para bugs_pre_prod e fecham no verde", async () => {
+  const discordFake = new ClienteDiscordFake();
+  const ntfyFake = new ClienteNtfyFake();
+  const githubFake = new ClienteGithubAppFake();
+  const env: AmbienteAlertas = {
+    ...criarAmbientePadrao(undefined, undefined, discordFake),
+    clienteNtfy: ntfyFake,
+    clienteGithubApp: githubFake,
+    ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID: "cid",
+    ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY: "pk",
+    ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID: "1",
+  };
+
+  // 1. Timeout em workflow recorrente de Robô Caótico na main -> bugs_pre_prod
+  const corpoCaosTimeout = JSON.stringify({
+    action: "completed",
+    repository: { full_name: "aresta-climb/aresta_app" },
+    workflow_run: {
+      id: 90101,
+      name: "Robô Caótico Diário (15 min)",
+      path: ".github/workflows/robo-caotico-diario.yml",
+      conclusion: "timed_out",
+      head_branch: "main",
+      event: "schedule",
+      html_url: "https://github.com/aresta-climb/aresta_app/actions/runs/90101",
+      head_commit: { message: "chore: ci", author: { name: "Renato" } },
+    },
+  });
+  const sig1 = await assinarHmacSha256Hex(env.GITHUB_WEBHOOK_SECRET, corpoCaosTimeout);
+  const res1 = await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/github", {
+      method: "POST",
+      headers: { "x-github-event": "workflow_run", "x-hub-signature-256": `sha256=${sig1}` },
+      body: corpoCaosTimeout,
+    }),
+    env,
+  );
+  assertEquals(res1.status, 200);
+  assertEquals(discordFake.mensagensEnviadas[0].urlWebhook, env.DISCORD_WEBHOOK_BUGS_URL);
+  assertEquals(ntfyFake.notificacoesEnviadas[0].topico, "bugs-pre-prod");
+  assertEquals(ntfyFake.notificacoesEnviadas[0].prioridade, 3);
+  assertEquals(
+    githubFake.issuesCriadas[0].titulo,
+    "🧪 [FALHA DE CI PRÉ-PROD] Robô Caótico Diário (15 min) (main)",
+  );
+  assertEquals(githubFake.issuesCriadas[0].labels, ["origem:teste", "bug", "prioridade:p2-media"]);
+
+  // 2. Retorno ao verde fecha automaticamente a issue pré-prod
+  const corpoCaosVerde = JSON.stringify({
+    action: "completed",
+    repository: { full_name: "aresta-climb/aresta_app" },
+    workflow_run: {
+      id: 90102,
+      name: "Robô Caótico Diário (15 min)",
+      path: ".github/workflows/robo-caotico-diario.yml",
+      conclusion: "success",
+      head_branch: "main",
+      html_url: "https://github.com/aresta-climb/aresta_app/actions/runs/90102",
+    },
+  });
+  const sig2 = await assinarHmacSha256Hex(env.GITHUB_WEBHOOK_SECRET, corpoCaosVerde);
+  const res2 = await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/github", {
+      method: "POST",
+      headers: { "x-github-event": "workflow_run", "x-hub-signature-256": `sha256=${sig2}` },
+      body: corpoCaosVerde,
+    }),
+    env,
+  );
+  assertEquals(res2.status, 200);
+  assertEquals(githubFake.issuesCriadas[0].estado, "closed");
+
+  // 3. Falha exclusiva na etapa pré-publicação de release_new_app_version.yml -> bugs_pre_prod
+  githubFake.definirStepsFalhosWorkflowRun(90103, ["Executar Campanha do Robô Caótico (5 min)"]);
+  githubFake.definirJobsFalhosWorkflowRun(90103, ["Validar Testes e Preparar Versão Candidata"]);
+  const corpoReleasePre = JSON.stringify({
+    action: "completed",
+    repository: { full_name: "aresta-climb/aresta_app" },
+    workflow_run: {
+      id: 90103,
+      name: "Unified App Release",
+      path: ".github/workflows/release_new_app_version.yml",
+      conclusion: "failure",
+      head_branch: "main",
+      html_url: "https://github.com/aresta-climb/aresta_app/actions/runs/90103",
+      head_commit: { message: "feat: ajuste", author: { name: "Renato" } },
+    },
+  });
+  const sig3 = await assinarHmacSha256Hex(env.GITHUB_WEBHOOK_SECRET, corpoReleasePre);
+  const res3 = await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/github", {
+      method: "POST",
+      headers: { "x-github-event": "workflow_run", "x-hub-signature-256": `sha256=${sig3}` },
+      body: corpoReleasePre,
+    }),
+    env,
+  );
+  assertEquals(res3.status, 200);
+  assertEquals(discordFake.mensagensEnviadas[1].urlWebhook, env.DISCORD_WEBHOOK_BUGS_URL);
+  assertEquals(
+    githubFake.issuesCriadas[1].titulo,
+    "🧪 [FALHA DE CI PRÉ-PROD] Unified App Release (main)",
+  );
+
+  // 4. Falha em etapa pós-corte/publicação de release_new_app_version.yml -> mantém incidentes_prod
+  githubFake.definirStepsFalhosWorkflowRun(90104, ["Upload para Google Play Console"]);
+  githubFake.definirJobsFalhosWorkflowRun(90104, ["Publicar Android (Sentry, Crashlytics e Google Play)"]);
+  const corpoReleasePub = JSON.stringify({
+    action: "completed",
+    repository: { full_name: "aresta-climb/aresta_app" },
+    workflow_run: {
+      id: 90104,
+      name: "Unified App Release",
+      path: ".github/workflows/release_new_app_version.yml",
+      conclusion: "failure",
+      head_branch: "main",
+      html_url: "https://github.com/aresta-climb/aresta_app/actions/runs/90104",
+      head_commit: { message: "Lançar versão", author: { name: "Renato" } },
+    },
+  });
+  const sig4 = await assinarHmacSha256Hex(env.GITHUB_WEBHOOK_SECRET, corpoReleasePub);
+  const res4 = await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/github", {
+      method: "POST",
+      headers: { "x-github-event": "workflow_run", "x-hub-signature-256": `sha256=${sig4}` },
+      body: corpoReleasePub,
+    }),
+    env,
+  );
+  assertEquals(res4.status, 200);
+  assertEquals(discordFake.mensagensEnviadas[2].urlWebhook, env.DISCORD_WEBHOOK_EMERGENCIAS_URL);
+  assertEquals(githubFake.issuesCriadas[2].titulo, "🔴 [FALHA DE CI/CD] Unified App Release (main)");
+});
