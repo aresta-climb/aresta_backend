@@ -70,17 +70,17 @@ jobs:
           deno test -A --config supabase/functions/deno.json \
             --filter "/escopo migracoes SQL|escopo compartilhado|escopo function ${{ matrix.function }}/" \
             supabase/functions/compartilhado/validador_cabecalhos_spdx_test.ts
-          deno test -A --config supabase/functions/deno.json \
-            --coverage="$COV_DIR" \
-            --ignore=supabase/functions/compartilhado/validador_cabecalhos_spdx_test.ts \
-            supabase/functions/compartilhado/ \
-            "supabase/functions/${{ matrix.function }}/"
           FUNCTION_UNDERSCORE="${{ matrix.function }}"
           FUNCTION_UNDERSCORE="${FUNCTION_UNDERSCORE//-/_}"
           TESTE_INTEGRACAO="supabase/functions/integracao_${FUNCTION_UNDERSCORE}_test.ts"
+          ALVOS_TESTE=("supabase/functions/compartilhado/" "supabase/functions/${{ matrix.function }}/")
           if [ -f "$TESTE_INTEGRACAO" ]; then
-            deno test -A --config supabase/functions/deno.json --coverage="$COV_DIR" "$TESTE_INTEGRACAO"
+            ALVOS_TESTE+=("$TESTE_INTEGRACAO")
           fi
+          deno test -A --config supabase/functions/deno.json \
+            --coverage="$COV_DIR" \
+            --ignore=supabase/functions/compartilhado/validador_cabecalhos_spdx_test.ts \
+            "${ALVOS_TESTE[@]}"
           deno coverage "$COV_DIR" --exclude="_test\.ts$|\.test\.ts$|_fake\.ts$|aresta_api"
           LCOV_FILE="${RUNNER_TEMP}/lcov-fn-${{ matrix.function }}.info"
           deno coverage "$COV_DIR" --lcov --output="$LCOV_FILE" \
