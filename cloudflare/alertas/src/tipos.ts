@@ -358,6 +358,42 @@ export interface ResultadoFecharIssuesOperacionais {
 }
 
 /**
+ * Resumo mínimo de uma execução concluída de workflow retornada pela API do GitHub Actions.
+ */
+export interface ResumoExecucaoWorkflowGithub {
+  id: number | string;
+  conclusao: string;
+  evento: string;
+  criadoEmIso: string;
+  htmlUrl?: string;
+}
+
+/**
+ * Parâmetros para consulta de estado e execuções recentes de um workflow no GitHub Actions.
+ */
+export interface OpcoesObterStatusWorkflowGithub {
+  clientId: string;
+  privateKey: string;
+  installationId: string;
+  repositorio: string;
+  arquivoWorkflow: string;
+  branch?: string;
+  evento?: string;
+  limite?: number;
+}
+
+/**
+ * Resultado da consulta de estado e histórico recente de um workflow no GitHub Actions.
+ */
+export interface ResultadoObterStatusWorkflowGithub {
+  sucesso: boolean;
+  statusHttp: number;
+  estadoWorkflow?: string;
+  execucoesRecentes: ResumoExecucaoWorkflowGithub[];
+  erro?: string;
+}
+
+/**
  * Contrato de fronteira para o cliente do GitHub App (`Aresta Climb Bot`).
  */
 export interface InterfaceClienteGithubApp {
@@ -377,6 +413,9 @@ export interface InterfaceClienteGithubApp {
   fecharIssuesOperacionaisResolvidas?(
     opcoes: OpcoesFecharIssuesOperacionais,
   ): Promise<ResultadoFecharIssuesOperacionais>;
+  obterStatusWorkflowRecorrente?(
+    opcoes: OpcoesObterStatusWorkflowGithub,
+  ): Promise<ResultadoObterStatusWorkflowGithub>;
 }
 
 /**

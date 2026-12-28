@@ -3921,3 +3921,339 @@ Deno.test("alertas-worker: allowlist de producao inclui smoke-pos-deploy-borda e
   );
   assertEquals((await res7.json()).ignorado, true);
 });
+
+Deno.test("GitHub webhook workflow_run: cancelled em schedule exige 2 falhas seguidas antes de abrir issue", async () => {
+  const discordFake = new ClienteDiscordFake();
+  const ntfyFake = new ClienteNtfyFake();
+  const githubFake = new ClienteGithubAppFake();
+  const relatorSentryFake = new RelatorSentryFake();
+  const env: AmbienteAlertas = {
+    ...criarAmbientePadrao(undefined, undefined, discordFake),
+    clienteNtfy: ntfyFake,
+    clienteGithubApp: githubFake,
+    relatorSentry: relatorSentryFake,
+    SENTRY_DSN: "https://pub@o1.ingest.sentry.io/1",
+    ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID: "cid",
+    ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY: "pk",
+    ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID: "1",
+  };
+
+  // 1. Primeiro cancelamento isolado após sucesso -> ignorado (sem issue nem alerta)
+  githubFake.definirStatusWorkflowRecorrente(
+    "aresta-climb/aresta_app",
+    "auditoria-mutacao-recorrente.yml",
+    "active",
+    [
+      { id: 8801, conclusao: "cancelled", evento: "schedule", criadoEmIso: "2026-12-28T08:00:00Z" },
+      { id: 8800, conclusao: "success", evento: "schedule", criadoEmIso: "2026-12-27T08:00:00Z" },
+    ],
+  );
+  const corpoPrimeiroCancel = JSON.stringify({
+    action: "completed",
+    repository: { full_name: "aresta-climb/aresta_app" },
+    workflow_run: {
+      id: 8801,
+      name: "Auditoria de Mutation Testing (App)",
+      path: ".github/workflows/auditoria-mutacao-recorrente.yml",
+      conclusion: "cancelled",
+      head_branch: "main",
+      event: "schedule",
+      html_url: "https://github.com/aresta-climb/aresta_app/actions/runs/8801",
+      head_commit: { message: "chore: ci", author: { name: "Renato" } },
+    },
+  });
+  const sig1 = await assinarHmacSha256Hex(env.GITHUB_WEBHOOK_SECRET, corpoPrimeiroCancel);
+  const res1 = await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/github", {
+      method: "POST",
+      headers: { "x-github-event": "workflow_run", "x-hub-signature-256": `sha256=${sig1}` },
+      body: corpoPrimeiroCancel,
+    }),
+    env,
+  );
+  assertEquals(res1.status, 200);
+  assertEquals((await res1.json()).ignorado, true);
+  assertEquals(githubFake.issuesCriadas.length, 0);
+  assertEquals(discordFake.mensagensEnviadas.length, 0);
+
+  // 2. Segundo cancelamento seguido -> abre issue pré-prod e notifica bugs_pre_prod
+  githubFake.definirStatusWorkflowRecorrente(
+    "aresta-climb/aresta_app",
+    "auditoria-mutacao-recorrente.yml",
+    "active",
+    [
+      { id: 8802, conclusao: "cancelled", evento: "schedule", criadoEmIso: "2026-12-29T08:00:00Z" },
+      { id: 8801, conclusao: "cancelled", evento: "schedule", criadoEmIso: "2026-12-28T08:00:00Z" },
+    ],
+  );
+  const corpoSegundoCancel = JSON.stringify({
+    action: "completed",
+    repository: { full_name: "aresta-climb/aresta_app" },
+    workflow_run: {
+      id: 8802,
+      name: "Auditoria de Mutation Testing (App)",
+      path: ".github/workflows/auditoria-mutacao-recorrente.yml",
+      conclusion: "cancelled",
+      head_branch: "main",
+      event: "schedule",
+      html_url: "https://github.com/aresta-climb/aresta_app/actions/runs/8802",
+      head_commit: { message: "chore: ci", author: { name: "Renato" } },
+    },
+  });
+  const sig2 = await assinarHmacSha256Hex(env.GITHUB_WEBHOOK_SECRET, corpoSegundoCancel);
+  const res2 = await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/github", {
+      method: "POST",
+      headers: { "x-github-event": "workflow_run", "x-hub-signature-256": `sha256=${sig2}` },
+      body: corpoSegundoCancel,
+    }),
+    env,
+  );
+  assertEquals(res2.status, 200);
+  assertEquals(githubFake.issuesCriadas.length, 1);
+  assertEquals(
+    githubFake.issuesCriadas[0].titulo,
+    "🧪 [FALHA DE CI PRÉ-PROD] Auditoria de Mutation Testing (App) (main)",
+  );
+  assertEquals(ntfyFake.notificacoesEnviadas[0].topico, "bugs-pre-prod");
+
+  // 3. Cancelamento em evento push/pull_request continua sempre ignorado
+  const corpoCancelPush = JSON.stringify({
+    action: "completed",
+    repository: { full_name: "aresta-climb/aresta_app" },
+    workflow_run: {
+      id: 8803,
+      name: "Auditoria de Mutation Testing (App)",
+      path: ".github/workflows/auditoria-mutacao-recorrente.yml",
+      conclusion: "cancelled",
+      head_branch: "main",
+      event: "push",
+      html_url: "https://github.com/aresta-climb/aresta_app/actions/runs/8803",
+    },
+  });
+  const sig3 = await assinarHmacSha256Hex(env.GITHUB_WEBHOOK_SECRET, corpoCancelPush);
+  const res3 = await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/github", {
+      method: "POST",
+      headers: { "x-github-event": "workflow_run", "x-hub-signature-256": `sha256=${sig3}` },
+      body: corpoCancelPush,
+    }),
+    env,
+  );
+  assertEquals((await res3.json()).ignorado, true);
+
+  // 4. Falha HTTP ao consultar histórico reporta ao Sentry e não abre falso alerta
+  githubFake.definirFalhaStatusWorkflowRecorrente("GitHub 502", 502);
+  const sig4 = await assinarHmacSha256Hex(env.GITHUB_WEBHOOK_SECRET, corpoSegundoCancel);
+  const res4 = await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/github", {
+      method: "POST",
+      headers: { "x-github-event": "workflow_run", "x-hub-signature-256": `sha256=${sig4}` },
+      body: corpoSegundoCancel,
+    }),
+    env,
+  );
+  assertEquals((await res4.json()).ignorado, true);
+  assertEquals(relatorSentryFake.eventos.length, 1);
+});
+
+Deno.test("Cron diário (0 13 * * *): vigia dead-man's switch audita os 14 workflows recorrentes, abre issues e permite auto-close", async () => {
+  const agoraMs = Date.parse("2026-12-28T13:00:00Z");
+  const discordFake = new ClienteDiscordFake();
+  const ntfyFake = new ClienteNtfyFake();
+  const githubFake = new ClienteGithubAppFake(() => agoraMs);
+  const relatorSentryFake = new RelatorSentryFake();
+  const relatorCronsFake = new RelatorSentryCronsFake();
+  const env: AmbienteAlertas = {
+    ...criarAmbientePadrao(undefined, undefined, discordFake),
+    clienteNtfy: ntfyFake,
+    clienteGithubApp: githubFake,
+    relatorSentry: relatorSentryFake,
+    relatorSentryCrons: relatorCronsFake,
+    SENTRY_DSN: "https://pub@o1.ingest.sentry.io/1",
+    ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID: "cid",
+    ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY: "pk",
+    ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID: "1",
+    agoraMsFn: () => agoraMs,
+  };
+
+  // Cron de 5 min NÃO dispara vigia de workflows
+  await executarCronAlertas(env, { cron: "*/5 * * * *" });
+  assertEquals(githubFake.consultasStatusWorkflow.length, 0);
+
+  // Configura 2 anomalias: 1 pré-prod desativado e 1 borda prod atrasado (> 36h)
+  githubFake.definirStatusWorkflowRecorrente(
+    "aresta-climb/fixalog",
+    "robo-caotico-diario.yml",
+    "disabled_inactivity",
+    [],
+  );
+  githubFake.definirStatusWorkflowRecorrente(
+    "aresta-climb/aresta_backend",
+    "smoke-pos-deploy-borda.yml",
+    "active",
+    [
+      {
+        id: 7701,
+        conclusao: "success",
+        evento: "schedule",
+        criadoEmIso: "2026-12-26T11:00:00Z",
+        htmlUrl: "https://github.com/aresta-climb/aresta_backend/actions/runs/7701",
+      },
+    ],
+  );
+
+  await executarCronAlertas(env, { cron: "0 13 * * *" });
+
+  assertEquals(githubFake.consultasStatusWorkflow.length, 14);
+  assertEquals(githubFake.issuesCriadas.length, 2);
+
+  const issueBorda = githubFake.issuesCriadas.find(
+    (i) => i.repositorio === "aresta-climb/aresta_backend",
+  )!;
+  assertEquals(
+    issueBorda.titulo,
+    "🚨 [FALHA DE DEPLOY/CI] Smoke Sintético Pós-Deploy na Borda (Read-Only) (main)",
+  );
+  assertEquals(issueBorda.labels, ["origem:producao", "emergencia", "prioridade:p0-critica"]);
+
+  const issueFixalog = githubFake.issuesCriadas.find(
+    (i) => i.repositorio === "aresta-climb/fixalog",
+  )!;
+  assertEquals(
+    issueFixalog.titulo,
+    "🧪 [FALHA DE CI PRÉ-PROD] Robô Caótico Diário (15 min) (main)",
+  );
+  assertEquals(issueFixalog.labels, ["origem:teste", "bug", "prioridade:p2-media"]);
+  assertEquals(discordFake.mensagensEnviadas.length, 2);
+  assertEquals(ntfyFake.notificacoesEnviadas.length, 2);
+
+  // Quando o workflow voltar a concluir com sucesso, o webhook workflow_run fecha automaticamente a issue aberta pelo vigia
+  const corpoRetornoVerde = JSON.stringify({
+    action: "completed",
+    repository: { full_name: "aresta-climb/fixalog" },
+    workflow_run: {
+      id: 7702,
+      name: "Robô Caótico Diário (15 min)",
+      path: ".github/workflows/robo-caotico-diario.yml",
+      conclusion: "success",
+      head_branch: "main",
+      html_url: "https://github.com/aresta-climb/fixalog/actions/runs/7702",
+    },
+  });
+  const sig = await assinarHmacSha256Hex(env.GITHUB_WEBHOOK_SECRET, corpoRetornoVerde);
+  const res = await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/github", {
+      method: "POST",
+      headers: { "x-github-event": "workflow_run", "x-hub-signature-256": `sha256=${sig}` },
+      body: corpoRetornoVerde,
+    }),
+    env,
+  );
+  assertEquals(res.status, 200);
+  assertEquals(issueFixalog.estado, "closed");
+  assertEquals(relatorSentryFake.eventos.length, 0);
+
+  // Falha HTTP na consulta de saúde durante o cron é reportada ao Sentry sem derrubar os demais workflows
+  githubFake.definirFalhaStatusWorkflowRecorrente("HTTP 503", 503);
+  await executarCronAlertas(env, { cron: "0 13 * * *" });
+  assertEquals(relatorSentryFake.eventos.length, 14);
+});
+
+Deno.test("ClienteGithubAppHttp: obterStatusWorkflowRecorrente consulta estado e execuções e trata erros HTTP/rede", async () => {
+  const parRsa = await crypto.subtle.generateKey(
+    { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
+    true,
+    ["sign", "verify"],
+  );
+  const pkcs8Bytes = new Uint8Array(await crypto.subtle.exportKey("pkcs8", parRsa.privateKey));
+  const pem = `-----BEGIN PRIVATE KEY-----\n${btoa(String.fromCharCode(...pkcs8Bytes))}\n-----END PRIVATE KEY-----`;
+
+  const ghOk = new ClienteGithubAppHttp((input) => {
+    const url = String(input);
+    if (url.endsWith("/access_tokens")) {
+      return Promise.resolve(new Response(JSON.stringify({ token: "ghs_ok" }), { status: 201 }));
+    }
+    if (url.includes("/runs?")) {
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            workflow_runs: [
+              {
+                id: 501,
+                conclusion: "cancelled",
+                event: "schedule",
+                created_at: "2026-12-28T05:00:00Z",
+                html_url: "https://github.com/aresta-climb/aresta_app/actions/runs/501",
+              },
+            ],
+          }),
+          { status: 200 },
+        ),
+      );
+    }
+    return Promise.resolve(new Response(JSON.stringify({ state: "active" }), { status: 200 }));
+  });
+
+  const resOk = await ghOk.obterStatusWorkflowRecorrente({
+    clientId: "cid",
+    privateKey: pem,
+    installationId: "1",
+    repositorio: "aresta-climb/aresta_app",
+    arquivoWorkflow: "robo-caotico-diario.yml",
+    branch: "main",
+    evento: "schedule",
+    limite: 3,
+  });
+  assertEquals(resOk.sucesso, true);
+  assertEquals(resOk.estadoWorkflow, "active");
+  assertEquals(resOk.execucoesRecentes.length, 1);
+  assertEquals(resOk.execucoesRecentes[0].conclusao, "cancelled");
+
+  const ghErroWf = new ClienteGithubAppHttp((input) => {
+    if (String(input).endsWith("/access_tokens")) {
+      return Promise.resolve(new Response(JSON.stringify({ token: "ghs_ok" }), { status: 201 }));
+    }
+    return Promise.resolve(new Response("Not Found", { status: 404 }));
+  });
+  const resErroWf = await ghErroWf.obterStatusWorkflowRecorrente({
+    clientId: "cid",
+    privateKey: pem,
+    installationId: "1",
+    repositorio: "aresta-climb/aresta_app",
+    arquivoWorkflow: "inexistente.yml",
+  });
+  assertEquals(resErroWf.sucesso, false);
+  assertEquals(resErroWf.statusHttp, 404);
+
+  const ghErroRuns = new ClienteGithubAppHttp((input) => {
+    const url = String(input);
+    if (url.endsWith("/access_tokens")) {
+      return Promise.resolve(new Response(JSON.stringify({ token: "ghs_ok" }), { status: 201 }));
+    }
+    if (url.includes("/runs?")) {
+      return Promise.resolve(new Response("Erro 502", { status: 502 }));
+    }
+    return Promise.resolve(new Response(JSON.stringify({ state: "active" }), { status: 200 }));
+  });
+  const resErroRuns = await ghErroRuns.obterStatusWorkflowRecorrente({
+    clientId: "cid",
+    privateKey: pem,
+    installationId: "1",
+    repositorio: "aresta-climb/aresta_app",
+    arquivoWorkflow: "robo-caotico-diario.yml",
+  });
+  assertEquals(resErroRuns.sucesso, false);
+  assertEquals(resErroRuns.statusHttp, 502);
+
+  const ghRede = new ClienteGithubAppHttp(() => Promise.reject(new Error("Falha TLS")));
+  const resRede = await ghRede.obterStatusWorkflowRecorrente({
+    clientId: "cid",
+    privateKey: pem,
+    installationId: "1",
+    repositorio: "aresta-climb/aresta_app",
+    arquivoWorkflow: "robo-caotico-diario.yml",
+  });
+  assertEquals(resRede.sucesso, false);
+  assertEquals(resRede.statusHttp, 0);
+});

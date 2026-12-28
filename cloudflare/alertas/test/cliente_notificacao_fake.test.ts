@@ -738,3 +738,60 @@ Deno.test("ClienteNtfyFake: registra notificacoes push com prioridade, icone e a
   assertEquals(ntfyFake.notificacoesEnviadas.length, 0);
   assertEquals(ntfyFake.deveFalhar, false);
 });
+
+Deno.test("ClienteGithubAppFake: obterStatusWorkflowRecorrente respeita configuração, filtro por evento, falha e limpar()", async () => {
+  const agoraMs = Date.parse("2026-12-28T13:00:00Z");
+  const githubFake = new ClienteGithubAppFake(() => agoraMs);
+
+  // Padrão saudável para workflow não configurado explicitamente
+  const resPadrao = await githubFake.obterStatusWorkflowRecorrente({
+    clientId: "cid",
+    privateKey: "pk",
+    installationId: "inst",
+    repositorio: "aresta-climb/aresta_app",
+    arquivoWorkflow: "robo-caotico-diario.yml",
+    branch: "main",
+  });
+  assertEquals(resPadrao.sucesso, true);
+  assertEquals(resPadrao.estadoWorkflow, "active");
+  assertEquals(resPadrao.execucoesRecentes.length, 1);
+
+  // Configuração explícita com filtro por evento e limite
+  githubFake.definirStatusWorkflowRecorrente(
+    "aresta-climb/aresta_app",
+    "robo-caotico-diario.yml",
+    "disabled_inactivity",
+    [
+      { id: 10, conclusao: "cancelled", evento: "schedule", criadoEmIso: "2026-12-28T05:00:00Z" },
+      { id: 9, conclusao: "success", evento: "workflow_dispatch", criadoEmIso: "2026-12-27T12:00:00Z" },
+      { id: 8, conclusao: "cancelled", evento: "schedule", criadoEmIso: "2026-12-27T05:00:00Z" },
+    ],
+  );
+  const resFiltrado = await githubFake.obterStatusWorkflowRecorrente({
+    clientId: "cid",
+    privateKey: "pk",
+    installationId: "inst",
+    repositorio: "aresta-climb/aresta_app",
+    arquivoWorkflow: "robo-caotico-diario.yml",
+    evento: "schedule",
+    limite: 1,
+  });
+  assertEquals(resFiltrado.estadoWorkflow, "disabled_inactivity");
+  assertEquals(resFiltrado.execucoesRecentes.length, 1);
+  assertEquals(resFiltrado.execucoesRecentes[0].id, 10);
+
+  // Falha determinística
+  githubFake.definirFalhaStatusWorkflowRecorrente("Rate limit", 403);
+  const resFalha = await githubFake.obterStatusWorkflowRecorrente({
+    clientId: "cid",
+    privateKey: "pk",
+    installationId: "inst",
+    repositorio: "aresta-climb/aresta_app",
+    arquivoWorkflow: "robo-caotico-diario.yml",
+  });
+  assertEquals(resFalha.sucesso, false);
+  assertEquals(resFalha.statusHttp, 403);
+
+  githubFake.limpar();
+  assertEquals(githubFake.consultasStatusWorkflow.length, 0);
+});
