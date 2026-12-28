@@ -22,6 +22,7 @@ import type {
   OpcoesFecharIssuesOperacionais,
   OpcoesListarIssuesAbertasSentry,
   OpcoesObterEventoRecenteSentry,
+  OpcoesObterStatusWorkflowGithub,
   OpcoesObterStepsWorkflowGithub,
   OpcoesRegistrarOuPromoverIssueSentry,
   OpcoesSincronizarEstadoIssueGithub,
@@ -34,9 +35,11 @@ import type {
   ResultadoFecharIssuesOperacionais,
   ResultadoListarIssuesAbertasSentry,
   ResultadoObterEventoRecenteSentry,
+  ResultadoObterStatusWorkflowGithub,
   ResultadoObterStepsWorkflowGithub,
   ResultadoRegistrarOuPromoverIssueSentry,
   ResultadoSincronizarEstadoIssueGithub,
+  ResumoExecucaoWorkflowGithub,
 } from "../src/tipos.ts";
 export type {
   AcaoIssueSentryGithub,
@@ -209,10 +212,15 @@ export class ClienteGithubAppFake implements InterfaceClienteGithubApp {
   public readonly comentariosAdicionados: ComentarioIssueGithubRegistrado[] = [];
   public readonly sincronizacoesEstado: OpcoesSincronizarEstadoIssueGithub[] = [];
   public readonly consultasStepsWorkflow: OpcoesObterStepsWorkflowGithub[] = [];
+  public readonly consultasStatusWorkflow: OpcoesObterStatusWorkflowGithub[] = [];
   public readonly paletasSincronizadasPorRepo = new Set<string>();
   public readonly consultasIssuesAbertasSentry: OpcoesListarIssuesAbertasSentry[] = [];
   private readonly agoraMsFn: () => number;
   private readonly stepsFalhosPorRunId = new Map<string, string[]>();
+  private readonly statusWorkflowPorChave = new Map<
+    string,
+    { estadoWorkflow: string; execucoesRecentes: ResumoExecucaoWorkflowGithub[] }
+  >();
   private readonly resultadosSincronizacaoPorSentryId = new Map<
     string,
     { issuesEncontradas: number; issuesAtualizadas: number }
@@ -221,6 +229,7 @@ export class ClienteGithubAppFake implements InterfaceClienteGithubApp {
   public statusFalha = 503;
   public mensagemFalha = "API do GitHub indisponível";
   private falhaStepsWorkflowRun: { erro: string; statusHttp: number } | null = null;
+  private falhaStatusWorkflow: { erro: string; statusHttp: number } | null = null;
 
   constructor(agoraMsFn: () => number = () => Date.now()) {
     this.agoraMsFn = agoraMsFn;
@@ -232,6 +241,22 @@ export class ClienteGithubAppFake implements InterfaceClienteGithubApp {
 
   definirFalhaStepsWorkflowRun(erro: string | null, statusHttp = 503): void {
     this.falhaStepsWorkflowRun = erro === null ? null : { erro, statusHttp };
+  }
+
+  definirStatusWorkflowRecorrente(
+    repositorio: string,
+    arquivoWorkflow: string,
+    estadoWorkflow: string,
+    execucoesRecentes: ResumoExecucaoWorkflowGithub[],
+  ): void {
+    this.statusWorkflowPorChave.set(`${repositorio}:${arquivoWorkflow}`, {
+      estadoWorkflow,
+      execucoesRecentes: execucoesRecentes.map((e) => ({ ...e })),
+    });
+  }
+
+  definirFalhaStatusWorkflowRecorrente(erro: string | null, statusHttp = 503): void {
+    this.falhaStatusWorkflow = erro === null ? null : { erro, statusHttp };
   }
 
   definirResultadoSincronizacaoPorIdSentry(
@@ -616,19 +641,72 @@ export class ClienteGithubAppFake implements InterfaceClienteGithubApp {
     };
   }
 
+  async obterStatusWorkflowRecorrente(
+    opcoes: OpcoesObterStatusWorkflowGithub,
+  ): Promise<ResultadoObterStatusWorkflowGithub> {
+    this.consultasStatusWorkflow.push({ ...opcoes });
+    if (this.falhaStatusWorkflow) {
+      return {
+        sucesso: false,
+        statusHttp: this.falhaStatusWorkflow.statusHttp,
+        execucoesRecentes: [],
+        erro: this.falhaStatusWorkflow.erro,
+      };
+    }
+    if (this.deveFalhar) {
+      return {
+        sucesso: false,
+        statusHttp: this.statusFalha,
+        execucoesRecentes: [],
+        erro: this.mensagemFalha,
+      };
+    }
+
+    const configurado = this.statusWorkflowPorChave.get(
+      `${opcoes.repositorio}:${opcoes.arquivoWorkflow}`,
+    );
+    const estadoWorkflow = configurado?.estadoWorkflow ?? "active";
+    const baseExecucoes = configurado
+      ? configurado.execucoesRecentes.map((e) => ({ ...e }))
+      : [
+          {
+            id: 1,
+            conclusao: "success",
+            evento: opcoes.evento || "schedule",
+            criadoEmIso: new Date(this.agoraMsFn() - 3_600_000).toISOString(),
+            htmlUrl: `https://github.com/${opcoes.repositorio}/actions/runs/1`,
+          },
+        ];
+
+    const filtradas = opcoes.evento
+      ? baseExecucoes.filter((e) => e.evento === opcoes.evento)
+      : baseExecucoes;
+    const limitadas = opcoes.limite ? filtradas.slice(0, opcoes.limite) : filtradas;
+
+    return {
+      sucesso: true,
+      statusHttp: 200,
+      estadoWorkflow,
+      execucoesRecentes: limitadas,
+    };
+  }
+
   limpar(): void {
     this.issuesCriadas.length = 0;
     this.comentariosAdicionados.length = 0;
     this.sincronizacoesEstado.length = 0;
     this.consultasStepsWorkflow.length = 0;
+    this.consultasStatusWorkflow.length = 0;
     this.paletasSincronizadasPorRepo.clear();
     this.consultasIssuesAbertasSentry.length = 0;
     this.stepsFalhosPorRunId.clear();
+    this.statusWorkflowPorChave.clear();
     this.resultadosSincronizacaoPorSentryId.clear();
     this.deveFalhar = false;
     this.statusFalha = 503;
     this.mensagemFalha = "API do GitHub indisponível";
     this.falhaStepsWorkflowRun = null;
+    this.falhaStatusWorkflow = null;
   }
 }
 
