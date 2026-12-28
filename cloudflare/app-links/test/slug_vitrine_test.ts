@@ -4,6 +4,7 @@
 import { assertEquals } from "@std/assert";
 import {
   construirCaminhoVitrineEntidade,
+  construirQueryStringRedirecionamento,
   construirSlugCanonicoEntidade,
   construirUrlCanonicaVitrine,
   construirUrlRedirecionamentoArestaCc,
@@ -123,6 +124,28 @@ Deno.test("slug_vitrine: construirUrlRedirecionamentoArestaCc preserva CGI args 
   assertEquals(
     urlExplicita,
     "https://arestaclimb.com/croquis/x8siJek3FiG3aB/mg-pedra-rachada-deslize?utm_source=instagram&utm_medium=bio&mapa=0"
+  );
+
+  const urlSemLangRedundante = construirUrlRedirecionamentoArestaCc(
+    new URL("https://aresta.cc/sm/x8siJek3FiG3aB?lang=fr&campanha=verao"),
+    rotaSm,
+    "https://arestaclimb.com/fr/croquis/x8siJek3FiG3aB/mg-pedra-rachada-deslize",
+    { removerLangQuery: true }
+  );
+  assertEquals(
+    urlSemLangRedundante,
+    "https://arestaclimb.com/fr/croquis/x8siJek3FiG3aB/mg-pedra-rachada-deslize?campanha=verao&mapa=1&utm_source=compartilhamento&utm_medium=social"
+  );
+  assertEquals(
+    construirQueryStringRedirecionamento(
+      new URL("https://aresta.cc/?lang=fr&utm_source=bio"),
+      true
+    ),
+    "?utm_source=bio"
+  );
+  assertEquals(
+    construirQueryStringRedirecionamento(new URL("https://aresta.cc/?lang=fr"), true),
+    ""
   );
 });
 

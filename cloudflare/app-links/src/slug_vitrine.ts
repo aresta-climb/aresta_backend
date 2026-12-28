@@ -79,17 +79,41 @@ export function construirUrlCanonicaVitrine(
 }
 
 /**
- * Constrói a URL de destino do redirect `301` de `aresta.cc`, preservando todos os CGI args
- * originais da URL e adicionando `mapa=1` e `utm_source`/`utm_medium` derivados do prefixo
- * quando ainda não especificados explicitamente na query string.
+ * Reconstrói a query string de uma URL removendo opcionalmente o parâmetro `lang` redundante
+ * quando o idioma já foi materializado no prefixo da URL de destino.
+ */
+export function construirQueryStringRedirecionamento(
+  urlOriginal: URL,
+  removerLangQuery = false
+): string {
+  const params = new URLSearchParams();
+  for (const [chave, valor] of urlOriginal.searchParams.entries()) {
+    if (removerLangQuery && chave === "lang") {
+      continue;
+    }
+    params.append(chave, valor);
+  }
+  const texto = params.toString();
+  return texto ? `?${texto}` : "";
+}
+
+/**
+ * Constrói a URL de destino do redirect de `aresta.cc`/`app.arestaclimb.com`, preservando os CGI args
+ * originais (removendo `lang` redundante quando já refletido no prefixo) e adicionando `mapa=1` e
+ * `utm_source`/`utm_medium` derivados do prefixo quando ainda não especificados explicitamente.
  */
 export function construirUrlRedirecionamentoArestaCc(
   urlOriginal: URL,
   rota: MetadadosRotaLink,
-  urlCanonicaBase: string
+  urlCanonicaBase: string,
+  opcoes?: { removerLangQuery?: boolean }
 ): string {
   const destino = new URL(urlCanonicaBase);
+  const removerLang = Boolean(opcoes?.removerLangQuery);
   for (const [chave, valor] of urlOriginal.searchParams.entries()) {
+    if (removerLang && chave === "lang") {
+      continue;
+    }
     destino.searchParams.append(chave, valor);
   }
   if (rota.abrir_mapa && !destino.searchParams.has("mapa")) {

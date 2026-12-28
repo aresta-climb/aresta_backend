@@ -9,6 +9,9 @@ import {
 import {
   Croqui,
   decodificarCroqui,
+  decodificarEscalada,
+  decodificarPico,
+  decodificarSetor,
   GrauArtificial_GrauArtificial,
   GrauBoulder_GrauBoulder,
   GrauDuracao_GrauDuracao,
@@ -18,8 +21,13 @@ import {
   ViaMultiplasEnfiadas_TipoViaMultiplasEnfiadas,
 } from "../../../aresta_api/proto/generated/ts/croqui.ts";
 import {
+  OrigemTraducaoPacote_Enum,
+  PacoteTraducaoCroqui,
+} from "../../../aresta_api/proto/generated/ts/traducao_croqui.ts";
+import {
   ehNomeEscaladaPlaceholder,
   extrairDetalhesEntidadeBinaryPb,
+  localizarPacoteTraducaoCroqui,
   obterEquivalenciaGrauVia,
   renderizarMarkdownSeguroHtml,
 } from "../src/enriquecedor_entidade_binarypb.ts";
@@ -736,5 +744,439 @@ Deno.test("extrairDetalhesEntidadeBinaryPb propaga bannerMapaThumbnail em croqui
   assertEquals(
     detEscalada?.previaMapaEscalada?.urlImagem,
     "https://serving.arestaclimb.com/v4/serra-do-cipo/imagens/setor_a.webp?v=sha_setor_a"
+  );
+});
+
+Deno.test("enriquecedor_entidade_binarypb: bloqueia links protocol-relative (// e /\\), localiza enums, suporta v4 raiz e aplica overlay PacoteTraducaoCroqui com transparencia editorial", () => {
+  const htmlProtocolRel = renderizarMarkdownSeguroHtml(
+    "Veja [Evil](//evil.test/phish) e [Win](/\\evil.test/x) e [Ok](/croquis)"
+  );
+  assertEquals(
+    htmlProtocolRel,
+    '<p>Veja Evil e Win e <a href="/croquis">Ok</a></p>'
+  );
+
+  assertEquals(obterEquivalenciaGrauVia(GrauVia_GrauVia.PROJETO, "en")?.br, "Project");
+
+  const croquiV4 = criarCroquiBase();
+  croquiV4.uid = "CROQUIV4_12345";
+  croquiV4.id = "cipo_v4";
+  croquiV4.nome = "Serra do Cipó";
+  croquiV4.idioma_original = "pt-BR";
+  croquiV4.resumo = "Calcário clássico.";
+  croquiV4.nome_associacao = "ACECMG";
+  croquiV4.url_filiacao_associacao = "https://acecmg.org";
+  croquiV4.patrocinadores = [
+    {
+      uid: "PATROC_V4_0001",
+      nome: "Apoio Local",
+      mensagem: "Manutenção das vias",
+      url_logo: "",
+      url_link: "https://apoio.test",
+    },
+  ];
+  croquiV4.paginas = {
+    regras: {
+      conteudo: { conteudo: "Use capacete." },
+      subpaginas: [
+        {
+          uid: "SUBPAG_0000001",
+          titulo: "Estacionamento",
+          subtitulo: "Acesso pela portaria",
+          conteudo: { conteudo: "Estacione na área demarcada." },
+        },
+      ],
+    },
+    explorar: {
+      conteudo: { conteudo: "Melhor época: inverno." },
+      subpaginas: [],
+    },
+    comunidade: {
+      conteudo: { conteudo: "Associe-se à ACECMG." },
+      subpaginas: [],
+    },
+  };
+  croquiV4.precomputados = {
+    total_escaladas: 3,
+    total_setores: 1,
+    total_grupos: 0,
+    total_esportivas: 1,
+    total_moveis: 1,
+    total_boulders: 1,
+    total_multiplas_enfiadas: 0,
+    total_highlines: 0,
+    idiomas_traducao_disponiveis: ["en", "fr"],
+  };
+  croquiV4.arquivos_externos = [
+    { caminho: "traducoes/en.binarypb", checksum_sha256: "sha_en_123" },
+    { caminho: "imagens/geral.webp", checksum_sha256: "sha_geral_123" },
+  ];
+  croquiV4.mapas_gerais = {
+    conteudo: {
+      mapas: [
+        {
+          caminho_imagem_mapa: "imagens/geral.webp",
+          largura_mapa: 1200,
+          altura_mapa: 800,
+          pontos_de_interesse: [
+            {
+              uid: "POI_TEXTO_0001",
+              id: "",
+              label: "",
+              rotulo: "",
+              cor: "#FFD600",
+              preenchido: false,
+              texto_visivel: "Início da via",
+              tamanho_fonte: 14,
+              circulo: { x: 200, y: 200, raio: 20 },
+            },
+          ],
+          referencias: [
+            {
+              alvo_uid: "VIA_V4_0000001",
+              pontos_uids: ["POI_TEXTO_0001"],
+              ids: [],
+              grupo: "",
+              setor: "",
+              escalada: "",
+            },
+          ],
+        },
+      ],
+    },
+  };
+  croquiV4.setores_ou_grupos = [
+    {
+      setor: {
+        conteudo: {
+          uid: "SETOR_V4_00001",
+          nome: "Setor Raiz",
+          caminho_imagem_capa: "",
+          descricao: "Parede principal.",
+          sinal_de_celular: true,
+          amigavel_a_criancas: false,
+          amigavel_a_bebes: false,
+          mapas: [],
+          escaladas: [
+            {
+              uid: "VIA_V4_0000001",
+              mapas: [],
+              betas: [],
+              via_esportiva: {
+                nome: "Rapa Nui",
+                destaque: true,
+                dificuldade: GrauVia_GrauVia.PROJETO,
+                dificuldade_artificial: 0,
+                exposicao: 0,
+                tipo_parede: TipoParede_TipoParede.NEGATIVO,
+                extensao: 25,
+                quantidade_protecoes_intermediarias: 8,
+                quantidade_protecoes_parada: 2,
+                tipo_ancoragem: "Parada dupla",
+                conquistadores: [],
+                data_abertura: "",
+                data_manutencao: "",
+                descricao: "Crux no teto.",
+                url_video_beta: "",
+                chave_pix_manutencao: "",
+              },
+            },
+            {
+              uid: "VIA_SEM_TEXTO1",
+              mapas: [],
+              betas: [],
+              boulder: {
+                nome: "Bloco V4",
+                destaque: false,
+                dificuldade: GrauBoulder_GrauBoulder.PROJETO,
+                tipo_parede: TipoParede_TipoParede.POSITIVO,
+                conquistadores: [],
+                data_abertura: "",
+                descricao: "",
+                url_video_beta: "",
+                chave_pix_manutencao: "",
+              },
+            },
+          ],
+        },
+      },
+    },
+  ];
+
+  // Localização de tradução: mesmo idioma, disponível, inconsistente e ausente
+  assertEquals(localizarPacoteTraducaoCroqui(croquiV4, "pt"), {
+    status: "mesmo_idioma",
+    idiomaOriginal: "pt-BR",
+  });
+  assertEquals(localizarPacoteTraducaoCroqui(croquiV4, "en"), {
+    status: "disponivel",
+    locale: "en",
+    checksumSha256: "sha_en_123",
+    idiomaOriginal: "pt-BR",
+  });
+  assertEquals(localizarPacoteTraducaoCroqui(croquiV4, "fr"), {
+    status: "inconsistente",
+    locale: "fr",
+    idiomaOriginal: "pt-BR",
+  });
+  assertEquals(localizarPacoteTraducaoCroqui(croquiV4, "ja"), {
+    status: "ausente",
+    idiomaOriginal: "pt-BR",
+  });
+
+  // Pacote traduzido IA em inglês
+  const pacoteEnIa: PacoteTraducaoCroqui = {
+    croqui_uid: "CROQUIV4_12345",
+    idioma: "en",
+    idioma_original: "pt-BR",
+    precomputados: {
+      origem_geral: OrigemTraducaoPacote_Enum.TOTALMENTE_IA,
+      contem_traducao_desatualizada: false,
+      total_campos_traduzidos: 10,
+      total_campos_desatualizados: 0,
+    },
+    entidades: {
+      CROQUIV4_12345: {
+        campos: {
+          resumo: "Classic limestone.",
+          "paginas.regras.conteudo": "Wear a helmet.",
+          "paginas.explorar.conteudo": "Best season: winter.",
+          "paginas.comunidade.conteudo": "Join ACECMG.",
+        },
+      },
+      SUBPAG_0000001: {
+        campos: {
+          titulo: "Parking",
+          subtitulo: "Gate access",
+          conteudo: "Park in the marked area.",
+        },
+      },
+      PATROC_V4_0001: { campos: { mensagem: "Bolt maintenance" } },
+      VIA_V4_0000001: {
+        campos: {
+          descricao: "Roof crux.",
+          tipo_ancoragem: "Double ring anchor",
+        },
+      },
+      POI_TEXTO_0001: { campos: { texto_visivel: "Route start" } },
+    },
+  };
+
+  const detCroquiEn = extrairDetalhesEntidadeBinaryPb(
+    croquiV4,
+    "croqui",
+    "CROQUIV4_12345",
+    { idioma: "en", pacoteTraducao: pacoteEnIa }
+  );
+  assert(detCroquiEn !== null);
+  assert(detCroquiEn.descricoesHtml[0].includes("Classic limestone."));
+  assertEquals(detCroquiEn.secoesExtras.map((s) => s.titulo), [
+    "Rules",
+    "Parking",
+    "Explore",
+    "Community",
+  ]);
+  assertEquals(detCroquiEn.secoesExtras[1].subtitulo, "Gate access");
+  assertEquals(detCroquiEn.institucionalPico?.patrocinadores[0].mensagem, "Bolt maintenance");
+  assertEquals(detCroquiEn.estatisticasModalidades[0].rotulo, "Sport");
+  assertEquals(detCroquiEn.transparenciaTraducao?.status, "ia");
+  assert(detCroquiEn.bannerMapaThumbnail?.textoBotao.includes("Open 1 interactive map"));
+
+  const detViaEn = extrairDetalhesEntidadeBinaryPb(
+    croquiV4,
+    "escalada",
+    "VIA_V4_0000001",
+    { idioma: "en", pacoteTraducao: pacoteEnIa }
+  );
+  assert(detViaEn !== null);
+  assertEquals(detViaEn.fichaTecnicaEscalada?.equivalenciaGrau?.br, "Project");
+  assertEquals(detViaEn.fichaTecnicaEscalada?.tipoParede, "Overhanging");
+  assertEquals(detViaEn.fichaTecnicaEscalada?.tipoAncoragem, "Double ring anchor");
+  assert(detViaEn.descricoesHtml[0].includes("Roof crux."));
+  assertEquals(
+    detViaEn.previaMapaEscalada?.elementosDestaque[0].tipo === "circulo"
+      ? detViaEn.previaMapaEscalada.elementosDestaque[0].textoVisivel
+      : null,
+    "Route start"
+  );
+  assertEquals(detViaEn.viasIrmasSetor[0].escalada_grau, "Project");
+  assertEquals(detViaEn.transparenciaTraducao?.status, "ia");
+
+  // Entidade sem nenhum campo autoral não-vazio -> transparencia "nenhum" mesmo sem tradução
+  const detSemTexto = extrairDetalhesEntidadeBinaryPb(
+    croquiV4,
+    "escalada",
+    "VIA_SEM_TEXTO1",
+    { idioma: "ja", pacoteTraducao: null }
+  );
+  assertEquals(detSemTexto?.transparenciaTraducao?.status, "nenhum");
+  assertEquals(detSemTexto?.fichaTecnicaEscalada?.grauBoulder, "プロジェクト");
+
+  // Entidade com texto em idioma diferente sem pacote -> original_fallback
+  const detFallback = extrairDetalhesEntidadeBinaryPb(
+    croquiV4,
+    "setor",
+    "SETOR_V4_00001",
+    { idioma: "ja", pacoteTraducao: null }
+  );
+  assertEquals(detFallback?.transparenciaTraducao, {
+    status: "original_fallback",
+    idiomaOriginal: "pt-BR",
+    dirConteudoOriginal: "ltr",
+  });
+
+  // Pacote desatualizado e pacote totalmente humano
+  const detDesatualizada = extrairDetalhesEntidadeBinaryPb(
+    croquiV4,
+    "croqui",
+    "CROQUIV4_12345",
+    {
+      idioma: "en",
+      pacoteTraducao: {
+        ...pacoteEnIa,
+        precomputados: {
+          origem_geral: OrigemTraducaoPacote_Enum.TOTALMENTE_HUMANA,
+          contem_traducao_desatualizada: true,
+          total_campos_traduzidos: 1,
+          total_campos_desatualizados: 1,
+        },
+      },
+    }
+  );
+  assertEquals(detDesatualizada?.transparenciaTraducao?.status, "desatualizada");
+
+  const detHumanaAtualizada = extrairDetalhesEntidadeBinaryPb(
+    croquiV4,
+    "escalada",
+    "VIA_V4_0000001",
+    {
+      idioma: "en",
+      pacoteTraducao: {
+        ...pacoteEnIa,
+        precomputados: {
+          origem_geral: OrigemTraducaoPacote_Enum.TOTALMENTE_HUMANA,
+          contem_traducao_desatualizada: false,
+          total_campos_traduzidos: 2,
+          total_campos_desatualizados: 0,
+        },
+      },
+    }
+  );
+  assertEquals(detHumanaAtualizada?.transparenciaTraducao?.status, "nenhum");
+
+  // Tradução parcial em árabe: resumo traduzido (emIdiomaOriginal=false), regras em fallback (emIdiomaOriginal=true)
+  // e rejeição de esquemas não HTTP(S) em links institucionais
+  croquiV4.url_filiacao_associacao = "javascript:alert(1)";
+  croquiV4.patrocinadores = [
+    {
+      uid: "PATROC_V4_0001",
+      nome: "Apoio Malicioso",
+      mensagem: "Apoio",
+      url_logo: "",
+      url_link: "data:text/html,<script>alert(1)</script>",
+    },
+  ];
+  const detParcialAr = extrairDetalhesEntidadeBinaryPb(
+    croquiV4,
+    "croqui",
+    "CROQUIV4_12345",
+    {
+      idioma: "ar",
+      pacoteTraducao: {
+        croqui_uid: "CROQUIV4_12345",
+        idioma: "ar",
+        idioma_original: "pt-BR",
+        precomputados: {
+          origem_geral: OrigemTraducaoPacote_Enum.TOTALMENTE_IA,
+          contem_traducao_desatualizada: false,
+          total_campos_traduzidos: 1,
+          total_campos_desatualizados: 0,
+        },
+        entidades: {
+          CROQUIV4_12345: {
+            campos: { resumo: "حجر جيري كلاسيكي." },
+          },
+        },
+      },
+    }
+  );
+  assertEquals(detParcialAr?.descricoesEmIdiomaOriginal, [false]);
+  assertEquals(detParcialAr?.secoesExtras[0]?.emIdiomaOriginal, true);
+  assertEquals(detParcialAr?.secoesExtras[1]?.tituloEmIdiomaOriginal, true);
+  assertEquals(detParcialAr?.institucionalPico?.urlFiliacaoAssociacao, null);
+  assertEquals(detParcialAr?.institucionalPico?.patrocinadores[0]?.urlLink, null);
+
+  // Cobertura completa de estilos multiplas enfiadas (TODA_FIXA / TODA_MOVEL),
+  // secao opcional ausente, subpagina vazia e descricaoPico distinta de resumo
+  const croquiBordas = criarCroquiBase();
+  croquiBordas.uid = "CROQUIBRD12345";
+  croquiBordas.idioma_original = "pt-BR";
+  croquiBordas.resumo = "Resumo raiz v4.";
+  const picoLeg = decodificarPico(new Uint8Array(0));
+  picoLeg.descricao = "Nota complementar do pico.";
+  croquiBordas.picos = [picoLeg];
+  croquiBordas.paginas = {
+    regras: undefined,
+    explorar: {
+      conteudo: undefined,
+      subpaginas: [
+        { uid: "SUB_VAZIA_0001", titulo: "   ", subtitulo: "", conteudo: { conteudo: "x" } },
+      ],
+    },
+    comunidade: undefined,
+  };
+  const setorMulti = decodificarSetor(new Uint8Array(0));
+  setorMulti.uid = "SETOR_MULTI_01";
+  const escFixa = decodificarEscalada(new Uint8Array(0));
+  escFixa.uid = "ESC_FIXA_00001";
+  const viaFixa = {
+    nome: "Via Fixa",
+    dificuldade_maxima: 0,
+    dificuldade_media: 0,
+    dificuldade_artificial: 0,
+    dificuldade_artificial_em_livre: 0,
+    exposicao: 0,
+    duracao: 0,
+    comprimento_total: 100,
+    numero_enfiadas: 3,
+    comprimento_maior_enfiada: 40,
+    tipo_via_multiplas_enfiadas: ViaMultiplasEnfiadas_TipoViaMultiplasEnfiadas.TODA_FIXA,
+    quantidade_costuras_intermediarias: 0,
+    quantidade_equipamentos_parada: 0,
+    equipamento_recomendado: "",
+    conquistadores: [],
+    data_abertura: "",
+    data_manutencao: "",
+    descricao: "",
+    destaque: false,
+    enfiadas: [],
+    chave_pix_manutencao: "",
+    url_video_beta: "",
+  };
+  escFixa.via_multiplas_enfiadas = viaFixa;
+  const escMovel = decodificarEscalada(new Uint8Array(0));
+  escMovel.uid = "ESC_MOVEL_0001";
+  escMovel.via_multiplas_enfiadas = {
+    ...viaFixa,
+    nome: "Via Movel",
+    tipo_via_multiplas_enfiadas: ViaMultiplasEnfiadas_TipoViaMultiplasEnfiadas.TODA_MOVEL,
+  };
+  setorMulti.escaladas = [escFixa, escMovel];
+  croquiBordas.setores_ou_grupos = [{ setor: { conteudo: setorMulti } }];
+
+  const detBordas = extrairDetalhesEntidadeBinaryPb(croquiBordas, "croqui", "CROQUIBRD12345", {
+    idioma: "en",
+  });
+  assertEquals(detBordas?.descricoesEmIdiomaOriginal, [true, true]);
+  assertEquals(detBordas?.secoesExtras.length, 0);
+  assertEquals(
+    extrairDetalhesEntidadeBinaryPb(croquiBordas, "escalada", "ESC_FIXA_00001", { idioma: "en" })
+      ?.fichaTecnicaEscalada?.estiloProtecaoMultiplas,
+    "All bolted"
+  );
+  assertEquals(
+    extrairDetalhesEntidadeBinaryPb(croquiBordas, "escalada", "ESC_MOVEL_0001", { idioma: "en" })
+      ?.fichaTecnicaEscalada?.estiloProtecaoMultiplas,
+    "All trad gear"
   );
 });

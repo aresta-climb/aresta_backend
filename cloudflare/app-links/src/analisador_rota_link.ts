@@ -2,6 +2,11 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { MetadadosRotaLink } from "../../../aresta_api/openapi/generated/ts/app_links.ts";
+import { IdiomaOficialAresta } from "../../../aresta_api/openapi/generated/ts/idiomas_oficiais.ts";
+import {
+  extrairPrefixoIdiomaVitrine,
+  normalizarIdiomaOficialVitrine,
+} from "./i18n_vitrine.ts";
 
 /**
  * Expressão regular para validar UIDs canônicos do Aresta (14 caracteres alfanuméricos).
@@ -16,11 +21,44 @@ const REGEX_UID_CANONICO = /^[A-Za-z0-9]{14}$/;
 const REGEX_ROTA_THUMBNAIL_OG = /^\/og\/([a-z0-9_]+)\.webp$/;
 
 /**
- * Resultado da análise de uma rota de entidade da vitrine `/croquis/<uid>[/<slug>]`.
+ * Resultado da análise de uma rota de entidade da vitrine `/croquis/<uid>[/<slug>]`
+ * ou `/<lang>/croquis/<uid>[/<slug>]`.
  */
 export interface RotaVitrineAnalisada {
+  idioma: IdiomaOficialAresta;
   metadados: MetadadosRotaLink;
   slugInformado: string | null;
+}
+
+/** Resultado da análise de uma rota de sub-sitemap `/croquis/sitemap-<lang>[-p<N>].xml`. */
+export interface RotaSubsitemapVitrineAnalisada {
+  idioma: IdiomaOficialAresta;
+  pagina: number;
+}
+
+/**
+ * Analisa uma rota de sub-sitemap `/croquis/sitemap-<lang>.xml` ou `/croquis/sitemap-<lang>-p<N>.xml` (`N >= 2`),
+ * rejeitando idiomas fora do catálogo oficial e páginas redundantes/inválidas (`p0`, `p1`).
+ */
+export function analisarRotaSubsitemapVitrine(
+  caminho: string
+): RotaSubsitemapVitrineAnalisada | null {
+  const match = caminho.match(/^\/croquis\/sitemap-([a-z]{2})(?:-p([1-9]\d*))?\.xml$/);
+  if (!match) {
+    return null;
+  }
+  const idioma = normalizarIdiomaOficialVitrine(match[1]);
+  if (!idioma || idioma !== match[1]) {
+    return null;
+  }
+  if (match[2] !== undefined) {
+    const pagina = Number.parseInt(match[2], 10);
+    if (pagina < 2) {
+      return null;
+    }
+    return { idioma, pagina };
+  }
+  return { idioma, pagina: 1 };
 }
 
 /**
@@ -160,13 +198,18 @@ export function analisarRotaLink(url: URL): MetadadosRotaLink | null {
 }
 
 /**
- * Analisa uma rota da vitrine canônica `/croquis/<uid>` ou `/croquis/<uid>/<slug>`,
- * extraindo o UID de 14 caracteres logo após `/croquis/`, o slug opcional e os CGI args (`mapa`, `utm_*`).
+ * Analisa uma rota da vitrine canônica `/croquis/<uid>[/<slug>]` ou `/<lang>/croquis/<uid>[/<slug>]`,
+ * extraindo o idioma da URL, o UID de 14 caracteres, o slug opcional e os CGI args (`mapa`, `utm_*`).
  */
 export function analisarRotaVitrineEntidade(
   url: URL
 ): RotaVitrineAnalisada | null {
-  const segmentos = url.pathname
+  const prefixo = extrairPrefixoIdiomaVitrine(url.pathname);
+  if (!prefixo) {
+    return null;
+  }
+
+  const segmentos = prefixo.caminhoBase
     .split("/")
     .map((s) => s.trim())
     .filter((s) => s.length > 0);
@@ -198,6 +241,7 @@ export function analisarRotaVitrineEntidade(
   }
 
   return {
+    idioma: prefixo.idioma,
     slugInformado,
     metadados: {
       uid,

@@ -5,7 +5,18 @@ import {
   ItemBuscaVitrine,
   ResumoCroquiVitrine,
 } from "../../../aresta_api/openapi/generated/ts/app_links.ts";
+import {
+  CATALOGO_IDIOMAS_OFICIAIS_ARESTA,
+  IdiomaOficialAresta,
+} from "../../../aresta_api/openapi/generated/ts/idiomas_oficiais.ts";
 import { ehNomeEscaladaPlaceholder } from "./enriquecedor_entidade_binarypb.ts";
+import {
+  construirCaminhoLocalizadoVitrine,
+  construirUrlLocalizadaVitrine,
+  obterDicionarioVitrine,
+  obterMetadadosIdiomaVitrine,
+  renderizarTagsHreflangVitrine,
+} from "./i18n_vitrine.ts";
 import {
   ESTILOS_BASE_DESIGN_SYSTEM,
   ID_WEBSITE_UMAMI,
@@ -14,13 +25,14 @@ import {
   TAGS_FAVICON_SITE,
   URL_IMAGEM_PADRAO_OG,
   URL_SCRIPT_UMAMI,
-  URL_VITRINE_CROQUIS,
   construirUrlThumbnailOg,
   escaparHtml,
   formatarLocalizacao,
   renderizarBotoesLojas,
   renderizarCabecalhoSite,
+  renderizarEstilosFonteArabeSameOrigin,
   renderizarRodapeSite,
+  serializarJsonSeguroParaScript,
 } from "./renderizador_pagina_link.ts";
 import {
   DOMINIO_VITRINE_CANONICO,
@@ -33,14 +45,18 @@ export interface ItemEntradaSitemap extends ItemBuscaVitrine {
   croqui_uid?: string;
 }
 
-/**
- * Gera o documento XML (`sitemap.xml`) contendo `/croquis` e todas as entidades públicas elegíveis,
- * excluindo escaladas com nome placeholder, omitindo `<changefreq>`/`<priority>` e injetando `<lastmod>`.
- */
-export function renderizarSitemapVitrine(
+/** Limite seguro de URLs por sub-sitemap (mantendo < 10 MB e bem abaixo de 50.000 URLs / 50 MB do Google). */
+export const MAX_URLS_POR_SUBSITEMAP = 25000;
+
+interface EntradaSitemapElegivel {
+  caminhoBase: string;
+  lastmod: string | null;
+}
+
+function coletarEntradasSitemapElegiveis(
   itens: ItemEntradaSitemap[],
   mapaLastmodPorCroquiUid?: ReadonlyMap<string, string>
-): string {
+): { entradas: EntradaSitemapElegivel[]; maiorLastmodGlobal: string | null } {
   let maiorLastmodGlobal: string | null = null;
   if (mapaLastmodPorCroquiUid) {
     for (const dataIso of mapaLastmodPorCroquiUid.values()) {
@@ -50,29 +66,103 @@ export function renderizarSitemapVitrine(
     }
   }
 
-  const tagLastmodRaiz = maiorLastmodGlobal
-    ? `\n    <lastmod>${escaparHtml(maiorLastmodGlobal)}</lastmod>`
-    : "";
-  const urlsXml: string[] = [
-    `  <url>\n    <loc>${escaparHtml(URL_VITRINE_CROQUIS)}</loc>${tagLastmodRaiz}\n  </url>`,
+  const entradas: EntradaSitemapElegivel[] = [
+    { caminhoBase: "/croquis", lastmod: maiorLastmodGlobal },
   ];
 
   for (const item of itens) {
     if (item.tipo === "escalada" && ehNomeEscaladaPlaceholder(item.nome)) {
       continue;
     }
-    const loc = `${DOMINIO_VITRINE_CANONICO}${construirCaminhoVitrineEntidade(item.uid, item.slug)}`;
+    const caminhoBase = construirCaminhoVitrineEntidade(item.uid, item.slug);
     const chaveCroqui = item.croqui_uid ?? item.uid;
-    const lastmodItem = mapaLastmodPorCroquiUid?.get(chaveCroqui);
-    const tagLastmod = lastmodItem
-      ? `\n    <lastmod>${escaparHtml(lastmodItem)}</lastmod>`
-      : "";
-    urlsXml.push(
-      `  <url>\n    <loc>${escaparHtml(loc)}</loc>${tagLastmod}\n  </url>`
-    );
+    const lastmod = mapaLastmodPorCroquiUid?.get(chaveCroqui) ?? null;
+    entradas.push({ caminhoBase, lastmod });
   }
 
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urlsXml.join("\n")}\n</urlset>\n`;
+  return { entradas, maiorLastmodGlobal };
+}
+
+/**
+ * Gera o `<sitemapindex>` principal (`GET /croquis/sitemap.xml`) listando os sub-sitemaps por
+ * pathname para cada um dos 9 idiomas (`/croquis/sitemap-<lang>.xml`, paginados em `-p<N>.xml`
+ * acima de `maxUrlsPorSubsitemap`), mantendo cada sub-sitemap dentro do teto de 50 MB / 50k URLs.
+ */
+export function renderizarSitemapIndiceVitrine(
+  itens: ItemEntradaSitemap[],
+  mapaLastmodPorCroquiUid?: ReadonlyMap<string, string>,
+  maxUrlsPorSubsitemap = MAX_URLS_POR_SUBSITEMAP
+): string {
+  const { entradas, maiorLastmodGlobal } = coletarEntradasSitemapElegiveis(
+    itens,
+    mapaLastmodPorCroquiUid
+  );
+  const totalPaginas = Math.max(
+    1,
+    Math.ceil(entradas.length / maxUrlsPorSubsitemap)
+  );
+  const tagLastmod = maiorLastmodGlobal
+    ? `\n    <lastmod>${escaparHtml(maiorLastmodGlobal)}</lastmod>`
+    : "";
+
+  const blocos: string[] = [];
+  for (const meta of CATALOGO_IDIOMAS_OFICIAIS_ARESTA) {
+    for (let pagina = 1; pagina <= totalPaginas; pagina++) {
+      const sufixoPagina = pagina === 1 ? "" : `-p${pagina}`;
+      const loc = `${DOMINIO_VITRINE_CANONICO}/croquis/sitemap-${meta.codigo_base}${sufixoPagina}.xml`;
+      blocos.push(
+        `  <sitemap>\n    <loc>${escaparHtml(loc)}</loc>${tagLastmod}\n  </sitemap>`
+      );
+    }
+  }
+
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${blocos.join("\n")}\n</sitemapindex>\n`;
+}
+
+/**
+ * Gera um sub-sitemap `<urlset xmlns:xhtml>` particionado para um idioma e página específicos,
+ * emitindo links `<xhtml:link rel="alternate">` recíprocos para os 9 idiomas + `x-default` → `pt-BR`.
+ * Retorna `null` caso `pagina` esteja fora do intervalo válido.
+ */
+export function renderizarSubsitemapIdiomaVitrine(
+  idioma: IdiomaOficialAresta,
+  itens: ItemEntradaSitemap[],
+  mapaLastmodPorCroquiUid?: ReadonlyMap<string, string>,
+  pagina = 1,
+  maxUrlsPorSubsitemap = MAX_URLS_POR_SUBSITEMAP
+): string | null {
+  const { entradas } = coletarEntradasSitemapElegiveis(
+    itens,
+    mapaLastmodPorCroquiUid
+  );
+  const totalPaginas = Math.max(
+    1,
+    Math.ceil(entradas.length / maxUrlsPorSubsitemap)
+  );
+  if (pagina < 1 || pagina > totalPaginas) {
+    return null;
+  }
+
+  const inicio = (pagina - 1) * maxUrlsPorSubsitemap;
+  const fatia = entradas.slice(inicio, inicio + maxUrlsPorSubsitemap);
+
+  const urlsXml = fatia.map((ent) => {
+    const loc = construirUrlLocalizadaVitrine(idioma, ent.caminhoBase);
+    const tagLastmod = ent.lastmod
+      ? `\n    <lastmod>${escaparHtml(ent.lastmod)}</lastmod>`
+      : "";
+    const linksAlternate = CATALOGO_IDIOMAS_OFICIAIS_ARESTA.map((meta) => {
+      const href = construirUrlLocalizadaVitrine(meta.codigo_base, ent.caminhoBase);
+      return `    <xhtml:link rel="alternate" hreflang="${meta.codigo_bcp47}" href="${escaparHtml(href)}"/>`;
+    });
+    const hrefPadrao = construirUrlLocalizadaVitrine("pt", ent.caminhoBase);
+    linksAlternate.push(
+      `    <xhtml:link rel="alternate" hreflang="x-default" href="${escaparHtml(hrefPadrao)}"/>`
+    );
+    return `  <url>\n    <loc>${escaparHtml(loc)}</loc>${tagLastmod}\n${linksAlternate.join("\n")}\n  </url>`;
+  });
+
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">\n${urlsXml.join("\n")}\n</urlset>\n`;
 }
 
 interface PinoMapaCroqui {
@@ -82,18 +172,24 @@ interface PinoMapaCroqui {
   lng: number;
   href: string;
   urlMaps: string | null;
-  setores: number;
-  escaladas: number;
+  resumoContagem: string;
 }
 
 /**
- * Renderiza a página índice `GET https://arestaclimb.com/croquis` unindo Mapão nacional leve,
- * busca instantânea client-side (`/croquis/busca.json` sob demanda) e diretório HTML por estado.
+ * Renderiza a página índice `GET https://arestaclimb.com[/<lang>]/croquis` nos 9 idiomas oficiais,
+ * unindo Mapão nacional leve, busca instantânea (`/croquis/busca.json` sob demanda) e diretório por estado.
  */
 export function renderizarPaginaIndiceVitrine(
   croquis: ResumoCroquiVitrine[],
-  mapaChecksumThumbnailPorSlug?: ReadonlyMap<string, string>
+  mapaChecksumThumbnailPorSlug?: ReadonlyMap<string, string>,
+  idioma: IdiomaOficialAresta = "pt"
 ): string {
+  const metaIdioma = obterMetadadosIdiomaVitrine(idioma);
+  const dic = obterDicionarioVitrine(idioma);
+  const dir = metaIdioma.eh_rtl ? "rtl" : "ltr";
+  const prefixoWeb = metaIdioma.prefixo_web;
+  const urlCanonicaIndice = construirUrlLocalizadaVitrine(idioma, "/croquis");
+
   const totalCroquis = croquis.length;
   const totalEscaladasGlobal = croquis.reduce(
     (acc, c) => acc + c.total_escaladas,
@@ -104,7 +200,7 @@ export function renderizarPaginaIndiceVitrine(
   const pinosMapa: PinoMapaCroqui[] = [];
 
   for (const c of croquis) {
-    const chaveEstado = c.estado?.trim() || "Outros";
+    const chaveEstado = c.estado?.trim() || dic.estadoOutros;
     const listaAtual = gruposPorEstado.get(chaveEstado) ?? [];
     listaAtual.push(c);
     gruposPorEstado.set(chaveEstado, listaAtual);
@@ -116,7 +212,10 @@ export function renderizarPaginaIndiceVitrine(
       cidade: c.cidade ?? null,
       estado: c.estado ?? null,
     });
-    const href = construirCaminhoVitrineEntidade(c.croqui_uid, slug);
+    const href = construirCaminhoLocalizadoVitrine(
+      idioma,
+      construirCaminhoVitrineEntidade(c.croqui_uid, slug)
+    );
 
     if (
       c.latitude_e7 !== null &&
@@ -132,8 +231,7 @@ export function renderizarPaginaIndiceVitrine(
         lng: Number((c.longitude_e7 / 1e7).toFixed(6)),
         href,
         urlMaps: resolverUrlGoogleMapsCroqui(c),
-        setores: c.total_setores,
-        escaladas: c.total_escaladas,
+        resumoContagem: `${dic.formatarContagemSetores(c.total_setores)} · ${dic.formatarContagemEscaladas(c.total_escaladas)}`,
       });
     }
   }
@@ -143,8 +241,8 @@ export function renderizarPaginaIndiceVitrine(
 
   const chipsUfHtml =
     ufsDisponiveis.length > 1
-      ? `<div class="filtros-uf" role="group" aria-label="Filtrar por estado">
-          <button type="button" class="chip-uf ativo" data-uf-filtro="">Todos (${totalCroquis})</button>
+      ? `<div class="filtros-uf" role="group" aria-label="${escaparHtml(dic.filtrarPorEstadoAria)}">
+          <button type="button" class="chip-uf ativo" data-uf-filtro="">${escaparHtml(dic.formatarTodosFiltro(totalCroquis))}</button>
           ${ufsDisponiveis
             .map(
               (uf) =>
@@ -164,20 +262,19 @@ export function renderizarPaginaIndiceVitrine(
         cidade: c.cidade ?? null,
         estado: c.estado ?? null,
       });
-      const href = construirCaminhoVitrineEntidade(c.croqui_uid, slug);
+      const href = construirCaminhoLocalizadoVitrine(
+        idioma,
+        construirCaminhoVitrineEntidade(c.croqui_uid, slug)
+      );
       const local =
         formatarLocalizacao(c.cidade ?? null, c.estado ?? null) ??
-        "Brasil";
+        dic.paisPadrao;
       const thumb = construirUrlThumbnailOg(
         c.id_slug,
         mapaChecksumThumbnailPorSlug?.get(c.id_slug)
       );
-      const textoSetores =
-        c.total_setores === 1 ? "1 setor" : `${c.total_setores} setores`;
-      const textoEscaladas =
-        c.total_escaladas === 1
-          ? "1 escalada"
-          : `${c.total_escaladas} escaladas`;
+      const textoSetores = dic.formatarContagemSetores(c.total_setores);
+      const textoEscaladas = dic.formatarContagemEscaladas(c.total_escaladas);
 
       return `<a class="card-pico-vitrine" href="${escaparHtml(href)}" data-busca="${escaparHtml(`${c.nome} ${local}`.toLowerCase())}">
               <img class="thumb-pico-vitrine" src="${escaparHtml(thumb)}" alt="${escaparHtml(c.nome)}" loading="lazy" width="88" height="88">
@@ -185,9 +282,9 @@ export function renderizarPaginaIndiceVitrine(
                 <strong>${escaparHtml(c.nome)}</strong>
                 <span class="local-pico-vitrine">${escaparHtml(local)}</span>
                 <div class="metricas-pico-vitrine">
-                  <span>${textoSetores}</span>
+                  <span>${escaparHtml(textoSetores)}</span>
                   <span>•</span>
-                  <span>${textoEscaladas}</span>
+                  <span>${escaparHtml(textoEscaladas)}</span>
                 </div>
               </div>
             </a>`;
@@ -197,7 +294,7 @@ export function renderizarPaginaIndiceVitrine(
       `<section class="secao-uf" data-secao-uf="${escaparHtml(uf)}">
           <div class="cabecalho-uf">
             <h2>${escaparHtml(uf)}</h2>
-            <span>${listaCroquis.length} ${listaCroquis.length === 1 ? "guia" : "guias"}</span>
+            <span>${escaparHtml(dic.formatarContagemGuias(listaCroquis.length))}</span>
           </div>
           <div class="grade-picos">
             ${cardsHtml.join("\n            ")}
@@ -208,7 +305,7 @@ export function renderizarPaginaIndiceVitrine(
 
   const conteudoPrincipalHtml =
     totalCroquis === 0
-      ? `<p class="estado-vazio">Nenhum croqui publicado no momento.</p>`
+      ? `<p class="estado-vazio">${escaparHtml(dic.estadoVazioCatalogo)}</p>`
       : secoesEstadosHtml.join("\n        ");
 
   const maplibreHeadHtml = temMapa
@@ -216,33 +313,48 @@ export function renderizarPaginaIndiceVitrine(
     : "";
 
   const blocoMapaHtml = temMapa
-    ? `<section class="painel-mapa" aria-label="Mapa de picos de escalada">
+    ? `<section class="painel-mapa" aria-label="${escaparHtml(dic.mapaPicosAria)}">
           <div id="mapaVitrineCroquis" class="mapa-vitrine"></div>
         </section>`
     : "";
 
-  const scriptMapaJson = JSON.stringify(pinosMapa).replace(/</g, "\\u003c");
+  const scriptMapaJson = serializarJsonSeguroParaScript(pinosMapa);
+  const configBuscaJsJson = serializarJsonSeguroParaScript({
+    prefixoWeb,
+    semResultados: dic.buscaSemResultados,
+    rotuloCroqui: dic.buscaRotuloCroqui,
+    tipos: dic.buscaTipos,
+    modalidades: {
+      esportiva: dic.modalidadeEsportiva,
+      tradicional: dic.modalidadeTradicional,
+      boulder: dic.modalidadeBoulder,
+      multiplas_enfiadas: dic.modalidadeMultiplas,
+      highline: dic.modalidadeHighline,
+    },
+    verGuia: dic.popupVerGuia,
+  });
   const scriptMaplibreHtml = temMapa
     ? `<script defer src="https://unpkg.com/maplibre-gl@5.3.0/dist/maplibre-gl.js" crossorigin=""></script>`
     : "";
 
-  const titulo = "Croquis de Escalada no Brasil | Aresta Climb";
-  const descricao = `Explore ${totalCroquis} guias de escalada e ${totalEscaladasGlobal} vias e boulders catalogados no Aresta Climb. Encontre picos no mapa e baixe croquis 100% offline no aplicativo.`;
+  const titulo = dic.tituloIndice;
+  const descricao = dic.descricaoIndice(totalCroquis, totalEscaladasGlobal);
 
   return `<!DOCTYPE html>
-<html lang="pt-BR" data-theme="dark">
+<html lang="${metaIdioma.codigo_bcp47}" dir="${dir}" data-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>${escaparHtml(titulo)}</title>
   <meta name="description" content="${escaparHtml(descricao)}">
-  <link rel="canonical" href="${URL_VITRINE_CROQUIS}">
+  <link rel="canonical" href="${escaparHtml(urlCanonicaIndice)}">
+  ${renderizarTagsHreflangVitrine("/croquis")}
   <meta property="og:type" content="website">
-  <meta property="og:locale" content="pt_BR">
-  <meta property="og:site_name" content="Aresta Croquis de Escalada">
+  <meta property="og:locale" content="${metaIdioma.og_locale}">
+  <meta property="og:site_name" content="${escaparHtml(dic.nomeSite)}">
   <meta property="og:title" content="${escaparHtml(titulo)}">
   <meta property="og:description" content="${escaparHtml(descricao)}">
-  <meta property="og:url" content="${URL_VITRINE_CROQUIS}">
+  <meta property="og:url" content="${escaparHtml(urlCanonicaIndice)}">
   <meta property="og:image" content="${URL_IMAGEM_PADRAO_OG}">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
@@ -252,7 +364,7 @@ export function renderizarPaginaIndiceVitrine(
   ${maplibreHeadHtml}
   <script defer src="${URL_SCRIPT_UMAMI}" data-website-id="${ID_WEBSITE_UMAMI}"></script>
   ${scriptMaplibreHtml}
-  <style>${ESTILOS_BASE_DESIGN_SYSTEM}
+  <style>${renderizarEstilosFonteArabeSameOrigin(idioma, true)}${ESTILOS_BASE_DESIGN_SYSTEM}
     .vitrine-main {
       flex: 1;
       width: 100%;
@@ -521,20 +633,20 @@ export function renderizarPaginaIndiceVitrine(
   </style>
 </head>
 <body>
-  ${renderizarCabecalhoSite(true)}
+  ${renderizarCabecalhoSite(true, idioma, "/croquis")}
   <main class="vitrine-main">
     <section class="hero-vitrine">
       <div>
-        <h1>Croquis de Escalada no Brasil</h1>
-        <p>Explore picos, setores e vias catalogados pela comunidade. Para fotos das paredes com linhas traçadas, betas e GPS 100% offline na rocha, baixe gratuitamente o aplicativo Aresta Climb.</p>
+        <h1>${escaparHtml(dic.heroIndiceTitulo)}</h1>
+        <p>${escaparHtml(dic.heroIndiceSubtitulo)}</p>
       </div>
       <div>
-        ${renderizarBotoesLojas()}
+        ${renderizarBotoesLojas(idioma)}
       </div>
     </section>
 
-    <section class="barra-pesquisa-wrap" aria-label="Pesquisar no catálogo">
-      <input id="campoBuscaVitrine" class="campo-busca" type="search" placeholder="Buscar pico, cidade, setor, via ou boulder (ex: Cipó, Deslize, 7a)..." autocomplete="off">
+    <section class="barra-pesquisa-wrap" aria-label="${escaparHtml(dic.pesquisarCatalogoAria)}">
+      <input id="campoBuscaVitrine" class="campo-busca" type="search" placeholder="${escaparHtml(dic.placeholderBusca)}" autocomplete="off">
       <ul id="resultadosBuscaInstantanea" class="dropdown-busca" aria-live="polite"></ul>
       ${chipsUfHtml}
     </section>
@@ -545,9 +657,10 @@ export function renderizarPaginaIndiceVitrine(
       ${conteudoPrincipalHtml}
     </div>
   </main>
-  ${renderizarRodapeSite()}
+  ${renderizarRodapeSite(idioma)}
   <script>
     (function () {${SCRIPT_ALTERNANCIA_TEMA}
+      var i18nBusca = ${configBuscaJsJson};
       function normalizar(txt) {
         return (txt || "").normalize("NFD").replace(/[\\u0300-\\u036f]/g, "").toLowerCase();
       }
@@ -595,16 +708,16 @@ export function renderizarPaginaIndiceVitrine(
           if (it._n.indexOf(termoNorm) !== -1) achados.push(it);
         }
         if (achados.length === 0) {
-          listaDropdown.innerHTML = '<li class="item-resultado-busca"><div class="res-info"><span>Nenhuma via, setor ou pico encontrado.</span></div></li>';
+          listaDropdown.innerHTML = '<li class="item-resultado-busca"><div class="res-info"><span>' + esc(i18nBusca.semResultados) + '</span></div></li>';
           listaDropdown.classList.add("visivel");
           return;
         }
         var html = "";
         for (var k = 0; k < achados.length; k++) {
           var r = achados[k];
-          var sub = r.tipo === "croqui" ? (r.localizacao || "Croqui") : (r.croqui_nome + (r.localizacao ? " • " + r.localizacao : ""));
-          var badge = r.grau ? r.grau : r.tipo;
-          html += '<li><a class="item-resultado-busca" href="/croquis/' + esc(r.uid) + '/' + esc(r.slug) + '"><div class="res-info"><strong>' + esc(r.nome) + '</strong><span>' + esc(sub) + '</span></div><span class="res-badge">' + esc(badge) + '</span></a></li>';
+          var sub = r.tipo === "croqui" ? (r.localizacao || i18nBusca.rotuloCroqui) : (r.croqui_nome + (r.localizacao ? " • " + r.localizacao : ""));
+          var badge = r.grau ? r.grau : ((i18nBusca.tipos && i18nBusca.tipos[r.tipo]) || r.tipo);
+          html += '<li><a class="item-resultado-busca" href="' + esc(i18nBusca.prefixoWeb) + '/croquis/' + esc(r.uid) + '/' + esc(r.slug) + '"><div class="res-info"><strong>' + esc(r.nome) + '</strong><span>' + esc(sub) + '</span></div><span class="res-badge">' + esc(badge) + '</span></a></li>';
         }
         listaDropdown.innerHTML = html;
         listaDropdown.classList.add("visivel");
@@ -617,7 +730,8 @@ export function renderizarPaginaIndiceVitrine(
           .then(function (r) { return r.ok ? r.json() : []; })
           .then(function (dados) {
             cacheBusca = (dados || []).map(function (d) {
-              d._n = normalizar([d.nome, d.grau, d.modalidade, d.croqui_nome, d.localizacao].join(" "));
+              var modLoc = (i18nBusca.modalidades && d.modalidade && i18nBusca.modalidades[d.modalidade]) || "";
+              d._n = normalizar([d.nome, d.grau, d.modalidade, modLoc, d.croqui_nome, d.localizacao].join(" "));
               return d;
             });
             if (campo && campo.value) {
@@ -678,8 +792,9 @@ export function renderizarPaginaIndiceVitrine(
           elPino.className = "pino-mapa-aresta";
           elPino.setAttribute("aria-label", p.nome);
           var linkMaps = p.urlMaps ? '<a class="popup-link-acao" href="' + esc(p.urlMaps) + '" target="_blank" rel="noopener noreferrer">Google Maps ↗</a>' : '';
+          var metaLinha = (p.local ? esc(p.local) + ' · ' : '') + esc(p.resumoContagem);
           var popup = new window.maplibregl.Popup({ offset: 12, closeButton: false, maxWidth: "260px" })
-            .setHTML('<div class="popup-pico"><strong>' + esc(p.nome) + '</strong><span>' + esc(p.local || "") + ' · ' + p.setores + ' setores · ' + p.escaladas + ' escaladas</span><div class="popup-acoes"><a class="popup-link-acao" href="' + esc(p.href) + '">Ver guia →</a>' + linkMaps + '</div></div>');
+            .setHTML('<div class="popup-pico"><strong>' + esc(p.nome) + '</strong><span>' + metaLinha + '</span><div class="popup-acoes"><a class="popup-link-acao" href="' + esc(p.href) + '">' + esc(i18nBusca.verGuia) + '</a>' + linkMaps + '</div></div>');
           new window.maplibregl.Marker({ element: elPino })
             .setLngLat([p.lng, p.lat])
             .setPopup(popup)

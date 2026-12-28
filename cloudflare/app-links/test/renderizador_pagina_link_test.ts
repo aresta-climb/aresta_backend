@@ -9,6 +9,7 @@ import {
 import {
   renderizarPaginaEntidade,
   renderizarPaginaNaoEncontrada,
+  serializarJsonSeguroParaScript,
 } from "../src/renderizador_pagina_link.ts";
 import {
   MetadadosRotaLink,
@@ -936,4 +937,194 @@ Deno.test("renderizador_pagina_link: renderiza banner escurecido MapaThumbnail e
     htmlComBanner,
     'data-deep-link="aresta://arestaclimb.com/croquis/SETOR123456789/mg-serra-do-cipo-setor-vale-da-lua?mapa=1"'
   );
+});
+
+Deno.test("renderizador_pagina_link: renderiza RTL arabe com hreflang, deep-links mobile sem prefixo, transparencia editorial e 404 sem CORS cross-origin", () => {
+  const via: ResumoEntidadeLink = {
+    uid: "ESCALA12345678",
+    tipo: "escalada",
+    nome: "Rapa Nui",
+    croqui_uid: "CROQUI12345678",
+    id_slug: "br_mg_serra_do_cipo",
+    croqui_nome: "Serra do Cipó",
+    cidade: "Santana do Riacho",
+    estado: "MG",
+    escalada_grau: "7b",
+    escalada_tipo: "esportiva",
+    setor_uid: "SETOR123456789",
+    setor_nome: "Setor Vale da Lua",
+    grupo_nome: null,
+  };
+
+  const htmlArFallback = renderizarPaginaEntidade(
+    via,
+    ROTA_COMPARTILHAMENTO,
+    {
+      descricoesHtml: ["<p>Texto em português original.</p>"],
+      secoesExtras: [
+        {
+          titulo: "Estacionamento",
+          subtitulo: "Acesso principal",
+          html: "<p>Área sinalizada.</p>",
+        },
+      ],
+      textoResumoPlano: "Texto em português original.",
+      estatisticasModalidades: [],
+      viasIrmasSetor: [],
+      transparenciaTraducao: {
+        status: "original_fallback",
+        idiomaOriginal: "pt-BR",
+        dirConteudoOriginal: "ltr",
+      },
+    },
+    null,
+    "ar"
+  );
+
+  assertStringIncludes(htmlArFallback, '<html lang="ar" dir="rtl" data-theme="dark">');
+  assertStringIncludes(htmlArFallback, '<meta property="og:locale" content="ar_AR">');
+  assertStringIncludes(
+    htmlArFallback,
+    '<link rel="canonical" href="https://arestaclimb.com/ar/croquis/ESCALA12345678/mg-serra-do-cipo-rapa-nui">'
+  );
+  assertStringIncludes(
+    htmlArFallback,
+    '<link rel="alternate" hreflang="x-default" href="https://arestaclimb.com/croquis/ESCALA12345678/mg-serra-do-cipo-rapa-nui">'
+  );
+  // Deep-links mobile e Smart App Banner permanecem SEM prefixo de idioma
+  assertStringIncludes(
+    htmlArFallback,
+    'href="aresta://arestaclimb.com/croquis/ESCALA12345678/mg-serra-do-cipo-rapa-nui"'
+  );
+  assertStringIncludes(
+    htmlArFallback,
+    'content="app-id=6776467893, app-argument=https://arestaclimb.com/croquis/ESCALA12345678/mg-serra-do-cipo-rapa-nui"'
+  );
+  assertStringIncludes(htmlArFallback, "/fonts/NotoSansArabic-Regular.ttf");
+  assertStringIncludes(htmlArFallback, '<div class="bloco-idioma-original" lang="pt-BR" dir="ltr"><p>Texto em português original.</p></div>');
+  assertStringIncludes(htmlArFallback, "PT-BR");
+  assertStringIncludes(htmlArFallback, "Acesso principal");
+  assertStringIncludes(htmlArFallback, "padding-inline-start: 20px");
+  assertStringIncludes(htmlArFallback, "letter-spacing: 0 !important");
+
+  // Tradução parcial em árabe RTL: bloco traduzido fica em dir=rtl sem wrapper ltr; seção em fallback recebe lang="pt-BR" dir="ltr"
+  const htmlArParcial = renderizarPaginaEntidade(
+    via,
+    ROTA_COMPARTILHAMENTO,
+    {
+      descricoesHtml: ["<p>وصف مترجم بالعربية.</p>"],
+      descricoesEmIdiomaOriginal: [false],
+      secoesExtras: [
+        {
+          titulo: "قواعد",
+          html: "<p>Use capacete na base.</p>",
+          emIdiomaOriginal: true,
+        },
+        {
+          titulo: "Estacionamento",
+          subtitulo: "Acesso pela portaria",
+          html: "<p>Estacionar antes da ponte.</p>",
+          emIdiomaOriginal: true,
+          tituloEmIdiomaOriginal: true,
+          subtituloEmIdiomaOriginal: true,
+        },
+      ],
+      textoResumoPlano: "وصف مترجم بالعربية.",
+      estatisticasModalidades: [],
+      viasIrmasSetor: [],
+      transparenciaTraducao: {
+        status: "ia",
+        idiomaOriginal: "pt-BR",
+        dirConteudoOriginal: "ltr",
+      },
+    },
+    null,
+    "ar"
+  );
+  assertStringIncludes(htmlArParcial, "<p>وصف مترجم بالعربية.</p>");
+  assertEquals(
+    htmlArParcial.includes(
+      '<div class="bloco-idioma-original" lang="pt-BR" dir="ltr"><p>وصف مترجم بالعربية.</p></div>'
+    ),
+    false
+  );
+  assertStringIncludes(
+    htmlArParcial,
+    '<h3>قواعد</h3><div class="bloco-idioma-original" lang="pt-BR" dir="ltr"><p>Use capacete na base.</p></div>'
+  );
+  assertStringIncludes(
+    htmlArParcial,
+    '<h3 lang="pt-BR" dir="ltr">Estacionamento</h3><p class="subtitulo-secao-markdown" lang="pt-BR" dir="ltr">Acesso pela portaria</p>'
+  );
+
+  // Proteção anti-XSS refletido / cache poisoning em payloadTelemetriaJson
+  const htmlXssQuery = renderizarPaginaEntidade(
+    via,
+    {
+      uid: "ESCALA12345678",
+      prefixo: null,
+      abrir_mapa: false,
+      origem_link: null,
+      utm_source: "</script><script>alert(1)</script>\u2028",
+      utm_medium: "a&b>c\u2029",
+    },
+    null,
+    null,
+    "en"
+  );
+  assertEquals(htmlXssQuery.includes("alert(1)"), false);
+  assertEquals(htmlXssQuery.includes("</script><script>"), false);
+  assertStringIncludes(htmlXssQuery, '"utm_source":null,"utm_medium":null');
+  assertEquals(
+    serializarJsonSeguroParaScript({ s: "</script>&>\u2028\u2029" }),
+    '{"s":"\\u003c/script\\u003e\\u0026\\u003e\\u2028\\u2029"}'
+  );
+
+  // Banners IA e desatualizada
+  const htmlEnIa = renderizarPaginaEntidade(
+    via,
+    ROTA_COMPARTILHAMENTO,
+    {
+      descricoesHtml: ["<p>Translated.</p>"],
+      secoesExtras: [],
+      textoResumoPlano: "Translated.",
+      estatisticasModalidades: [],
+      viasIrmasSetor: [],
+      transparenciaTraducao: {
+        status: "ia",
+        idiomaOriginal: "pt-BR",
+        dirConteudoOriginal: "ltr",
+      },
+    },
+    null,
+    "en"
+  );
+  assertStringIncludes(htmlEnIa, "AI-assisted translation");
+
+  const htmlJaDesat = renderizarPaginaEntidade(
+    via,
+    ROTA_COMPARTILHAMENTO,
+    {
+      descricoesHtml: ["<p>翻訳</p>"],
+      secoesExtras: [],
+      textoResumoPlano: "翻訳",
+      estatisticasModalidades: [],
+      viasIrmasSetor: [],
+      transparenciaTraducao: {
+        status: "desatualizada",
+        idiomaOriginal: "pt-BR",
+        dirConteudoOriginal: "ltr",
+      },
+    },
+    null,
+    "ja"
+  );
+  assertStringIncludes(htmlJaDesat, "古い可能性");
+
+  // 404 cross-origin (aresta.cc) omite @font-face para evitar bloqueio CORS
+  const html404CrossOrigin = renderizarPaginaNaoEncontrada("ar", {
+    mesmaOrigemFontes: false,
+  });
+  assertStringIncludes(html404CrossOrigin, '<html lang="ar" dir="rtl" data-theme="dark">');
+  assertEquals(html404CrossOrigin.includes("@font-face"), false);
 });

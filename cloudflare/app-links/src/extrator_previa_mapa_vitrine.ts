@@ -17,6 +17,8 @@ import {
   Setor,
 } from "../../../aresta_api/proto/generated/ts/croqui.ts";
 import { URL_BASE_SERVING_CDN_V4 } from "./cliente_serving_cdn.ts";
+import { IdiomaOficialAresta } from "../../../aresta_api/openapi/generated/ts/idiomas_oficiais.ts";
+import { obterDicionarioVitrine } from "./i18n_vitrine.ts";
 
 /** Janela retangular nítida da máscara SVG de *spotlight* sobre um mapa compartilhado. */
 export interface JanelaSpotlightMapa {
@@ -109,10 +111,12 @@ export interface BannerMapaThumbnailVitrine {
 /** Contexto hierárquico de uma escalada dentro do `Croqui` para seleção do mapa principal. */
 export interface ContextoExtracaoPreviaEscalada {
   croqui: Croqui;
-  picoPai: Pico;
+  picoPai?: Pico | null;
   grupoPai: Grupo | null;
   setorPai: Setor;
   escalada: Escalada;
+  idioma?: IdiomaOficialAresta;
+  resolverTextoPoi?: (uid: string, textoOriginal: string) => string;
 }
 
 const FONTES_VIDEO_BETA = new Set<number>([
@@ -228,11 +232,16 @@ function textoVisivelOuNulo(texto: string): string | null {
 
 function converterPontoDeInteresse(
   ponto: Mapa_PontoDeInteresse,
-  envelope: AcumuladorEnvelope
+  envelope: AcumuladorEnvelope,
+  resolverTextoPoi?: (uid: string, textoOriginal: string) => string
 ): ElementoDestaqueMapaVitrine | null {
   const corBase = normalizarCorHexPoi(ponto.cor);
   const corDestaque = obterCorDestaqueHex(corBase);
-  const textoVisivel = textoVisivelOuNulo(ponto.texto_visivel);
+  const textoResolvido =
+    resolverTextoPoi && ponto.uid.trim() && ponto.texto_visivel.trim()
+      ? resolverTextoPoi(ponto.uid.trim(), ponto.texto_visivel)
+      : ponto.texto_visivel;
+  const textoVisivel = textoVisivelOuNulo(textoResolvido);
   const tamanhoFontePoi = ponto.tamanho_fonte > 0 ? ponto.tamanho_fonte : 14;
 
   if (ponto.linha) {
@@ -476,37 +485,33 @@ function calcularJanelaSpotlight(
   };
 }
 
-function formatarSufixoBetas(betas: MidiaBeta[]): string {
+function formatarSufixoBetas(
+  betas: MidiaBeta[],
+  idioma: IdiomaOficialAresta
+): string {
   const total = betas.length;
   if (total === 0) {
     return "";
   }
   const todosVideos = betas.every((b) => FONTES_VIDEO_BETA.has(b.fonte));
-  if (total === 1) {
-    return todosVideos ? ", 1 vídeo de beta" : ", 1 beta";
-  }
-  return todosVideos ? `, ${total} vídeos de beta` : `, ${total} betas`;
+  return obterDicionarioVitrine(idioma).formatarSufixoBetas(total, todosVideos);
 }
 
 function formatarTextoBarraConversaoEscalada(
   mapasExtrasEscalada: number,
   outrosMapasSetor: number,
-  betas: MidiaBeta[]
+  betas: MidiaBeta[],
+  idioma: IdiomaOficialAresta
 ): string {
-  const sufixoBeta = formatarSufixoBetas(betas);
-  if (mapasExtrasEscalada === 1) {
-    return `Prévia estática · Abra com zoom + mais 1 mapa desta escalada${sufixoBeta} e modo offline no App →`;
+  const dic = obterDicionarioVitrine(idioma);
+  const sufixoBeta = formatarSufixoBetas(betas, idioma);
+  if (mapasExtrasEscalada >= 1) {
+    return dic.barraConversaoMapasEscalada(mapasExtrasEscalada, sufixoBeta);
   }
-  if (mapasExtrasEscalada > 1) {
-    return `Prévia estática · Abra com zoom + mais ${mapasExtrasEscalada} mapas desta escalada${sufixoBeta} e modo offline no App →`;
+  if (outrosMapasSetor >= 1) {
+    return dic.barraConversaoMapasSetor(outrosMapasSetor, sufixoBeta);
   }
-  if (outrosMapasSetor === 1) {
-    return `Prévia estática · Abra com zoom + mais 1 mapa deste setor${sufixoBeta} e modo offline no App →`;
-  }
-  if (outrosMapasSetor > 1) {
-    return `Prévia estática · Abra com zoom + mais ${outrosMapasSetor} mapas deste setor${sufixoBeta} e modo offline no App →`;
-  }
-  return `Prévia estática · Abra com zoom, vias vizinhas clicáveis${sufixoBeta} e modo offline no App →`;
+  return dic.barraConversaoViasVizinhas(sufixoBeta);
 }
 
 interface MapaResolvido {
@@ -561,10 +566,14 @@ export function extrairPreviaMapaEscaladaVitrine(
     }
   }
 
+  const mapasGeraisCroqui =
+    ctx.croqui.mapas_gerais?.conteudo?.mapas ??
+    ctx.picoPai?.mapas_gerais?.conteudo?.mapas ??
+    [];
   const mapasHierarquia = [
     ...ctx.setorPai.mapas,
     ...(ctx.grupoPai ? ctx.grupoPai.mapas : []),
-    ...(ctx.picoPai.mapas_gerais?.conteudo?.mapas ?? []),
+    ...mapasGeraisCroqui,
   ];
   const candidatosHierarquia: MapaResolvido[] = [];
   for (const m of mapasHierarquia) {
@@ -612,7 +621,11 @@ export function extrairPreviaMapaEscaladaVitrine(
   const acumuladorEnvelope = new AcumuladorEnvelope();
   const elementosDestaque: ElementoDestaqueMapaVitrine[] = [];
   for (const p of pontosDaVia) {
-    const el = converterPontoDeInteresse(p, acumuladorEnvelope);
+    const el = converterPontoDeInteresse(
+      p,
+      acumuladorEnvelope,
+      ctx.resolverTextoPoi
+    );
     if (el) {
       elementosDestaque.push(el);
     }
@@ -642,7 +655,8 @@ export function extrairPreviaMapaEscaladaVitrine(
     textoBarraConversao: formatarTextoBarraConversaoEscalada(
       totalMapasExtrasEscalada,
       totalOutrosMapasSetor,
-      ctx.escalada.betas
+      ctx.escalada.betas,
+      ctx.idioma ?? "pt"
     ),
     totalMapasExtrasEscalada,
     totalOutrosMapasSetor,
@@ -654,7 +668,8 @@ function construirBannerEscopo(
   croqui: Croqui,
   mapasEscopo: Mapa[],
   caminhosCapasPreferenciais: string[],
-  substantivoEscopo: "pico" | "grupo" | "setor"
+  substantivoEscopo: "pico" | "grupo" | "setor",
+  idioma: IdiomaOficialAresta = "pt"
 ): BannerMapaThumbnailVitrine | null {
   const indiceHashes = indexarHashesArquivosExternos(croqui);
   const urlsMapasUnicos = new Map<string, string>();
@@ -681,10 +696,10 @@ function construirBannerEscopo(
   }
   const primeiraUrlMapa = urlsMapasUnicos.values().next().value!;
 
-  const textoBotao =
-    totalMapasInterativos === 1
-      ? `🗺 Abrir 1 mapa interativo deste ${substantivoEscopo} no App`
-      : `🗺 Abrir os ${totalMapasInterativos} mapas interativos deste ${substantivoEscopo} no App`;
+  const textoBotao = obterDicionarioVitrine(idioma).botaoMapaInterativo(
+    substantivoEscopo,
+    totalMapasInterativos
+  );
 
   return {
     urlImagemFundo: urlImagemFundo ?? primeiraUrlMapa,
@@ -700,20 +715,23 @@ function coletarMapasSetor(setor: Setor): Mapa[] {
 /** Extrai o banner escurecido `MapaThumbnail` de um `Setor` (com singular/plural). */
 export function extrairBannerMapaThumbnailSetor(
   croqui: Croqui,
-  setor: Setor
+  setor: Setor,
+  idioma: IdiomaOficialAresta = "pt"
 ): BannerMapaThumbnailVitrine | null {
   return construirBannerEscopo(
     croqui,
     coletarMapasSetor(setor),
     [setor.caminho_imagem_capa],
-    "setor"
+    "setor",
+    idioma
   );
 }
 
 /** Extrai o banner escurecido `MapaThumbnail` de um `Grupo` (com singular/plural). */
 export function extrairBannerMapaThumbnailGrupo(
   croqui: Croqui,
-  grupo: Grupo
+  grupo: Grupo,
+  idioma: IdiomaOficialAresta = "pt"
 ): BannerMapaThumbnailVitrine | null {
   const setoresFilhos: Setor[] = [];
   for (const arqSetor of grupo.setores) {
@@ -730,22 +748,25 @@ export function extrairBannerMapaThumbnailGrupo(
     ...grupo.mapas.map((m) => m.caminho_imagem_mapa),
     ...setoresFilhos.map((s) => s.caminho_imagem_capa),
   ];
-  return construirBannerEscopo(croqui, mapas, capasPreferenciais, "grupo");
+  return construirBannerEscopo(croqui, mapas, capasPreferenciais, "grupo", idioma);
 }
 
-/** Extrai o banner escurecido `MapaThumbnail` de um `Pico` / `Croqui` (com singular/plural). */
+/** Extrai o banner escurecido `MapaThumbnail` de um `Pico` / `Croqui` (com suporte v4 raiz + legado). */
 export function extrairBannerMapaThumbnailPico(
-  croqui: Croqui
+  croqui: Croqui,
+  idioma: IdiomaOficialAresta = "pt"
 ): BannerMapaThumbnailVitrine | null {
   const mapas: Mapa[] = [];
   const capasPreferenciais: string[] = [];
 
-  for (const pico of croqui.picos) {
-    const gerais = pico.mapas_gerais?.conteudo?.mapas ?? [];
-    mapas.push(...gerais);
-    capasPreferenciais.push(...gerais.map((m) => m.caminho_imagem_mapa));
+  const geraisRaiz = croqui.mapas_gerais?.conteudo?.mapas ?? [];
+  mapas.push(...geraisRaiz);
+  capasPreferenciais.push(...geraisRaiz.map((m) => m.caminho_imagem_mapa));
 
-    for (const item of pico.setores_ou_grupos) {
+  const processarSetoresOuGrupos = (
+    itens: Croqui["setores_ou_grupos"]
+  ): void => {
+    for (const item of itens) {
       if (item.setor?.conteudo) {
         const s = item.setor.conteudo;
         capasPreferenciais.push(s.caminho_imagem_capa);
@@ -762,7 +783,21 @@ export function extrairBannerMapaThumbnailPico(
         }
       }
     }
+  };
+
+  const possuiRaizV4 =
+    geraisRaiz.length > 0 || croqui.setores_ou_grupos.length > 0;
+  if (croqui.setores_ou_grupos.length > 0) {
+    processarSetoresOuGrupos(croqui.setores_ou_grupos);
+  }
+  if (!possuiRaizV4) {
+    for (const pico of croqui.picos) {
+      const gerais = pico.mapas_gerais?.conteudo?.mapas ?? [];
+      mapas.push(...gerais);
+      capasPreferenciais.push(...gerais.map((m) => m.caminho_imagem_mapa));
+      processarSetoresOuGrupos(pico.setores_ou_grupos);
+    }
   }
 
-  return construirBannerEscopo(croqui, mapas, capasPreferenciais, "pico");
+  return construirBannerEscopo(croqui, mapas, capasPreferenciais, "pico", idioma);
 }

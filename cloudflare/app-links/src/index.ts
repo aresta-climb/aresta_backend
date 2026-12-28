@@ -21,6 +21,7 @@ import {
 } from "./servico_midia_perfil_r2.ts";
 import {
   analisarRotaLink,
+  analisarRotaSubsitemapVitrine,
   analisarRotaVitrineEntidade,
   extrairSlugThumbnailOg,
 } from "./analisador_rota_link.ts";
@@ -29,16 +30,26 @@ import {
   ClienteServingCdn,
   ClienteServingCdnHttp,
 } from "./cliente_serving_cdn.ts";
-import { extrairDetalhesEntidadeBinaryPb } from "./enriquecedor_entidade_binarypb.ts";
+import {
+  extrairDetalhesEntidadeBinaryPb,
+  localizarPacoteTraducaoCroqui,
+} from "./enriquecedor_entidade_binarypb.ts";
+import {
+  PrefixoIdiomaVitrineExtraido,
+  construirCaminhoLocalizadoVitrine,
+  construirUrlLocalizadaVitrine,
+  extrairPrefixoIdiomaVitrine,
+  resolverIdiomaNegociadoVitrine,
+} from "./i18n_vitrine.ts";
 import {
   CONTEUDO_FAVICON_SVG,
-  URL_VITRINE_CROQUIS,
   renderizarPaginaEntidade,
   renderizarPaginaNaoEncontrada,
 } from "./renderizador_pagina_link.ts";
 import {
   renderizarPaginaIndiceVitrine,
-  renderizarSitemapVitrine,
+  renderizarSitemapIndiceVitrine,
+  renderizarSubsitemapIdiomaVitrine,
 } from "./renderizador_vitrine_indice.ts";
 import {
   BancoD1,
@@ -50,10 +61,11 @@ import {
 import {
   DOMINIO_VITRINE_CANONICO,
   construirCaminhoVitrineEntidade,
+  construirQueryStringRedirecionamento,
   construirSlugCanonicoEntidade,
-  construirUrlCanonicaVitrine,
   construirUrlRedirecionamentoArestaCc,
 } from "./slug_vitrine.ts";
+import { PacoteTraducaoCroqui } from "../../../aresta_api/proto/generated/ts/traducao_croqui.ts";
 import * as Sentry from "@sentry/cloudflare";
 import {
   ContextoExecucaoAssincrona,
@@ -154,6 +166,8 @@ const CABECALHO_CACHE_REDIRECIONAMENTO_LONGO = `public, max-age=86400, s-maxage=
 const CABECALHO_CACHE_REDIRECIONAMENTO_HOST_PRIVADO =
   "private, max-age=86400";
 
+const CABECALHO_CACHE_NEGOCIADO_PRIVADO = "private, max-age=300";
+
 const CABECALHO_CACHE_THUMBNAIL_OG = `public, max-age=86400, s-maxage=${TTL_BORDA_SETE_DIAS_SEGUNDOS}, stale-while-revalidate=${TTL_BORDA_UM_DIA_SEGUNDOS}`;
 
 const CONTEUDO_ASSETLINKS_ANDROID = [
@@ -207,7 +221,8 @@ function responderHtml(
   html: string,
   status: number,
   cacheControl: string,
-  cacheTag?: string
+  cacheTag?: string,
+  variarPorAcceptLanguage = false
 ): Response {
   const cabecalhos: Record<string, string> = {
     ...cabecalhosCors,
@@ -216,6 +231,9 @@ function responderHtml(
   };
   if (cacheTag) {
     cabecalhos["Cache-Tag"] = cacheTag;
+  }
+  if (variarPorAcceptLanguage) {
+    cabecalhos["Vary"] = "Accept-Language";
   }
   return new Response(html, {
     status,
@@ -350,15 +368,20 @@ async function processarPurgaCacheVitrine(
 function responderRedirecionamento(
   destino: string,
   status: 301 | 302,
-  cacheControl: string
+  cacheControl: string,
+  variarPorAcceptLanguage = false
 ): Response {
+  const cabecalhos: Record<string, string> = {
+    ...cabecalhosCors,
+    Location: destino,
+    "Cache-Control": cacheControl,
+  };
+  if (variarPorAcceptLanguage) {
+    cabecalhos["Vary"] = "Accept-Language";
+  }
   return new Response(null, {
     status,
-    headers: {
-      ...cabecalhosCors,
-      Location: destino,
-      "Cache-Control": cacheControl,
-    },
+    headers: cabecalhos,
   });
 }
 
@@ -418,27 +441,32 @@ async function processarRotaVitrineCroquis(
   req: Request,
   url: URL,
   env: AmbienteAppLinks,
-  ctx?: ContextoExecucaoAssincrona
+  ctx: ContextoExecucaoAssincrona | undefined,
+  prefixo: PrefixoIdiomaVitrineExtraido
 ): Promise<Response> {
-  const caminho = url.pathname;
-
-  if (caminho === "/croquis/") {
-    return responderRedirecionamento(
-      `${URL_VITRINE_CROQUIS}${url.search}`,
-      301,
-      `public, max-age=86400, s-maxage=${TTL_BORDA_UM_ANO_SEGUNDOS}`
-    );
-  }
+  const { idioma, caminhoBase, possuiPrefixo } = prefixo;
 
   if (url.hostname !== "arestaclimb.com") {
+    const caminhoNormalizado =
+      caminhoBase === "/croquis/"
+        ? construirCaminhoLocalizadoVitrine(idioma, "/croquis")
+        : url.pathname;
     return responderRedirecionamento(
-      `${DOMINIO_VITRINE_CANONICO}${caminho}${url.search}`,
+      `${DOMINIO_VITRINE_CANONICO}${caminhoNormalizado}${url.search}`,
       301,
       CABECALHO_CACHE_REDIRECIONAMENTO_HOST_PRIVADO
     );
   }
 
-  if (caminho === ROTA_LISTAR_VITRINE_CROQUIS) {
+  if (caminhoBase === "/croquis/") {
+    return responderRedirecionamento(
+      `${construirUrlLocalizadaVitrine(idioma, "/croquis")}${url.search}`,
+      301,
+      `public, max-age=86400, s-maxage=${TTL_BORDA_UM_ANO_SEGUNDOS}`
+    );
+  }
+
+  if (caminhoBase === ROTA_LISTAR_VITRINE_CROQUIS) {
     if (!env.DB) return responderErroBancoAusente(req, env, ctx);
     try {
       const [croquis, snapshotIndice] = await Promise.all([
@@ -448,7 +476,8 @@ async function processarRotaVitrineCroquis(
       return responderHtml(
         renderizarPaginaIndiceVitrine(
           croquis,
-          snapshotIndice.mapaChecksumThumbnailCurtoPorSlug
+          snapshotIndice.mapaChecksumThumbnailCurtoPorSlug,
+          idioma
         ),
         200,
         CABECALHO_CACHE_PAGINA_LINK,
@@ -459,7 +488,7 @@ async function processarRotaVitrineCroquis(
     }
   }
 
-  if (caminho === ROTA_OBTER_INDICE_BUSCA_VITRINE) {
+  if (caminhoBase === ROTA_OBTER_INDICE_BUSCA_VITRINE) {
     if (!env.DB) return responderErroBancoAusente(req, env, ctx);
     try {
       const itens = await listarItensBuscaESitemap(env.DB);
@@ -477,7 +506,14 @@ async function processarRotaVitrineCroquis(
     }
   }
 
-  if (caminho === ROTA_OBTER_SITEMAP_VITRINE) {
+  if (caminhoBase === ROTA_OBTER_SITEMAP_VITRINE) {
+    if (possuiPrefixo) {
+      return responderRedirecionamento(
+        `${DOMINIO_VITRINE_CANONICO}/croquis/sitemap-${idioma}.xml`,
+        301,
+        CABECALHO_CACHE_REDIRECIONAMENTO_LONGO
+      );
+    }
     if (!env.DB) return responderErroBancoAusente(req, env, ctx);
     try {
       const [itens, snapshotIndice] = await Promise.all([
@@ -485,7 +521,10 @@ async function processarRotaVitrineCroquis(
         resolverClienteServing(env).obterSnapshotIndice(),
       ]);
       return new Response(
-        renderizarSitemapVitrine(itens, snapshotIndice.mapaLastmodPorCroquiUid),
+        renderizarSitemapIndiceVitrine(
+          itens,
+          snapshotIndice.mapaLastmodPorCroquiUid
+        ),
         {
           status: 200,
           headers: {
@@ -501,10 +540,49 @@ async function processarRotaVitrineCroquis(
     }
   }
 
+  if (!possuiPrefixo) {
+    const rotaSubsitemap = analisarRotaSubsitemapVitrine(caminhoBase);
+    if (rotaSubsitemap) {
+      if (!env.DB) return responderErroBancoAusente(req, env, ctx);
+      try {
+        const [itens, snapshotIndice] = await Promise.all([
+          listarItensSitemap(env.DB),
+          resolverClienteServing(env).obterSnapshotIndice(),
+        ]);
+        const xmlSub = renderizarSubsitemapIdiomaVitrine(
+          rotaSubsitemap.idioma,
+          itens,
+          snapshotIndice.mapaLastmodPorCroquiUid,
+          rotaSubsitemap.pagina
+        );
+        if (!xmlSub) {
+          return responderHtml(
+            renderizarPaginaNaoEncontrada(rotaSubsitemap.idioma, {
+              mesmaOrigemFontes: true,
+            }),
+            404,
+            `public, max-age=300, s-maxage=${TTL_BORDA_UM_DIA_SEGUNDOS}`
+          );
+        }
+        return new Response(xmlSub, {
+          status: 200,
+          headers: {
+            ...cabecalhosCors,
+            "Content-Type": "application/xml; charset=utf-8",
+            "Cache-Control": CABECALHO_CACHE_PAGINA_LINK,
+            "Cache-Tag": TAG_CACHE_VITRINE_INDICE,
+          },
+        });
+      } catch (erro: unknown) {
+        return responderErroConsultaD1(erro, req, env, ctx);
+      }
+    }
+  }
+
   const rotaVitrine = analisarRotaVitrineEntidade(url);
   if (!rotaVitrine) {
     return responderHtml(
-      renderizarPaginaNaoEncontrada(),
+      renderizarPaginaNaoEncontrada(idioma, { mesmaOrigemFontes: true }),
       404,
       `public, max-age=300, s-maxage=${TTL_BORDA_UM_ANO_SEGUNDOS}`
     );
@@ -520,7 +598,7 @@ async function processarRotaVitrineCroquis(
     );
     if (!entidade) {
       return responderHtml(
-        renderizarPaginaNaoEncontrada(),
+        renderizarPaginaNaoEncontrada(idioma, { mesmaOrigemFontes: true }),
         404,
         `public, max-age=300, s-maxage=${TTL_BORDA_UM_DIA_SEGUNDOS}`
       );
@@ -528,9 +606,9 @@ async function processarRotaVitrineCroquis(
 
     const slugCanonico = construirSlugCanonicoEntidade(entidade);
     if (rotaVitrine.slugInformado !== slugCanonico) {
-      const caminhoCanonico = construirCaminhoVitrineEntidade(
-        entidade.uid,
-        slugCanonico
+      const caminhoCanonico = construirCaminhoLocalizadoVitrine(
+        idioma,
+        construirCaminhoVitrineEntidade(entidade.uid, slugCanonico)
       );
       return responderRedirecionamento(
         `${DOMINIO_VITRINE_CANONICO}${caminhoCanonico}${url.search}`,
@@ -539,14 +617,73 @@ async function processarRotaVitrineCroquis(
       );
     }
 
-    const resultadoPacote = await resolverClienteServing(env).obterPacoteCroqui(
+    const clienteServing = resolverClienteServing(env);
+    const resultadoPacote = await clienteServing.obterPacoteCroqui(
       entidade.id_slug
     );
+
+    let pacoteTraducao: PacoteTraducaoCroqui | null = null;
+    let degradadoTraducao = false;
+
+    if (resultadoPacote.croqui) {
+      const locTraducao = localizarPacoteTraducaoCroqui(
+        resultadoPacote.croqui,
+        idioma
+      );
+      if (locTraducao.status === "inconsistente") {
+        degradadoTraducao = true;
+        await relatarErroSentry(
+          new Error(
+            `Manifesto inconsistente: traducoes/${locTraducao.locale}.binarypb listado em idiomas_traducao_disponiveis sem checksum em arquivos_externos (${entidade.id_slug})`
+          ),
+          {
+            dsn: env.SENTRY_DSN,
+            servico: "cloudflare-app-links",
+            requisicao: req,
+            contextoExecucao: ctx,
+            extras: {
+              croqui_uid: resultadoPacote.croqui.uid,
+              id_slug: entidade.id_slug,
+              locale: locTraducao.locale,
+            },
+          },
+          env.relatorSentry
+        );
+      } else if (locTraducao.status === "disponivel") {
+        try {
+          pacoteTraducao = await clienteServing.obterPacoteTraducaoCroqui(
+            entidade.id_slug,
+            locTraducao.locale,
+            locTraducao.checksumSha256,
+            resultadoPacote.croqui.uid
+          );
+        } catch (erroTraducao: unknown) {
+          degradadoTraducao = true;
+          await relatarErroSentry(
+            erroTraducao,
+            {
+              dsn: env.SENTRY_DSN,
+              servico: "cloudflare-app-links",
+              requisicao: req,
+              contextoExecucao: ctx,
+              extras: {
+                croqui_uid: resultadoPacote.croqui.uid,
+                id_slug: entidade.id_slug,
+                locale: locTraducao.locale,
+              },
+            },
+            env.relatorSentry
+          );
+        }
+      }
+    }
+
     const detalhesBinaryPb = resultadoPacote.croqui
       ? extrairDetalhesEntidadeBinaryPb(
           resultadoPacote.croqui,
           entidade.tipo,
-          entidade.uid
+          entidade.uid,
+          { idioma, pacoteTraducao }
         )
       : null;
 
@@ -554,8 +691,12 @@ async function processarRotaVitrineCroquis(
       entidade,
       rotaVitrine.metadados,
       detalhesBinaryPb,
-      resultadoPacote.checksumThumbnailCurto
+      resultadoPacote.checksumThumbnailCurto,
+      idioma
     );
+    if (degradadoTraducao) {
+      return responderHtml(html, 200, "no-store");
+    }
     const cacheTag = entidade.id_slug
       ? `croqui-${entidade.id_slug}`
       : undefined;
@@ -618,8 +759,11 @@ export async function processarRequisicao(
   }
 
   if (url.hostname === "www.arestaclimb.com") {
+    const prefixoWww = extrairPrefixoIdiomaVitrine(caminho);
     const caminhoNormalizado =
-      caminho === "/croquis/" ? ROTA_LISTAR_VITRINE_CROQUIS : caminho;
+      prefixoWww && prefixoWww.caminhoBase === "/croquis/"
+        ? construirCaminhoLocalizadoVitrine(prefixoWww.idioma, "/croquis")
+        : caminho;
     return responderRedirecionamento(
       `${DOMINIO_VITRINE_CANONICO}${caminhoNormalizado}${url.search}`,
       301,
@@ -638,15 +782,33 @@ export async function processarRequisicao(
     });
   }
 
-  if (caminho === "/croquis" || caminho.startsWith("/croquis/")) {
-    return processarRotaVitrineCroquis(req, url, env, ctx);
+  const prefixoVitrine = extrairPrefixoIdiomaVitrine(caminho);
+  if (prefixoVitrine) {
+    return processarRotaVitrineCroquis(req, url, env, ctx, prefixoVitrine);
   }
 
   if (caminho === "/") {
+    const negociacao = resolverIdiomaNegociadoVitrine(
+      url.searchParams.get("lang"),
+      req.headers.get("Accept-Language")
+    );
+    const queryDestino = construirQueryStringRedirecionamento(
+      url,
+      negociacao.explicitoQuery
+    );
+    const urlDestino = `${construirUrlLocalizadaVitrine(negociacao.idioma, "/croquis")}${queryDestino}`;
+    if (negociacao.explicitoQuery) {
+      return responderRedirecionamento(
+        urlDestino,
+        301,
+        `public, max-age=86400, s-maxage=${TTL_BORDA_UM_ANO_SEGUNDOS}`
+      );
+    }
     return responderRedirecionamento(
-      `${URL_VITRINE_CROQUIS}${url.search}`,
-      301,
-      `public, max-age=86400, s-maxage=${TTL_BORDA_UM_ANO_SEGUNDOS}`
+      urlDestino,
+      302,
+      CABECALHO_CACHE_NEGOCIADO_PRIVADO,
+      true
     );
   }
 
@@ -724,12 +886,24 @@ export async function processarRequisicao(
     }
   }
 
+  const negociacaoLink = resolverIdiomaNegociadoVitrine(
+    url.searchParams.get("lang"),
+    req.headers.get("Accept-Language")
+  );
+  const mesmaOrigemFontes = url.hostname === "arestaclimb.com";
+
   const metadadosRota = analisarRotaLink(url);
   if (!metadadosRota) {
     return responderHtml(
-      renderizarPaginaNaoEncontrada(),
+      renderizarPaginaNaoEncontrada(negociacaoLink.idioma, {
+        mesmaOrigemFontes,
+      }),
       404,
-      `public, max-age=300, s-maxage=${TTL_BORDA_UM_ANO_SEGUNDOS}`
+      negociacaoLink.explicitoQuery
+        ? `public, max-age=300, s-maxage=${TTL_BORDA_UM_ANO_SEGUNDOS}`
+        : CABECALHO_CACHE_NEGOCIADO_PRIVADO,
+      undefined,
+      negociacaoLink.variarPorAcceptLanguage
     );
   }
 
@@ -739,22 +913,44 @@ export async function processarRequisicao(
     const entidade = await resolverEntidadePorUid(env.DB, metadadosRota.uid);
     if (!entidade) {
       return responderHtml(
-        renderizarPaginaNaoEncontrada(),
+        renderizarPaginaNaoEncontrada(negociacaoLink.idioma, {
+          mesmaOrigemFontes,
+        }),
         404,
-        `public, max-age=300, s-maxage=${TTL_BORDA_UM_DIA_SEGUNDOS}`
+        negociacaoLink.explicitoQuery
+          ? `public, max-age=300, s-maxage=${TTL_BORDA_UM_DIA_SEGUNDOS}`
+          : CABECALHO_CACHE_NEGOCIADO_PRIVADO,
+        undefined,
+        negociacaoLink.variarPorAcceptLanguage
       );
     }
 
-    const urlCanonica = construirUrlCanonicaVitrine(entidade);
+    const caminhoBaseEntidade = construirCaminhoVitrineEntidade(
+      entidade.uid,
+      construirSlugCanonicoEntidade(entidade)
+    );
+    const urlLocalizadaBase = construirUrlLocalizadaVitrine(
+      negociacaoLink.idioma,
+      caminhoBaseEntidade
+    );
     const urlDestino = construirUrlRedirecionamentoArestaCc(
       url,
       metadadosRota,
-      urlCanonica
+      urlLocalizadaBase,
+      { removerLangQuery: negociacaoLink.explicitoQuery }
     );
+    if (negociacaoLink.explicitoQuery) {
+      return responderRedirecionamento(
+        urlDestino,
+        301,
+        CABECALHO_CACHE_REDIRECIONAMENTO_LONGO
+      );
+    }
     return responderRedirecionamento(
       urlDestino,
-      301,
-      CABECALHO_CACHE_REDIRECIONAMENTO_LONGO
+      302,
+      CABECALHO_CACHE_NEGOCIADO_PRIVADO,
+      true
     );
   } catch (erro: unknown) {
     return responderErroConsultaD1(erro, req, env, ctx);
