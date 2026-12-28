@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   governanca:
-    uses: aresta-climb/.github/.github/workflows/validar-governanca-pea.yml@main
+    uses: aresta-climb/.github/.github/workflows/validar-governanca-pma.yml@main
 
   lint-deno:
     name: Validar Lint Estático (deno lint)
