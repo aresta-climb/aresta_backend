@@ -113,7 +113,17 @@ Deno.test("cliente_storage_supabase: lista recursivamente com sortBy+paginação
   const objetos = new Map<string, { bytes: Uint8Array; contentType: string }>();
   const bytesPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2]);
   objetos.set("2026/a.png", { bytes: bytesPng, contentType: "image/png" });
-  let modoErro: "nenhum" | "list_500" | "get_500" | "upload_415" = "nenhum";
+  let modoErro:
+    | "nenhum"
+    | "list_500"
+    | "get_500"
+    | "get_400_not_found"
+    | "get_400_status_404"
+    | "get_400_erro_not_found"
+    | "get_400_invalido_json"
+    | "get_400_texto"
+    | "get_400_nulo"
+    | "upload_415" = "nenhum";
 
   const servidor = http.createServer(async (req, res) => {
     res.setHeader("connection", "close");
@@ -187,6 +197,42 @@ Deno.test("cliente_storage_supabase: lista recursivamente com sortBy+paginação
       assertEquals(req.headers["accept-encoding"], "identity");
       if (modoErro === "get_500") {
         res.writeHead(500).end("erro get");
+        return;
+      }
+      if (modoErro === "get_400_not_found") {
+        res.writeHead(400, { "content-type": "application/json" }).end(
+          JSON.stringify({
+            statusCode: "404",
+            error: "not_found",
+            message: "Object not found",
+          }),
+        );
+        return;
+      }
+      if (modoErro === "get_400_status_404") {
+        res.writeHead(400, { "content-type": "application/json" }).end(
+          JSON.stringify({ statusCode: "404" }),
+        );
+        return;
+      }
+      if (modoErro === "get_400_erro_not_found") {
+        res.writeHead(400, { "content-type": "application/json" }).end(
+          JSON.stringify({ error: "not_found" }),
+        );
+        return;
+      }
+      if (modoErro === "get_400_invalido_json") {
+        res.writeHead(400, { "content-type": "application/json" }).end(
+          JSON.stringify({ statusCode: "400", error: "invalid_key" }),
+        );
+        return;
+      }
+      if (modoErro === "get_400_texto") {
+        res.writeHead(400, { "content-type": "text/plain" }).end("bad request");
+        return;
+      }
+      if (modoErro === "get_400_nulo") {
+        res.writeHead(400, { "content-type": "application/json" }).end("null");
         return;
       }
       const chave = decodeURIComponent(
@@ -298,6 +344,41 @@ Deno.test("cliente_storage_supabase: lista recursivamente com sortBy+paginação
       Error,
       "contentType",
     );
+
+    modoErro = "get_400_not_found";
+    assertEquals(
+      await cliente.baixarObjeto("feedback_anexos", "2026/a.png"),
+      null,
+    );
+    modoErro = "get_400_status_404";
+    assertEquals(
+      await cliente.baixarObjeto("feedback_anexos", "2026/a.png"),
+      null,
+    );
+    modoErro = "get_400_erro_not_found";
+    assertEquals(
+      await cliente.baixarObjeto("feedback_anexos", "2026/a.png"),
+      null,
+    );
+    modoErro = "get_400_invalido_json";
+    await assertRejects(
+      () => cliente.baixarObjeto("feedback_anexos", "2026/a.png"),
+      Error,
+      "HTTP 400",
+    );
+    modoErro = "get_400_texto";
+    await assertRejects(
+      () => cliente.baixarObjeto("feedback_anexos", "2026/a.png"),
+      Error,
+      "HTTP 400",
+    );
+    modoErro = "get_400_nulo";
+    await assertRejects(
+      () => cliente.baixarObjeto("feedback_anexos", "2026/a.png"),
+      Error,
+      "HTTP 400",
+    );
+    modoErro = "nenhum";
 
     modoErro = "list_500";
     await assertRejects(() => cliente.listarObjetos("feedback_anexos"), Error, "HTTP 500");

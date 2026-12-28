@@ -124,6 +124,26 @@ function codificarCaminhoObjetoStorage(chave: string): string {
     .join("/");
 }
 
+/**
+ * O `storage-api` do Supabase retorna HTTP 400 com corpo JSON
+ * `{"statusCode":"404","error":"not_found","message":"Object not found"}`
+ * ao baixar objeto ausente em vez de HTTP 404.
+ */
+function ehRespostaObjetoAusenteStorage(corpoTexto: string): boolean {
+  let payload: unknown;
+  try {
+    payload = JSON.parse(corpoTexto);
+  } catch {
+    return false;
+  }
+  if (typeof payload !== "object" || payload === null) {
+    return false;
+  }
+  const obj = payload as Record<string, unknown>;
+  return String(obj.statusCode ?? "") === "404" ||
+    obj.error === "not_found";
+}
+
 /** Cliente HTTP de produção do Supabase Storage autenticado com chave moderna `sb_secret_*`. */
 export class ClienteStorageSupabaseHttp
   implements InterfaceClienteStorageSupabase {
@@ -249,6 +269,15 @@ export class ClienteStorageSupabaseHttp
     if (resp.status === 404) {
       await resp.body?.cancel();
       return null;
+    }
+    if (resp.status === 400) {
+      const corpo = await resp.text();
+      if (ehRespostaObjetoAusenteStorage(corpo)) {
+        return null;
+      }
+      throw new Error(
+        `Supabase Storage download (${bucket}/${chave}) falhou: HTTP 400.`,
+      );
     }
     if (!resp.ok) {
       await resp.body?.cancel();
