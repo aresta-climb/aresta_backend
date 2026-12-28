@@ -115,7 +115,7 @@ deno test -A --config supabase/functions/deno.json supabase/functions/ scripts/d
 
 ## 🤝 Como Contribuir
 
-Confira o guia unificado do ecossistema em **[https://arestaclimb.com/contribuir](https://arestaclimb.com/contribuir)**. Todas as contribuições entram via Pull Request com commits assinados via DCO (`git commit -s`), e funcionalidades novas ou mudanças de contrato exigem uma **PEA** aprovada em [`aresta_api/peas/`](https://github.com/aresta-climb/aresta_api/tree/main/peas).
+Confira o guia unificado do ecossistema em **[https://arestaclimb.com/contribuir](https://arestaclimb.com/contribuir)**. Todas as contribuições entram via Pull Request com commits assinados via DCO (`git commit -s`), e funcionalidades novas ou mudanças de contrato exigem uma **PMA** aprovada em [`aresta_api/pmas/`](https://github.com/aresta-climb/aresta_api/tree/main/pmas).
 
 ---
 
