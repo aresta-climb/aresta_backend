@@ -4,9 +4,9 @@
 import { assert, assertEquals, assertRejects } from "@std/assert";
 import http from "node:http";
 import { comprimirJsonGzip } from "../../supabase/functions/atualizar-dados-dinamicos/arquivador_datalake_r2.ts";
-import { ClienteR2DataLakeSigV4 } from "./cliente_r2_s3_datalake.ts";
+import { ClienteR2S3SigV4 } from "./cliente_r2_s3.ts";
 
-Deno.test("cliente_r2_s3_datalake: pagina ListObjectsV2 via ContinuationToken com RFC 3986, decodifica XML, baixa (404 -> null e .json.gz bruto com Content-Encoding: gzip), publica e remove", async () => {
+Deno.test("cliente_r2_s3: pagina ListObjectsV2 via ContinuationToken com RFC 3986, decodifica XML+ETag, baixa (404 -> null e .json.gz bruto com Content-Encoding: gzip), publica e remove", async () => {
   const queriesRecebidas: string[] = [];
   const authRecebidas: string[] = [];
   const acceptEncodingRecebidos: Array<string | undefined> = [];
@@ -33,6 +33,7 @@ Deno.test("cliente_r2_s3_datalake: pagina ListObjectsV2 via ContinuationToken co
   <Contents>
     <Key>v2/previsoes/ano=2026/mes=12/dia=10/gfs_a&amp;b_&amp;lt;x&amp;gt;_&amp;quot;q&amp;quot;.json.gz</Key>
     <Size>123</Size>
+    <ETag>&quot;abc123&quot;</ETag>
     <LastModified>2026-12-10T01:00:00.000Z</LastModified>
   </Contents>
 </ListBucketResult>`);
@@ -95,7 +96,7 @@ Deno.test("cliente_r2_s3_datalake: pagina ListObjectsV2 via ContinuationToken co
   }`;
 
   try {
-    const cliente = new ClienteR2DataLakeSigV4({
+    const cliente = new ClienteR2S3SigV4({
       accountId: "acc123",
       accessKeyId: "ak123",
       secretAccessKey: "sk123",
@@ -111,11 +112,13 @@ Deno.test("cliente_r2_s3_datalake: pagina ListObjectsV2 via ContinuationToken co
       {
         chave: "v2/previsoes/ano=2026/mes=12/dia=10/gfs_a&b_&lt;x&gt;_&quot;q&quot;.json.gz",
         tamanhoBytes: 123,
+        etag: '"abc123"',
         modificadoEm: "2026-12-10T01:00:00.000Z",
       },
       {
         chave: "v2/previsoes/ano=2026/mes=12/dia=10/met.json.gz",
         tamanhoBytes: 456,
+        etag: "",
         modificadoEm: "2026-12-10T02:00:00.000Z",
       },
     ]);
@@ -167,10 +170,10 @@ Deno.test("cliente_r2_s3_datalake: pagina ListObjectsV2 via ContinuationToken co
   }
 });
 
-Deno.test("cliente_r2_s3_datalake: falha Fail-Fast em credenciais vazias, HTTP 500 ou IsTruncated sem NextContinuationToken", async () => {
+Deno.test("cliente_r2_s3: falha Fail-Fast em credenciais vazias, HTTP 500 ou IsTruncated sem NextContinuationToken", async () => {
   let falhouCred = false;
   try {
-    new ClienteR2DataLakeSigV4({
+    new ClienteR2S3SigV4({
       accountId: "",
       accessKeyId: "a",
       secretAccessKey: "b",
@@ -203,7 +206,7 @@ Deno.test("cliente_r2_s3_datalake: falha Fail-Fast em credenciais vazias, HTTP 5
   }`;
 
   try {
-    const cliente = new ClienteR2DataLakeSigV4({
+    const cliente = new ClienteR2S3SigV4({
       accountId: "acc",
       accessKeyId: "ak",
       secretAccessKey: "sk",

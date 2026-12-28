@@ -27,14 +27,13 @@ import {
   ROTA_OBTER_INDICE_DINAMICO,
   URL_SERVIDOR_PADRAO as URL_DINAMICO_CANONICA,
 } from "../../../aresta_api/openapi/generated/ts/clima_dinamico.ts";
-import {
-  URL_SERVIDOR_PADRAO as URL_SERVING_CANONICA,
-} from "../../../aresta_api/openapi/generated/ts/midia_perfil.ts";
 import type {
   LinhaLogUptimeBackends,
   ResultadoSondaAlvo,
 } from "../../../aresta_api/openapi/generated/ts/painel.ts";
 import type { InterfaceClienteSupabasePainel } from "./cliente_supabase_painel.ts";
+
+const URL_SERVING_CANONICA = "https://serving.arestaclimb.com";
 
 export const TIMEOUT_SONDA_UPTIME_MS = 5_000;
 

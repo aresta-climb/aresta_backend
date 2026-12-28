@@ -196,7 +196,7 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
     { port: 0, hostname: "127.0.0.1", signal: acWorker.signal, onListen: () => {} },
     (req) =>
       processarRequisicaoMidiaPerfil(req, {
-        SERVING_BUCKET: bucketR2,
+        PERFIL_BUCKET: bucketR2,
         SUPABASE_URL: supabaseUrl,
         SUPABASE_PUBLISHABLE_KEY: chavePublicavel,
         SENTRY_DSN: "https://public@o1.ingest.sentry.io/99",
@@ -215,7 +215,7 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
       }
       const url = new URL(req.url);
       try {
-        if (req.method === "GET" && url.pathname === "/aresta-serving") {
+        if (req.method === "GET" && url.pathname === "/aresta-perfil") {
           const prefixo = url.searchParams.get("prefix") ?? "";
           const cursor = url.searchParams.get("continuation-token") ?? undefined;
           const maxKeys = Number(url.searchParams.get("max-keys") ?? "1000");
@@ -237,9 +237,9 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
             { status: 200, headers: { "Content-Type": "application/xml" } },
           );
         }
-        if (req.method === "DELETE" && url.pathname.startsWith("/aresta-serving/")) {
+        if (req.method === "DELETE" && url.pathname.startsWith("/aresta-perfil/")) {
           const chave = decodeURIComponent(
-            url.pathname.slice("/aresta-serving/".length),
+            url.pathname.slice("/aresta-perfil/".length),
           );
           await bucketR2.delete(chave);
           return new Response(null, { status: 204 });
@@ -537,8 +537,8 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
     });
     assertEquals(resUploadB.status, 200);
     await resUploadB.body?.cancel();
-    await bucketR2.put(`perfil/${usuarioB.autorIdPublico}/extra1.webp`, criarBytesWebpMinimo());
-    await bucketR2.put(`perfil/${usuarioB.autorIdPublico}/extra2.webp`, criarBytesWebpMinimo());
+    await bucketR2.put(`${usuarioB.autorIdPublico}/extra1.webp`, criarBytesWebpMinimo());
+    await bucketR2.put(`${usuarioB.autorIdPublico}/extra2.webp`, criarBytesWebpMinimo());
 
     // -------------------------------------------------------------------------
     // 3. Popular cadena e interações comunitárias de A, B e C
@@ -989,13 +989,13 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
         ({
           SUPABASE_URL: supabaseUrl,
           SUPABASE_SERVICE_ROLE_KEY: chaveSecreta,
-          R2_SERVING_ACCOUNT_ID: "conta-smoke-r2",
-          R2_SERVING_ACCESS_KEY_ID: "ak-smoke-r2",
-          R2_SERVING_SECRET_ACCESS_KEY: "sk-smoke-r2-secreta",
+          R2_PERFIL_ACCOUNT_ID: "conta-smoke-r2",
+          R2_PERFIL_ACCESS_KEY_ID: "ak-smoke-r2",
+          R2_PERFIL_SECRET_ACCESS_KEY: "sk-smoke-r2-secreta",
           RESEND_API_KEY: "re_chave_smoke_docker",
           SENTRY_DSN: "https://public@o1.ingest.sentry.io/99",
         })[chave],
-      urlEndpointR2Serving: urlS3R2Local,
+      urlEndpointR2Perfil: urlS3R2Local,
       urlApiResend: urlResendLocal,
       relatorSentry: relatorSentryFn,
       relatorSentryCrons: relatorCronsFn,
@@ -1062,7 +1062,7 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
 
     // R2 esvaziado completamente
     assertEquals(
-      (await bucketR2.list({ prefix: `perfil/${usuarioB.autorIdPublico}/` })).objects
+      (await bucketR2.list({ prefix: `${usuarioB.autorIdPublico}/` })).objects
         .length,
       0,
     );
@@ -1575,6 +1575,89 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
     );
     assert(resBufferPosCorte.sucesso);
     assertEquals(resBufferPosCorte.stdout, "t");
+
+    // -------------------------------------------------------------------------
+    // 8. Validar migração SQL idempotente PMA-0057 (avatar_url + picos pendentes)
+    // -------------------------------------------------------------------------
+    const hashAvatarTeste = "a".repeat(64);
+    const urlLegadaA =
+      `https://serving.arestaclimb.com/perfil/${usuarioA.autorIdPublico}/avatar.webp?v=${hashAvatarTeste}`;
+    const urlNovaEsperadaA =
+      `https://perfil.arestaclimb.com/${usuarioA.autorIdPublico}/avatar.webp?v=${hashAvatarTeste}`;
+    const urlExternaC = "https://lh3.googleusercontent.com/a/avatar-oauth-externo";
+
+    const resPrepPma57 = await executarSqlPsql(
+      dbUrl,
+      `UPDATE public.perfis SET avatar_url = '${urlLegadaA}' WHERE user_id = '${usuarioA.id}';
+       UPDATE public.perfis SET avatar_url = '${urlExternaC}' WHERE user_id = '${usuarioC.id}';
+       INSERT INTO public.interacoes_comunidade (
+         pico_id, autor_id_publico, autor_nome_publico, autor_avatar_url, escalada_uid, tipo, grau_sugerido
+       ) VALUES
+         ('br_mg_migracao_pma57_legado', '${usuarioA.autorIdPublico}', 'Escalador A', '${urlLegadaA}', 'ESCALAPMA57001', 'VOTO_GRAU', 6),
+         ('br_mg_migracao_pma57_nulo', '${usuarioA.autorIdPublico}', 'Escalador A', NULL, 'ESCALAPMA57002', 'VOTO_GRAU', 7);
+       UPDATE public.interacoes_comunidade
+       SET autor_avatar_url = NULL
+       WHERE pico_id = 'br_mg_migracao_pma57_nulo';
+       DELETE FROM public.picos_comunidade_pendentes
+       WHERE pico_id IN ('br_mg_migracao_pma57_legado', 'br_mg_migracao_pma57_nulo');`,
+    );
+    assert(
+      resPrepPma57.sucesso,
+      `Falha ao preparar cenário SQL PMA-0057: ${resPrepPma57.stderr}`,
+    );
+
+    const caminhoMigracaoPma57 = new URL(
+      "../migrations/20261228170000_migrar_avatar_url_perfil_r2.sql",
+      import.meta.url,
+    ).pathname.replace(/^\/([A-Za-z]:)/, "$1");
+    const sqlMigracaoPma57 = await Deno.readTextFile(caminhoMigracaoPma57);
+    const resExecPma57 = await executarSqlPsql(dbUrl, sqlMigracaoPma57);
+    assert(
+      resExecPma57.sucesso,
+      `Execução da migration PMA-0057 falhou: ${resExecPma57.stderr}`,
+    );
+
+    // Reexecução idempotente não deve falhar nem corromper URLs
+    const resExecPma57Idempotente = await executarSqlPsql(dbUrl, sqlMigracaoPma57);
+    assert(
+      resExecPma57Idempotente.sucesso,
+      `Reexecução idempotente da migration PMA-0057 falhou: ${resExecPma57Idempotente.stderr}`,
+    );
+
+    const resPerfisPosPma57 = await executarSqlPsql(
+      dbUrl,
+      `SELECT autor_id_publico || '|' || COALESCE(avatar_url, '')
+       FROM public.perfis
+       WHERE user_id IN ('${usuarioA.id}', '${usuarioC.id}')
+       ORDER BY autor_id_publico;`,
+    );
+    assert(resPerfisPosPma57.sucesso);
+    assertEquals(resPerfisPosPma57.stdout.split("\n"), [
+      `${usuarioA.autorIdPublico}|${urlNovaEsperadaA}`,
+      `${usuarioC.autorIdPublico}|${urlExternaC}`,
+    ]);
+
+    const resInteracaoPosPma57 = await executarSqlPsql(
+      dbUrl,
+      `SELECT autor_avatar_url
+       FROM public.interacoes_comunidade
+       WHERE pico_id = 'br_mg_migracao_pma57_legado';`,
+    );
+    assert(resInteracaoPosPma57.sucesso);
+    assertEquals(resInteracaoPosPma57.stdout, urlNovaEsperadaA);
+
+    const resPendentesPma57 = await executarSqlPsql(
+      dbUrl,
+      `SELECT pico_id
+       FROM public.picos_comunidade_pendentes
+       WHERE pico_id IN ('br_mg_migracao_pma57_legado', 'br_mg_migracao_pma57_nulo')
+       ORDER BY pico_id;`,
+    );
+    assert(resPendentesPma57.sucesso);
+    assertEquals(resPendentesPma57.stdout.split("\n"), [
+      "br_mg_migracao_pma57_legado",
+      "br_mg_migracao_pma57_nulo",
+    ]);
   } finally {
     acWorker.abort();
     acS3R2.abort();

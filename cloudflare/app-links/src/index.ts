@@ -92,7 +92,6 @@ const CONTEUDO_ROBOTS_TXT_SERVING = [
   "User-agent: *",
   "Disallow: /$",
   "Disallow: /cdn-cgi/",
-  "Disallow: /perfil/",
   "Disallow: /*.binarypb$",
   "Disallow: /*.binarypb?*",
   "Disallow: /*.yaml$",
@@ -109,7 +108,10 @@ const CONTEUDO_ROBOTS_TXT_SERVING = [
 const HOSTS_INTERNOS_ROBOTS_BLOQUEADO = new Set([
   "waha.arestaclimb.com",
   "ntfy.arestaclimb.com",
+  "perfil.arestaclimb.com",
 ]);
+
+const HOST_CANONICO_MIDIA_PERFIL = "perfil.arestaclimb.com";
 
 function responderRobotsTxtPorHost(hostname: string): Response {
   const cabecalhos: Record<string, string> = {
@@ -576,7 +578,10 @@ export async function processarRequisicao(
   const url = new URL(req.url);
   const caminho = url.pathname;
 
-  if (ehRotaMidiaPerfil(caminho)) {
+  if (
+    url.hostname === HOST_CANONICO_MIDIA_PERFIL &&
+    ehRotaMidiaPerfil(caminho)
+  ) {
     return processarRequisicaoMidiaPerfil(req, env, ctx);
   }
 

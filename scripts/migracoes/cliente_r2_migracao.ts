@@ -2,35 +2,58 @@
 // SPDX-License-Identifier: MPL-2.0
 
 /**
- * Cliente S3 SigV4 completo para o Data Lake privado em Cloudflare R2 (`aresta-clima-historico`),
- * estendendo `PublicadorR2SigV4` com `ListObjectsV2` paginado (`ContinuationToken` + RFC 3986)
- * e `GetObject` assinado (`404 -> null`) via Web Crypto API nativa do Deno.
+ * Cliente S3 SigV4 para utilitários de migração one-off em Cloudflare R2 (`scripts/migracoes/`),
+ * suportando `ListObjectsV2` paginado, `GetObject` com `Accept-Encoding: identity` preservando
+ * os metadados HTTP exatos (`Content-Type` e `Cache-Control`), `PutObject` e `DeleteObject`.
  */
 
 import {
   calcularSha256Hex,
   codificarCaminhoRfc3986,
-  type InterfacePublicadorR2,
-  type OpcoesPublicadorR2SigV4,
   PublicadorR2SigV4,
-  type RequisicaoPublicarObjetoR2,
-  type RequisicaoRemoverObjetoR2,
-  type RespostaPublicarObjetoR2,
-  type RespostaRemoverObjetoR2,
   TIMEOUT_R2_PADRAO_MS,
 } from "../../supabase/functions/atualizar-dados-dinamicos/publicador_r2_sigv4.ts";
 
 /** Metadado leve retornado para cada chave listada via S3 `ListObjectsV2`. */
-export interface ObjetoListadoR2 {
+export interface ObjetoListadoR2Migracao {
   chave: string;
   tamanhoBytes: number;
   modificadoEm: string;
 }
 
-/** Contrato completo de leitura, escrita, listagem e remoção no bucket privado do Data Lake R2. */
-export interface InterfaceClienteR2DataLake extends InterfacePublicadorR2 {
-  listarObjetos(bucket: string, prefixo: string): Promise<ObjetoListadoR2[]>;
-  baixarObjeto(bucket: string, chave: string): Promise<Uint8Array | null>;
+/** Bytes brutos e metadados HTTP exatos retornados por `GetObject` (`Accept-Encoding: identity`). */
+export interface ObjetoBaixadoR2Migracao {
+  corpo: Uint8Array;
+  contentType: string | null;
+  cacheControl: string | null;
+}
+
+/** Parâmetros para gravar um objeto preservando metadados HTTP no bucket de destino. */
+export interface OpcoesGravarObjetoR2Migracao {
+  bucket: string;
+  chave: string;
+  corpo: Uint8Array;
+  contentType: string;
+  cacheControl?: string;
+}
+
+/** Contrato de fronteira R2 para operações idempotentes de migração de storage. */
+export interface InterfaceClienteR2Migracao {
+  listarObjetos(bucket: string, prefixo: string): Promise<ObjetoListadoR2Migracao[]>;
+  baixarObjeto(bucket: string, chave: string): Promise<ObjetoBaixadoR2Migracao | null>;
+  gravarObjeto(req: OpcoesGravarObjetoR2Migracao): Promise<void>;
+  removerObjeto(bucket: string, chave: string): Promise<void>;
+}
+
+/** Opções de inicialização do cliente S3 SigV4 de migração. */
+export interface OpcoesClienteR2MigracaoSigV4 {
+  accountId: string;
+  accessKeyId: string;
+  secretAccessKey: string;
+  urlBaseSobrescrita?: string;
+  relogio?: () => Date;
+  fetchFn?: typeof fetch;
+  timeoutMs?: number;
 }
 
 const ENCODER_UTF8 = new TextEncoder();
@@ -47,7 +70,7 @@ function codificarRfc3986(valor: string): string {
 }
 
 function decodificarXml(texto: string): string {
-  // Decodifica &amp; por último para evitar duplo-unescape (ex.: &amp;lt; -> &lt;, nunca <)
+  // Decodifica &amp; por último para impedir duplo-unescape.
   return texto
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
@@ -57,12 +80,12 @@ function decodificarXml(texto: string): string {
 }
 
 function extrairTagXml(xml: string, tag: string): string | null {
-  const m = new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`).exec(xml);
-  return m ? decodificarXml(m[1]) : null;
+  const correspondencia = new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`).exec(xml);
+  return correspondencia ? decodificarXml(correspondencia[1]) : null;
 }
 
 function extrairObjetosListBucketXml(xml: string): {
-  objetos: ObjetoListadoR2[];
+  objetos: ObjetoListadoR2Migracao[];
   truncado: boolean;
   proximoToken: string | null;
 } {
@@ -71,7 +94,7 @@ function extrairObjetosListBucketXml(xml: string): {
       "Resposta ListObjectsV2 R2 inválida: tag raiz <ListBucketResult> ausente.",
     );
   }
-  const objetos: ObjetoListadoR2[] = [];
+  const objetos: ObjetoListadoR2Migracao[] = [];
   const regexContents = /<Contents>([\s\S]*?)<\/Contents>/g;
   let match: RegExpExecArray | null;
   while ((match = regexContents.exec(xml)) !== null) {
@@ -101,26 +124,27 @@ async function hmacSha256(
     false,
     ["sign"],
   );
-  const sig = await crypto.subtle.sign(
+  const assinatura = await crypto.subtle.sign(
     "HMAC",
     cryptoKey,
     ENCODER_UTF8.encode(dados),
   );
-  return new Uint8Array(sig);
+  return new Uint8Array(assinatura);
 }
 
 function bytesParaHex(bytes: Uint8Array): string {
   let hex = "";
-  for (const b of bytes) hex += b.toString(16).padStart(2, "0");
+  for (const b of bytes) {
+    hex += b.toString(16).padStart(2, "0");
+  }
   return hex;
 }
 
 /**
- * Cliente S3 SigV4 completo para operações batch do Data Lake (`scripts/datalake/`).
- * Reutiliza `PublicadorR2SigV4` para `PUT` e `DELETE` e implementa `GET` assinado com
- * `CanonicalQueryString` RFC 3986 para `ListObjectsV2` e `GetObject`.
+ * Cliente S3 AWS SigV4 (Web Crypto nativa) para cópia verificada de objetos entre buckets R2,
+ * preservando bytes brutos (`Accept-Encoding: identity`), `Content-Type` e `Cache-Control`.
  */
-export class ClienteR2DataLakeSigV4 implements InterfaceClienteR2DataLake {
+export class ClienteR2MigracaoSigV4 implements InterfaceClienteR2Migracao {
   private readonly publicador: PublicadorR2SigV4;
   private readonly accessKeyId: string;
   private readonly secretAccessKey: string;
@@ -130,12 +154,30 @@ export class ClienteR2DataLakeSigV4 implements InterfaceClienteR2DataLake {
   private readonly fetchFn: typeof fetch;
   private readonly timeoutMs: number;
 
-  constructor(opcoes: OpcoesPublicadorR2SigV4) {
-    this.publicador = new PublicadorR2SigV4(opcoes);
-    this.accessKeyId = opcoes.accessKeyId.trim();
-    this.secretAccessKey = opcoes.secretAccessKey.trim();
-    const baseBruta = opcoes.urlBaseSobrescrita?.trim() ||
-      `https://${opcoes.accountId.trim()}.r2.cloudflarestorage.com`;
+  constructor(opcoes: OpcoesClienteR2MigracaoSigV4) {
+    const accountId = opcoes.accountId.trim();
+    const accessKeyId = opcoes.accessKeyId.trim();
+    const secretAccessKey = opcoes.secretAccessKey.trim();
+    if (!accountId || !accessKeyId || !secretAccessKey) {
+      throw new Error(
+        "Credenciais R2 de migração incompletas: accountId, accessKeyId e secretAccessKey são obrigatórios.",
+      );
+    }
+
+    this.publicador = new PublicadorR2SigV4({
+      accountId,
+      accessKeyId,
+      secretAccessKey,
+      urlBaseSobrescrita: opcoes.urlBaseSobrescrita,
+      relogio: opcoes.relogio,
+      fetchFn: opcoes.fetchFn,
+      timeoutMs: opcoes.timeoutMs,
+    });
+    this.accessKeyId = accessKeyId;
+    this.secretAccessKey = secretAccessKey;
+    const baseBruta =
+      opcoes.urlBaseSobrescrita?.trim() ||
+      `https://${accountId}.r2.cloudflarestorage.com`;
     this.urlBase = baseBruta.replace(/\/+$/, "");
     this.host = new URL(this.urlBase).host;
     this.relogio = opcoes.relogio ?? (() => new Date());
@@ -145,20 +187,15 @@ export class ClienteR2DataLakeSigV4 implements InterfaceClienteR2DataLake {
 
   private async assinarGet(
     caminhoCanonico: string,
-    queryParams: ReadonlyArray<[string, string]> = [],
+    queryParams: ReadonlyArray<[string, string]>,
   ): Promise<{ url: string; headers: Record<string, string> }> {
     const iso = this.relogio().toISOString().replace(/[:-]|\.\d{3}/g, "");
     const dataCurta = iso.slice(0, 8);
-    const paresCodificados = queryParams
+    const queryCanonica = queryParams
       .map(([k, v]): [string, string] => [codificarRfc3986(k), codificarRfc3986(v)])
-      .sort((a, b) =>
-        a[0] === b[0]
-          ? a[1].localeCompare(b[1])
-          : a[0].localeCompare(b[0])
-      );
-    const queryCanonica = paresCodificados.map(([k, v]) => `${k}=${v}`).join(
-      "&",
-    );
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([k, v]) => `${k}=${v}`)
+      .join("&");
 
     const cabecalhosAssinados: Array<[string, string]> = [
       ["host", this.host],
@@ -207,9 +244,9 @@ export class ClienteR2DataLakeSigV4 implements InterfaceClienteR2DataLake {
   public async listarObjetos(
     bucket: string,
     prefixo: string,
-  ): Promise<ObjetoListadoR2[]> {
+  ): Promise<ObjetoListadoR2Migracao[]> {
     const caminhoBucket = `/${codificarRfc3986(bucket)}`;
-    const todos: ObjetoListadoR2[] = [];
+    const todos: ObjetoListadoR2Migracao[] = [];
     let continuationToken: string | null = null;
 
     while (true) {
@@ -237,7 +274,9 @@ export class ClienteR2DataLakeSigV4 implements InterfaceClienteR2DataLake {
       const xml = await resp.text();
       const pagina = extrairObjetosListBucketXml(xml);
       todos.push(...pagina.objetos);
-      if (!pagina.truncado) break;
+      if (!pagina.truncado) {
+        break;
+      }
       if (!pagina.proximoToken) {
         throw new Error(
           `ListObjectsV2 R2 (${bucket}/${prefixo}) retornou IsTruncated=true sem NextContinuationToken.`,
@@ -252,12 +291,9 @@ export class ClienteR2DataLakeSigV4 implements InterfaceClienteR2DataLake {
   public async baixarObjeto(
     bucket: string,
     chave: string,
-  ): Promise<Uint8Array | null> {
+  ): Promise<ObjetoBaixadoR2Migracao | null> {
     const caminhoCanonico = codificarCaminhoRfc3986(bucket, chave);
-    const { url, headers } = await this.assinarGet(caminhoCanonico);
-    // Accept-Encoding: identity desativa auto-descompressão do Deno fetch para objetos
-    // armazenados no R2 com metadado Content-Encoding: gzip (ex.: arquivos v1/*.json.gz),
-    // preservando os bytes brutos exatos armazenados no bucket.
+    const { url, headers } = await this.assinarGet(caminhoCanonico, []);
     const resp = await this.fetchFn(url, {
       method: "GET",
       headers: {
@@ -276,18 +312,24 @@ export class ClienteR2DataLakeSigV4 implements InterfaceClienteR2DataLake {
         `GetObject R2 (${bucket}/${chave}) falhou: HTTP ${resp.status} ${corpoErro}`,
       );
     }
-    return new Uint8Array(await resp.arrayBuffer());
+    return {
+      corpo: new Uint8Array(await resp.arrayBuffer()),
+      contentType: resp.headers.get("content-type"),
+      cacheControl: resp.headers.get("cache-control"),
+    };
   }
 
-  public publicarObjeto(
-    req: RequisicaoPublicarObjetoR2,
-  ): Promise<RespostaPublicarObjetoR2> {
-    return this.publicador.publicarObjeto(req);
+  public async gravarObjeto(req: OpcoesGravarObjetoR2Migracao): Promise<void> {
+    await this.publicador.publicarObjeto({
+      bucket: req.bucket,
+      chave: req.chave,
+      corpo: req.corpo,
+      contentType: req.contentType,
+      cacheControl: req.cacheControl,
+    });
   }
 
-  public removerObjeto(
-    req: RequisicaoRemoverObjetoR2,
-  ): Promise<RespostaRemoverObjetoR2> {
-    return this.publicador.removerObjeto(req);
+  public async removerObjeto(bucket: string, chave: string): Promise<void> {
+    await this.publicador.removerObjeto({ bucket, chave });
   }
 }

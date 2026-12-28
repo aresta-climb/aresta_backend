@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
 /**
- * Cliente OAuth 2.0 (`drive.file`) para a Google Drive API v3 focado na camada fria do Data Lake
- * climático (`PEA-0040`).
+ * Cliente OAuth 2.0 (`drive.file`) compartilhado para a Google Drive API v3 (utilizado pela
+ * camada fria do Data Lake `PEA-0040` e pelos backups criptografados `PMA-0058`, sempre sob
+ * credenciais isoladas por aplicativo OAuth).
  *
  * Garantias de protocolo e integridade:
  * - Troca `refresh_token` por `access_token` com renovação preventiva `-60s` e sem jamais
@@ -33,7 +34,7 @@ export interface RequisicaoUploadDrive {
   sha256Esperado: string;
 }
 
-/** Contrato da camada de persistência fria no Google Drive (OAuth 2.0 `drive.file`). */
+/** Contrato da camada de persistência no Google Drive (OAuth 2.0 `drive.file`). */
 export interface InterfaceClienteGoogleDrive {
   criarPastaRaiz(nomePasta: string): Promise<MetadadosArquivoDrive>;
   garantirPasta(
@@ -44,6 +45,16 @@ export interface InterfaceClienteGoogleDrive {
     pastaPaiId: string,
     nomeArquivo: string,
   ): Promise<MetadadosArquivoDrive | null>;
+  listarArquivosEmPasta(
+    pastaPaiId: string,
+  ): Promise<MetadadosArquivoDrive[]>;
+  baixarArquivo(fileId: string): Promise<Uint8Array>;
+  moverArquivo(
+    fileId: string,
+    pastaOrigemId: string,
+    pastaDestinoId: string,
+  ): Promise<void>;
+  excluirArquivoDefinitivamente(fileId: string): Promise<void>;
   enviarArquivoResumable(
     req: RequisicaoUploadDrive,
   ): Promise<MetadadosArquivoDrive>;
@@ -120,7 +131,7 @@ export class ClienteGoogleDriveOAuth implements InterfaceClienteGoogleDrive {
     const refreshToken = opcoes.refreshToken.trim();
     if (!clientId || !clientSecret || !refreshToken) {
       throw new Error(
-        "Credenciais OAuth 2.0 do Google Drive incompletas (GOOGLE_DRIVE_CLIENT_ID, GOOGLE_DRIVE_CLIENT_SECRET, GOOGLE_DRIVE_REFRESH_TOKEN).",
+        "Credenciais OAuth 2.0 do Google Drive incompletas (clientId, clientSecret e refreshToken são obrigatórios).",
       );
     }
     this.clientId = clientId;
@@ -295,6 +306,149 @@ export class ClienteGoogleDriveOAuth implements InterfaceClienteGoogleDrive {
     nomeArquivo: string,
   ): Promise<MetadadosArquivoDrive | null> {
     return this.listarPorNomeEPai(pastaPaiId, nomeArquivo, false);
+  }
+
+  public async listarArquivosEmPasta(
+    pastaPaiId: string,
+  ): Promise<MetadadosArquivoDrive[]> {
+    const pai = pastaPaiId.trim();
+    if (!pai) {
+      throw new Error("pastaPaiId é obrigatório para listar arquivos no Google Drive.");
+    }
+    const paiEsc = escaparLiteralQueryDrive(pai);
+    const q =
+      `'${paiEsc}' in parents and mimeType != '${MIME_PASTA_GOOGLE_DRIVE}' and trashed = false`;
+    const resultados: MetadadosArquivoDrive[] = [];
+    let pageToken: string | undefined;
+
+    while (true) {
+      const token = await this.obterAccessToken();
+      const params = new URLSearchParams({
+        q,
+        fields: "nextPageToken,files(id,name,size,sha256Checksum)",
+        pageSize: "100",
+      });
+      if (pageToken) {
+        params.set("pageToken", pageToken);
+      }
+      const resp = await this.fetchFn(
+        `${this.urlBaseApi}/files?${params.toString()}`,
+        {
+          method: "GET",
+          headers: { Authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(this.timeoutMs),
+        },
+      );
+      if (!resp.ok) {
+        const txt = await resp.text();
+        throw new Error(
+          `Google Drive files.list falhou para pasta '${pai}': HTTP ${resp.status} ${txt}`,
+        );
+      }
+      const json = (await resp.json()) as {
+        files?: RespostaArquivoDriveApi[];
+        nextPageToken?: string;
+      };
+      const lista = Array.isArray(json.files) ? json.files : [];
+      for (const item of lista) {
+        resultados.push(converterMetadadosDrive(item));
+      }
+      if (!json.nextPageToken) break;
+      pageToken = json.nextPageToken;
+    }
+
+    return resultados;
+  }
+
+  public async baixarArquivo(fileId: string): Promise<Uint8Array> {
+    const id = fileId.trim();
+    if (!id) {
+      throw new Error("fileId é obrigatório para baixar arquivo do Google Drive.");
+    }
+    const token = await this.obterAccessToken();
+    const resp = await this.fetchFn(
+      `${this.urlBaseApi}/files/${encodeURIComponent(id)}?alt=media`,
+      {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Accept-Encoding": "identity",
+        },
+        signal: AbortSignal.timeout(this.timeoutMs),
+      },
+    );
+    if (!resp.ok) {
+      const txt = await resp.text();
+      throw new Error(
+        `Google Drive falhou ao baixar arquivo '${id}': HTTP ${resp.status} ${txt}`,
+      );
+    }
+    return new Uint8Array(await resp.arrayBuffer());
+  }
+
+  public async moverArquivo(
+    fileId: string,
+    pastaOrigemId: string,
+    pastaDestinoId: string,
+  ): Promise<void> {
+    const id = fileId.trim();
+    const origem = pastaOrigemId.trim();
+    const destino = pastaDestinoId.trim();
+    if (!id || !origem || !destino) {
+      throw new Error(
+        "fileId, pastaOrigemId e pastaDestinoId são obrigatórios para mover arquivo no Google Drive.",
+      );
+    }
+    const token = await this.obterAccessToken();
+    const params = new URLSearchParams({
+      addParents: destino,
+      removeParents: origem,
+      fields: "id,parents",
+    });
+    const resp = await this.fetchFn(
+      `${this.urlBaseApi}/files/${encodeURIComponent(id)}?${params.toString()}`,
+      {
+        method: "PATCH",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json; charset=utf-8",
+        },
+        body: "{}",
+        signal: AbortSignal.timeout(this.timeoutMs),
+      },
+    );
+    if (!resp.ok) {
+      const txt = await resp.text();
+      throw new Error(
+        `Google Drive falhou ao mover arquivo '${id}': HTTP ${resp.status} ${txt}`,
+      );
+    }
+    await resp.body?.cancel();
+  }
+
+  public async excluirArquivoDefinitivamente(fileId: string): Promise<void> {
+    const id = fileId.trim();
+    if (!id) {
+      throw new Error(
+        "fileId é obrigatório para excluir definitivamente arquivo no Google Drive.",
+      );
+    }
+    const token = await this.obterAccessToken();
+    const resp = await this.fetchFn(
+      `${this.urlBaseApi}/files/${encodeURIComponent(id)}`,
+      {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(this.timeoutMs),
+      },
+    );
+    if (!resp.ok) {
+      const txt = await resp.text();
+      throw new Error(
+        `Google Drive falhou ao excluir definitivamente arquivo '${id}': HTTP ${resp.status} ${txt}`,
+      );
+    }
+    await resp.body?.cancel();
   }
 
   public async enviarArquivoResumable(

@@ -18,8 +18,8 @@ import {
   JANELA_FECHAMENTO_BACKUP_DRIVE_DIAS,
   SERVICO_SENTRY_ARQUIVAR_DRIVE,
 } from "./arquivar_datalake_google_drive.ts";
-import { ClienteGoogleDriveFake } from "./cliente_google_drive_fake.ts";
-import { ClienteR2DataLakeFake } from "./cliente_r2_s3_datalake_fake.ts";
+import { ClienteGoogleDriveFake } from "../compartilhado/cliente_google_drive_fake.ts";
+import { ClienteR2S3Fake } from "../compartilhado/cliente_r2_s3_fake.ts";
 
 const BUCKET = "aresta-clima-historico";
 
@@ -33,7 +33,7 @@ async function descomprimirGzipJson<T>(bytes: Uint8Array): Promise<T> {
 }
 
 Deno.test("arquivar_datalake_google_drive (E2E + HTTP Range 206): faz backup D-2 preservando janela quente 14d no R2, expurga em D-14 somente após confirmar Drive, ignora D-1/D-0 e permite Range 206", async () => {
-  const r2 = new ClienteR2DataLakeFake();
+  const r2 = new ClienteR2S3Fake();
   const drive = new ClienteGoogleDriveFake();
   const sentry = new RelatorSentryFake();
   const raiz = await drive.criarPastaRaiz("aresta-clima-historico");
@@ -317,7 +317,7 @@ Deno.test("arquivar_datalake_google_drive (E2E + HTTP Range 206): faz backup D-2
 });
 
 Deno.test("arquivar_datalake_google_drive (Retomada anti-sobrescrita): pós-falha parcial de DeleteObject no R2 não sobrescreve .tar completo no Drive e bloqueia arquivo tardio não indexado", async () => {
-  const r2 = new ClienteR2DataLakeFake();
+  const r2 = new ClienteR2S3Fake();
   const drive = new ClienteGoogleDriveFake();
   const sentry = new RelatorSentryFake();
   const raiz = await drive.criarPastaRaiz("aresta-clima-historico");
@@ -446,7 +446,7 @@ Deno.test("arquivar_datalake_google_drive (Retomada anti-sobrescrita): pós-falh
 });
 
 Deno.test("arquivar_datalake_google_drive (Caos anti-perda): falha de SHA-256 no Drive ou falha ao gravar v2/meta/indices_frio aborta 100% da deleção no R2 e reporta ao Sentry com servico aresta-backend-*", async () => {
-  const r2 = new ClienteR2DataLakeFake();
+  const r2 = new ClienteR2S3Fake();
   const drive = new ClienteGoogleDriveFake();
   const sentry = new RelatorSentryFake();
   const raiz = await drive.criarPastaRaiz("aresta-clima-historico");
@@ -540,7 +540,7 @@ Deno.test("arquivar_datalake_google_drive (Validações Fail-Fast + CLI Sentry):
 
   // 1b. Janela de backup Drive inválida (> janelaQuenteDias ou < 1) -> Fail-Fast
   {
-    const r2 = new ClienteR2DataLakeFake();
+    const r2 = new ClienteR2S3Fake();
     const drive = new ClienteGoogleDriveFake();
     const raiz = await drive.criarPastaRaiz("aresta-clima-historico");
     await assertRejects(
@@ -562,7 +562,7 @@ Deno.test("arquivar_datalake_google_drive (Validações Fail-Fast + CLI Sentry):
 
   // 2. Chave sob v2/ sem partição Hive
   {
-    const r2 = new ClienteR2DataLakeFake();
+    const r2 = new ClienteR2S3Fake();
     const drive = new ClienteGoogleDriveFake();
     const raiz = await drive.criarPastaRaiz("aresta-clima-historico");
     await r2.publicarObjeto({
@@ -589,7 +589,7 @@ Deno.test("arquivar_datalake_google_drive (Validações Fail-Fast + CLI Sentry):
 
   // 3. Objeto listado ausente durante empacotamento (corrida S3)
   {
-    const r2 = new ClienteR2DataLakeFake();
+    const r2 = new ClienteR2S3Fake();
     const drive = new ClienteGoogleDriveFake();
     const raiz = await drive.criarPastaRaiz("aresta-clima-historico");
     const ch =
@@ -643,7 +643,7 @@ Deno.test("arquivar_datalake_google_drive (Validações Fail-Fast + CLI Sentry):
 
   // 4. Retomada bloqueada em índice incompatível, índice ausente no Drive e índice sem pacotes
   {
-    const r2 = new ClienteR2DataLakeFake();
+    const r2 = new ClienteR2S3Fake();
     const drive = new ClienteGoogleDriveFake();
     const raiz = await drive.criarPastaRaiz("aresta-clima-historico");
     const ch =
@@ -758,7 +758,7 @@ Deno.test("arquivar_datalake_google_drive (Validações Fail-Fast + CLI Sentry):
   assertEquals(sentryCli.eventos[0].servico, SERVICO_SENTRY_ARQUIVAR_DRIVE);
 
   // 6. executarCliArquivarDataLakeDrive com todas as envs + --dry-run
-  const r2Cli = new ClienteR2DataLakeFake();
+  const r2Cli = new ClienteR2S3Fake();
   const driveCli = new ClienteGoogleDriveFake();
   const raizCli = await driveCli.criarPastaRaiz("aresta-clima-historico");
   const envOk: Record<string, string> = {

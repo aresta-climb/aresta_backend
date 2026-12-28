@@ -28,11 +28,11 @@ import {
 import {
   ClienteGoogleDriveOAuth,
   type InterfaceClienteGoogleDrive,
-} from "./cliente_google_drive.ts";
+} from "../compartilhado/cliente_google_drive.ts";
 import {
-  ClienteR2DataLakeSigV4,
-  type InterfaceClienteR2DataLake,
-} from "./cliente_r2_s3_datalake.ts";
+  ClienteR2S3SigV4,
+  type InterfaceClienteR2S3,
+} from "../compartilhado/cliente_r2_s3.ts";
 
 export const URL_BASE_INMET_DADOS_HISTORICOS =
   "https://portal.inmet.gov.br/uploads/dadoshistoricos";
@@ -40,7 +40,7 @@ export const SERVICO_SENTRY_INMET = "aresta-backend-sincronizar-inmet";
 export const TIMEOUT_INMET_PADRAO_MS = 120_000;
 
 export interface OpcoesSincronizarInmet {
-  clienteR2: InterfaceClienteR2DataLake;
+  clienteR2: InterfaceClienteR2S3;
   clienteDrive: InterfaceClienteGoogleDrive;
   bucketHistorico?: string;
   pastaRaizDriveId: string;
@@ -284,7 +284,7 @@ export interface OpcoesCliSincronizarInmet {
   obterEnv?: (nome: string) => string | undefined;
   criarClienteR2?: (
     opcoes: { accountId: string; accessKeyId: string; secretAccessKey: string },
-  ) => InterfaceClienteR2DataLake;
+  ) => InterfaceClienteR2S3;
   criarClienteDrive?: (
     opcoes: { clientId: string; clientSecret: string; refreshToken: string },
   ) => InterfaceClienteGoogleDrive;
@@ -301,12 +301,12 @@ export async function executarCliSincronizarInmet(
   const dsnSentry = obterDsnSentryPadrao(obterEnv("SENTRY_DSN"));
   const ambienteSentry = obterEnv("SENTRY_ENVIRONMENT") ?? "producao";
 
-  let clienteR2: InterfaceClienteR2DataLake;
+  let clienteR2: InterfaceClienteR2S3;
   let clienteDrive: InterfaceClienteGoogleDrive;
   let pastaRaizDriveId: string;
   try {
     clienteR2 = (opcoes.criarClienteR2 ??
-      ((cfg) => new ClienteR2DataLakeSigV4(cfg)))({
+      ((cfg) => new ClienteR2S3SigV4(cfg)))({
         accountId: exigirEnv(obterEnv, "R2_DINAMICO_ACCOUNT_ID"),
         accessKeyId: exigirEnv(obterEnv, "R2_DINAMICO_ACCESS_KEY_ID"),
         secretAccessKey: exigirEnv(obterEnv, "R2_DINAMICO_SECRET_ACCESS_KEY"),

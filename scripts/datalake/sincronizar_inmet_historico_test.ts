@@ -6,8 +6,8 @@ import http from "node:http";
 import type { EstadoArquivamentoFrioR2 } from "../../aresta_api/openapi/generated/ts/clima_dinamico.ts";
 import { RelatorSentryFake } from "../../supabase/functions/compartilhado/relator_sentry_fake.ts";
 import { CHAVE_ESTADO_ARQUIVAMENTO_FRIO } from "./arquivar_datalake_google_drive.ts";
-import { ClienteGoogleDriveFake } from "./cliente_google_drive_fake.ts";
-import { ClienteR2DataLakeFake } from "./cliente_r2_s3_datalake_fake.ts";
+import { ClienteGoogleDriveFake } from "../compartilhado/cliente_google_drive_fake.ts";
+import { ClienteR2S3Fake } from "../compartilhado/cliente_r2_s3_fake.ts";
 import {
   anosAlvoSincronizacaoInmet,
   executarCliSincronizarInmet,
@@ -44,7 +44,7 @@ Deno.test("sincronizar_inmet_historico: calcula anos alvo (jan/fev inclui ano an
     [2026],
   );
 
-  const r2 = new ClienteR2DataLakeFake();
+  const r2 = new ClienteR2S3Fake();
   const drive = new ClienteGoogleDriveFake();
   const sentry = new RelatorSentryFake();
   const raiz = await drive.criarPastaRaiz("aresta-clima-historico");
@@ -273,7 +273,7 @@ Deno.test("sincronizar_inmet_historico (Caos): rejeita HEAD 200 sem metadados, H
   }
   assert(falhouTamanho);
 
-  const r2 = new ClienteR2DataLakeFake();
+  const r2 = new ClienteR2S3Fake();
   const drive = new ClienteGoogleDriveFake();
   const sentry = new RelatorSentryFake();
   const raiz = await drive.criarPastaRaiz("aresta-clima-historico");
