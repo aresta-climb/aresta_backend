@@ -94,8 +94,8 @@ export function checar(x: number): boolean {
   assertEquals(resultadoVazio.scorePercentual, 100);
 });
 
-Deno.test("auditor_mutacao: CLI retorna 0 quando score atinge limiar, 1 abaixo do limiar e contempla os 8 alvos criticos", async () => {
-  assertEquals(ALVOS_MUTACAO_CRITICOS.length, 8);
+Deno.test("auditor_mutacao: CLI retorna 0 quando score atinge limiar, 1 abaixo do limiar e contempla os 11 alvos criticos", async () => {
+  assertEquals(ALVOS_MUTACAO_CRITICOS.length, 11);
   const saidas: string[] = [];
 
   const codigoOk = await executarCliAuditorMutacao(["--min-score", "80"], {

@@ -40,7 +40,7 @@ gcp/
 └── vm-servicos/          # Docker Compose da VM dedicada GCP (ntfy + WAHA + proxy Open-Meteo Brotli + Cloudflare Tunnel + monitor-saude Sentry)
 scripts/
 ├── compartilhado/        # Clientes compartilhados de transporte (Google Drive OAuth `drive.file`, setup OAuth isolado por namespace e Cloudflare R2 S3 SigV4)
-├── backups/              # Backups diários criptografados pós-quânticos (`age` X-Wing + `zstd`) para o Google Drive (clientes D1/Storage/Sentry Crons e domínio de manifesto/quarentena, PMA-0058)
+├── backups/              # Backups diários criptografados pós-quânticos (`age` X-Wing + `zstd`) para o Google Drive, CLIs de restauração/purga emergencial e runbook (`scripts/backups/README.md`, workflow `backup-diario-google-drive.yml`, PMA-0058)
 ├── datalake/             # Camada fria do Data Lake climático v2 (backup D-2 / expurgo D-14 -> Google Drive .tar ustar e sync INMET 24h, PEA-0040)
 └── migracoes/            # Utilitários idempotentes one-off de migração de storage (ex.: `migrar_midia_perfil_r2.ts`, PMA-0057)
 docs/

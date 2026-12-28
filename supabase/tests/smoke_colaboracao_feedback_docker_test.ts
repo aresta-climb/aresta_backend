@@ -5,7 +5,7 @@
 // Executa contra a instância real do Supabase CLI (PostgreSQL + PostgREST + GoTrue + Storage
 // com 100% das migrations aplicadas), interceptando apenas a fronteira externa do GitHub.
 
-import { assert, assertEquals, assertStringIncludes } from "@std/assert";
+import { assertEquals, assertStringIncludes } from "@std/assert";
 import { createClient } from "@supabase/supabase-js";
 import {
   createLocalJWKSet,

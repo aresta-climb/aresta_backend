@@ -73,6 +73,18 @@ export const ALVOS_MUTACAO_CRITICOS: readonly AlvoMutacaoBackend[] = [
     arquivoFonte: "scripts/backups/manifesto_backup.ts",
     arquivoTeste: "scripts/backups/manifesto_backup_test.ts",
   },
+  {
+    arquivoFonte: "scripts/backups/orquestrador_backups_drive.ts",
+    arquivoTeste: "scripts/backups/orquestrador_backups_drive_test.ts",
+  },
+  {
+    arquivoFonte: "scripts/backups/restaurar_objetos_backup.ts",
+    arquivoTeste: "scripts/backups/restaurar_objetos_backup_test.ts",
+  },
+  {
+    arquivoFonte: "scripts/backups/purgar_emergencia_drive.ts",
+    arquivoTeste: "scripts/backups/purgar_emergencia_drive_test.ts",
+  },
 ];
 
 const REGRAS_MUTACAO: ReadonlyArray<{
