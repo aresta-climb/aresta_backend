@@ -8,7 +8,8 @@
  * Verifica criptograficamente o JWT `RS256` contra a chave pública real, valida o contrato
  * REST v2 (`useLegacySql: false`, `parameterMode: "NAMED"`, `location: "US"`,
  * `jobCreationMode: "JOB_CREATION_REQUIRED"`, ausência de `JOIN`), codifica respostas no
- * formato nativo `f`/`v` (`ARRAY<STRUCT>`) e simula polling, paginação e falhas determinísticas.
+ * formato nativo `f`/`v` (com `serie_json` compacto de 23 colunas por passo horário no Passo 2)
+ * e simula polling, paginação e falhas determinísticas.
  */
 
 import http from "node:http";
@@ -16,7 +17,9 @@ import {
   type CredenciaisServiceAccountGoogle,
   ESCOPO_OAUTH_BIGQUERY,
 } from "./autenticacao_google_jwt.ts";
+import { parsearNumeroBigQuery } from "./cliente_bigquery_rest.ts";
 import { chaveCelulaGrade0p1 } from "./filtro_paises_restritos.ts";
+import { arredondar } from "./geometria_contornos.ts";
 
 export interface LinhaPrevisaoFakeWeatherNext {
   hours: number;
@@ -125,44 +128,70 @@ function decodificarBase64Url(texto: string): Uint8Array<ArrayBuffer> {
   return out;
 }
 
-function celulaValor(v: number | string | null | undefined): { v: string | null } {
-  if (v === null || v === undefined) return { v: null };
-  return { v: String(v) };
+const ZERO_ABSOLUTO_C = 273.15;
+
+function converterNum(
+  bruto: number | string | null | undefined,
+  fn: (n: number) => number,
+): number | null {
+  const n = parsearNumeroBigQuery(bruto);
+  if (n === null) return null;
+  const v = fn(n);
+  return v === 0 ? 0 : v;
 }
 
-function codificarLinhaStructBigQuery(
+function calcularDirecaoVentoSqlFake(
+  uBruto: number | string | null | undefined,
+  vBruto: number | string | null | undefined,
+): number | null {
+  const u = parsearNumeroBigQuery(uBruto);
+  const v = parsearNumeroBigQuery(vBruto);
+  if (u === null || v === null) return null;
+  const rad = Math.atan2(-u, -v);
+  const grausBruto = rad < 0
+    ? (rad * 180) / Math.PI + 360
+    : (rad * 180) / Math.PI;
+  const graus = arredondar(grausBruto, 1);
+  return graus === 360 || graus === 0 ? 0 : graus;
+}
+
+function codificarLinhaCompactaBigQuery(
   linha: LinhaPrevisaoFakeWeatherNext,
-): { v: { f: Array<{ v: string | null }> } } {
-  return {
-    v: {
-      f: [
-        celulaValor(linha.hours),
-        celulaValor(linha.temperature_2m_mean),
-        celulaValor(linha.temperature_2m_p10),
-        celulaValor(linha.temperature_2m_p50),
-        celulaValor(linha.temperature_2m_p90),
-        celulaValor(linha.dewpoint_temperature_2m_mean),
-        celulaValor(linha.total_precipitation_1hr_mean),
-        celulaValor(linha.total_precipitation_1hr_p10),
-        celulaValor(linha.total_precipitation_1hr_p25),
-        celulaValor(linha.total_precipitation_1hr_p50),
-        celulaValor(linha.total_precipitation_1hr_p75),
-        celulaValor(linha.total_precipitation_1hr_p90),
-        celulaValor(linha.imerg_tp_1hr_mean),
-        celulaValor(linha.imerg_tp_1hr_p50),
-        celulaValor(linha.imerg_tp_1hr_p90),
-        celulaValor(linha.wind_speed_10m_mean),
-        celulaValor(linha.wind_speed_10m_p90),
-        celulaValor(linha.u_component_of_wind_10m_mean),
-        celulaValor(linha.v_component_of_wind_10m_mean),
-        celulaValor(linha.total_cloud_cover_mean),
-        celulaValor(linha.low_cloud_cover_mean),
-        celulaValor(linha.surface_solar_radiation_downwards_1hr_mean),
-        celulaValor(linha.total_sky_direct_solar_radiation_at_surface_1hr_mean),
-        celulaValor(linha.mean_sea_level_pressure_mean),
-      ],
-    },
-  };
+): Array<number | null> {
+  return [
+    linha.hours,
+    converterNum(linha.temperature_2m_mean, (k) => arredondar(k - ZERO_ABSOLUTO_C, 2)),
+    converterNum(linha.temperature_2m_p10, (k) => arredondar(k - ZERO_ABSOLUTO_C, 2)),
+    converterNum(linha.temperature_2m_p50, (k) => arredondar(k - ZERO_ABSOLUTO_C, 2)),
+    converterNum(linha.temperature_2m_p90, (k) => arredondar(k - ZERO_ABSOLUTO_C, 2)),
+    converterNum(linha.dewpoint_temperature_2m_mean, (k) => arredondar(k - ZERO_ABSOLUTO_C, 2)),
+    converterNum(linha.total_precipitation_1hr_mean, (m) => arredondar(m * 1000, 4)),
+    converterNum(linha.total_precipitation_1hr_p10, (m) => arredondar(m * 1000, 4)),
+    converterNum(linha.total_precipitation_1hr_p25, (m) => arredondar(m * 1000, 4)),
+    converterNum(linha.total_precipitation_1hr_p50, (m) => arredondar(m * 1000, 4)),
+    converterNum(linha.total_precipitation_1hr_p75, (m) => arredondar(m * 1000, 4)),
+    converterNum(linha.total_precipitation_1hr_p90, (m) => arredondar(m * 1000, 4)),
+    converterNum(linha.imerg_tp_1hr_mean, (m) => arredondar(m * 1000, 4)),
+    converterNum(linha.imerg_tp_1hr_p50, (m) => arredondar(m * 1000, 4)),
+    converterNum(linha.imerg_tp_1hr_p90, (m) => arredondar(m * 1000, 4)),
+    converterNum(linha.wind_speed_10m_mean, (ms) => arredondar(ms * 3.6, 2)),
+    converterNum(linha.wind_speed_10m_p90, (ms) => arredondar(ms * 3.6, 2)),
+    calcularDirecaoVentoSqlFake(
+      linha.u_component_of_wind_10m_mean,
+      linha.v_component_of_wind_10m_mean,
+    ),
+    converterNum(linha.total_cloud_cover_mean, (f) => arredondar(f * 100, 1)),
+    converterNum(linha.low_cloud_cover_mean, (f) => arredondar(f * 100, 1)),
+    converterNum(
+      linha.surface_solar_radiation_downwards_1hr_mean,
+      (j) => arredondar(j / 3600, 1),
+    ),
+    converterNum(
+      linha.total_sky_direct_solar_radiation_at_surface_1hr_mean,
+      (j) => arredondar(j / 3600, 1),
+    ),
+    converterNum(linha.mean_sea_level_pressure_mean, (pa) => arredondar(pa / 100, 1)),
+  ];
 }
 
 function extrairCelulasMultipoint(sql: string): Set<string> | null {
@@ -460,7 +489,11 @@ export class ClienteBigQueryFake {
                 { v: rodada.initTimeUtc },
                 { v: String(celula.lon) },
                 { v: String(celula.lat) },
-                { v: horasFiltradas.map(codificarLinhaStructBigQuery) },
+                {
+                  v: JSON.stringify(
+                    horasFiltradas.map(codificarLinhaCompactaBigQuery),
+                  ),
+                },
               ],
             });
           }

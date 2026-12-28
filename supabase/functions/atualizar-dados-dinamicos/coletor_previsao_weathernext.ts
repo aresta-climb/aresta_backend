@@ -26,7 +26,6 @@ import {
   type TokenOAuthGoogleEmCache,
 } from "./autenticacao_google_jwt.ts";
 import {
-  type CelulaBigQuery,
   executarConsultaBigQueryRest,
   parsearInteiroNaoNegativoBigQuery,
   parsearNumeroBigQuery,
@@ -74,7 +73,6 @@ const LIMITE_RODADA_POSTERIOR_MS = 2 * UMA_HORA_MS;
 const LIMITE_RODADA_POSTERIOR_PRINCIPAL_MS = 4 * UMA_HORA_MS;
 const LIMITE_SALTO_ATRASO_LONGO_MS = 24 * UMA_HORA_MS;
 const LIMITE_ALERTA_HORIZONTE_CURTO_MS = UMA_HORA_MS;
-const ZERO_ABSOLUTO_C = 273.15;
 const NOME_SERVICO_SENTRY = "supabase-atualizar-dados-dinamicos";
 
 export interface EstadoCotaMensalBigQuery {
@@ -159,49 +157,25 @@ function compactarVetorSeNaoVazio(
   return vetor.some((v) => v !== null) ? vetor : undefined;
 }
 
-function calcularDirecaoVentoGraus(
-  u: number | null,
-  v: number | null,
-): number | null {
-  if (u === null || v === null) return null;
-  const graus = arredondar(
-    ((Math.atan2(-u, -v) * 180) / Math.PI + 360) % 360,
-    1,
-  );
-  return graus === 360 ? 0 : graus;
+function lerNumeroCompacto(valor: unknown): number | null {
+  if (typeof valor !== "number" || !Number.isFinite(valor)) return null;
+  return valor === 0 ? 0 : valor;
 }
 
-function converterKelvinParaCelsius(k: number | null): number | null {
-  return k !== null ? arredondar(k - ZERO_ABSOLUTO_C, 2) : null;
+function sqlNumeroCompacto(
+  coluna: string,
+  expressaoConvertida: string,
+): string {
+  return `IF(${coluna} IS NULL OR IS_NAN(${coluna}) OR IS_INF(${coluna}), 'null', CAST(${expressaoConvertida} AS STRING))`;
 }
 
-function converterMetrosParaMm(m: number | null): number | null {
-  return m !== null ? arredondar(m * 1000, 4) : null;
-}
-
-function converterMsParaKmh(ms: number | null): number | null {
-  return ms !== null ? arredondar(ms * 3.6, 2) : null;
-}
-
-function converterFracaoParaPct(f: number | null): number | null {
-  return f !== null ? arredondar(f * 100, 1) : null;
-}
-
-function converterJm2ParaWm2(j: number | null): number | null {
-  return j !== null ? arredondar(j / 3600, 1) : null;
-}
-
-function converterPaParaHpa(pa: number | null): number | null {
-  return pa !== null ? arredondar(pa / 100, 1) : null;
-}
-
-function construirSerieWeatherNextDeStruct(opcoes: {
+function construirSerieWeatherNextDeJsonCompacto(opcoes: {
   celula: CelulaGradeClima;
   initIso: string;
   coletadoEm: string;
   horizonteAlvo: number;
   nomeFonte: string;
-  structArrayBruto: unknown;
+  serieJsonBruto: unknown;
 }): SerieCelulaPrevisaoR2 {
   const n = opcoes.horizonteAlvo;
   const tempC: (number | null)[] = new Array(n).fill(null);
@@ -227,23 +201,30 @@ function construirSerieWeatherNextDeStruct(opcoes: {
   const radDireta: (number | null)[] = new Array(n).fill(null);
   const pressao: (number | null)[] = new Array(n).fill(null);
 
-  if (!Array.isArray(opcoes.structArrayBruto)) {
+  if (typeof opcoes.serieJsonBruto !== "string") {
     throw new Error(
-      "Resposta WeatherNext 3 sem array estruturado de passos horários.",
+      "Resposta WeatherNext 3 sem string JSON compacta de passos horários.",
     );
   }
-  const lista = opcoes.structArrayBruto as Array<
-    { v?: { f?: CelulaBigQuery[] } }
-  >;
+  let listaBruta: unknown;
+  try {
+    listaBruta = JSON.parse(opcoes.serieJsonBruto);
+  } catch {
+    throw new Error("Resposta WeatherNext 3 com JSON compacto malformado.");
+  }
+  if (!Array.isArray(listaBruta)) {
+    throw new Error(
+      "Resposta WeatherNext 3 sem array JSON de passos horários.",
+    );
+  }
 
-  for (const item of lista) {
-    const f = item?.v?.f;
-    if (!Array.isArray(f) || f.length < 24) {
+  for (const item of listaBruta) {
+    if (!Array.isArray(item) || item.length < 23) {
       throw new Error(
-        "Item estruturado malformado na série WeatherNext 3 (< 24 colunas).",
+        "Passo horário malformado na série JSON WeatherNext 3 (< 23 colunas).",
       );
     }
-    const hora = parsearInteiroNaoNegativoBigQuery(f[0]?.v);
+    const hora = parsearInteiroNaoNegativoBigQuery(item[0]);
     if (hora === null || hora < 1) {
       throw new Error(
         "Passo horário inválido (hours < 1 ou nulo) na série WeatherNext 3.",
@@ -252,33 +233,28 @@ function construirSerieWeatherNextDeStruct(opcoes: {
     if (hora > n) continue;
     const idx = hora - 1;
 
-    tempC[idx] = converterKelvinParaCelsius(parsearNumeroBigQuery(f[1]?.v));
-    tempP10[idx] = converterKelvinParaCelsius(parsearNumeroBigQuery(f[2]?.v));
-    tempP50[idx] = converterKelvinParaCelsius(parsearNumeroBigQuery(f[3]?.v));
-    tempP90[idx] = converterKelvinParaCelsius(parsearNumeroBigQuery(f[4]?.v));
-    pontoOrvalho[idx] = converterKelvinParaCelsius(
-      parsearNumeroBigQuery(f[5]?.v),
-    );
-    chuva[idx] = converterMetrosParaMm(parsearNumeroBigQuery(f[6]?.v));
-    chuvaP10[idx] = converterMetrosParaMm(parsearNumeroBigQuery(f[7]?.v));
-    chuvaP25[idx] = converterMetrosParaMm(parsearNumeroBigQuery(f[8]?.v));
-    chuvaP50[idx] = converterMetrosParaMm(parsearNumeroBigQuery(f[9]?.v));
-    chuvaP75[idx] = converterMetrosParaMm(parsearNumeroBigQuery(f[10]?.v));
-    chuvaP90[idx] = converterMetrosParaMm(parsearNumeroBigQuery(f[11]?.v));
-    chuvaImerg[idx] = converterMetrosParaMm(parsearNumeroBigQuery(f[12]?.v));
-    chuvaImergP50[idx] = converterMetrosParaMm(parsearNumeroBigQuery(f[13]?.v));
-    chuvaImergP90[idx] = converterMetrosParaMm(parsearNumeroBigQuery(f[14]?.v));
-    vento[idx] = converterMsParaKmh(parsearNumeroBigQuery(f[15]?.v));
-    ventoP90[idx] = converterMsParaKmh(parsearNumeroBigQuery(f[16]?.v));
-    ventoDir[idx] = calcularDirecaoVentoGraus(
-      parsearNumeroBigQuery(f[17]?.v),
-      parsearNumeroBigQuery(f[18]?.v),
-    );
-    nuvens[idx] = converterFracaoParaPct(parsearNumeroBigQuery(f[19]?.v));
-    nuvensBaixas[idx] = converterFracaoParaPct(parsearNumeroBigQuery(f[20]?.v));
-    radGlobal[idx] = converterJm2ParaWm2(parsearNumeroBigQuery(f[21]?.v));
-    radDireta[idx] = converterJm2ParaWm2(parsearNumeroBigQuery(f[22]?.v));
-    pressao[idx] = converterPaParaHpa(parsearNumeroBigQuery(f[23]?.v));
+    tempC[idx] = lerNumeroCompacto(item[1]);
+    tempP10[idx] = lerNumeroCompacto(item[2]);
+    tempP50[idx] = lerNumeroCompacto(item[3]);
+    tempP90[idx] = lerNumeroCompacto(item[4]);
+    pontoOrvalho[idx] = lerNumeroCompacto(item[5]);
+    chuva[idx] = lerNumeroCompacto(item[6]);
+    chuvaP10[idx] = lerNumeroCompacto(item[7]);
+    chuvaP25[idx] = lerNumeroCompacto(item[8]);
+    chuvaP50[idx] = lerNumeroCompacto(item[9]);
+    chuvaP75[idx] = lerNumeroCompacto(item[10]);
+    chuvaP90[idx] = lerNumeroCompacto(item[11]);
+    chuvaImerg[idx] = lerNumeroCompacto(item[12]);
+    chuvaImergP50[idx] = lerNumeroCompacto(item[13]);
+    chuvaImergP90[idx] = lerNumeroCompacto(item[14]);
+    vento[idx] = lerNumeroCompacto(item[15]);
+    ventoP90[idx] = lerNumeroCompacto(item[16]);
+    ventoDir[idx] = lerNumeroCompacto(item[17]);
+    nuvens[idx] = lerNumeroCompacto(item[18]);
+    nuvensBaixas[idx] = lerNumeroCompacto(item[19]);
+    radGlobal[idx] = lerNumeroCompacto(item[20]);
+    radDireta[idx] = lerNumeroCompacto(item[21]);
+    pressao[idx] = lerNumeroCompacto(item[22]);
   }
 
   const inicioMs = Date.parse(opcoes.initIso) + UMA_HORA_MS;
@@ -693,42 +669,58 @@ export async function coletarPrevisaoWeatherNext(
       })),
     );
 
-    // Passo 2: Consulta completa de 21 métricas via MULTIPOINT (sem JOIN)
+    // Passo 2: Consulta completa de 21 métricas via MULTIPOINT (sem JOIN) em JSON compacto por célula
+    // (elimina ~1,7 milhão de wrappers `{"v":...}` em 197 células × 360 h, reduzindo ~53 MB/6 páginas -> ~6 MB/1 página)
+    const uCol = "f.u_component_of_wind_10m_mean";
+    const vCol = "f.v_component_of_wind_10m_mean";
+    const exprGrausVento =
+      `ROUND(IF(ATAN2(-${uCol}, -${vCol}) < 0, ATAN2(-${uCol}, -${vCol}) * 180 / ACOS(-1) + 360, ATAN2(-${uCol}, -${vCol}) * 180 / ACOS(-1)), 1)`;
+    const sqlDirecaoVento =
+      `IF(${uCol} IS NULL OR IS_NAN(${uCol}) OR IS_INF(${uCol}) OR ${vCol} IS NULL OR IS_NAN(${vCol}) OR IS_INF(${vCol}), 'null', CAST(CASE WHEN ${exprGrausVento} = 360 THEN 0 ELSE ${exprGrausVento} END AS STRING))`;
+
     const sqlPasso2 = [
       "SELECT",
       "  FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%SZ', t.init_time) AS init_time_utc,",
       "  ST_X(t.geography) AS lon,",
       "  ST_Y(t.geography) AS lat,",
-      "  ARRAY(",
-      "    SELECT AS STRUCT",
-      "      f.hours,",
-      "      f.temperature_2m_mean,",
-      "      f.temperature_2m_p10,",
-      "      f.temperature_2m_p50,",
-      "      f.temperature_2m_p90,",
-      "      f.dewpoint_temperature_2m_mean,",
-      "      f.total_precipitation_1hr_mean,",
-      "      f.total_precipitation_1hr_p10,",
-      "      f.total_precipitation_1hr_p25,",
-      "      f.total_precipitation_1hr_p50,",
-      "      f.total_precipitation_1hr_p75,",
-      "      f.total_precipitation_1hr_p90,",
-      "      f.imerg_tp_1hr_mean,",
-      "      f.imerg_tp_1hr_p50,",
-      "      f.imerg_tp_1hr_p90,",
-      "      f.wind_speed_10m_mean,",
-      "      f.wind_speed_10m_p90,",
-      "      f.u_component_of_wind_10m_mean,",
-      "      f.v_component_of_wind_10m_mean,",
-      "      f.total_cloud_cover_mean,",
-      "      f.low_cloud_cover_mean,",
-      "      f.surface_solar_radiation_downwards_1hr_mean,",
-      "      f.total_sky_direct_solar_radiation_at_surface_1hr_mean,",
-      "      f.mean_sea_level_pressure_mean",
-      "    FROM UNNEST(t.forecast) AS f",
-      "    WHERE f.hours <= @horizonte_max_h",
-      "    ORDER BY f.hours",
-      "  ) AS serie",
+      "  CONCAT(",
+      "    '[',",
+      "    IFNULL((",
+      "      SELECT STRING_AGG(",
+      "        CONCAT(",
+      "          '[',",
+      "          IF(f.hours IS NULL, 'null', CAST(f.hours AS STRING)), ',',",
+      `          ${sqlNumeroCompacto("f.temperature_2m_mean", "ROUND(f.temperature_2m_mean - 273.15, 2)")}, ',',`,
+      `          ${sqlNumeroCompacto("f.temperature_2m_p10", "ROUND(f.temperature_2m_p10 - 273.15, 2)")}, ',',`,
+      `          ${sqlNumeroCompacto("f.temperature_2m_p50", "ROUND(f.temperature_2m_p50 - 273.15, 2)")}, ',',`,
+      `          ${sqlNumeroCompacto("f.temperature_2m_p90", "ROUND(f.temperature_2m_p90 - 273.15, 2)")}, ',',`,
+      `          ${sqlNumeroCompacto("f.dewpoint_temperature_2m_mean", "ROUND(f.dewpoint_temperature_2m_mean - 273.15, 2)")}, ',',`,
+      `          ${sqlNumeroCompacto("f.total_precipitation_1hr_mean", "ROUND(f.total_precipitation_1hr_mean * 1000, 4)")}, ',',`,
+      `          ${sqlNumeroCompacto("f.total_precipitation_1hr_p10", "ROUND(f.total_precipitation_1hr_p10 * 1000, 4)")}, ',',`,
+      `          ${sqlNumeroCompacto("f.total_precipitation_1hr_p25", "ROUND(f.total_precipitation_1hr_p25 * 1000, 4)")}, ',',`,
+      `          ${sqlNumeroCompacto("f.total_precipitation_1hr_p50", "ROUND(f.total_precipitation_1hr_p50 * 1000, 4)")}, ',',`,
+      `          ${sqlNumeroCompacto("f.total_precipitation_1hr_p75", "ROUND(f.total_precipitation_1hr_p75 * 1000, 4)")}, ',',`,
+      `          ${sqlNumeroCompacto("f.total_precipitation_1hr_p90", "ROUND(f.total_precipitation_1hr_p90 * 1000, 4)")}, ',',`,
+      `          ${sqlNumeroCompacto("f.imerg_tp_1hr_mean", "ROUND(f.imerg_tp_1hr_mean * 1000, 4)")}, ',',`,
+      `          ${sqlNumeroCompacto("f.imerg_tp_1hr_p50", "ROUND(f.imerg_tp_1hr_p50 * 1000, 4)")}, ',',`,
+      `          ${sqlNumeroCompacto("f.imerg_tp_1hr_p90", "ROUND(f.imerg_tp_1hr_p90 * 1000, 4)")}, ',',`,
+      `          ${sqlNumeroCompacto("f.wind_speed_10m_mean", "ROUND(f.wind_speed_10m_mean * 3.6, 2)")}, ',',`,
+      `          ${sqlNumeroCompacto("f.wind_speed_10m_p90", "ROUND(f.wind_speed_10m_p90 * 3.6, 2)")}, ',',`,
+      `          ${sqlDirecaoVento}, ',',`,
+      `          ${sqlNumeroCompacto("f.total_cloud_cover_mean", "ROUND(f.total_cloud_cover_mean * 100, 1)")}, ',',`,
+      `          ${sqlNumeroCompacto("f.low_cloud_cover_mean", "ROUND(f.low_cloud_cover_mean * 100, 1)")}, ',',`,
+      `          ${sqlNumeroCompacto("f.surface_solar_radiation_downwards_1hr_mean", "ROUND(f.surface_solar_radiation_downwards_1hr_mean / 3600, 1)")}, ',',`,
+      `          ${sqlNumeroCompacto("f.total_sky_direct_solar_radiation_at_surface_1hr_mean", "ROUND(f.total_sky_direct_solar_radiation_at_surface_1hr_mean / 3600, 1)")}, ',',`,
+      `          ${sqlNumeroCompacto("f.mean_sea_level_pressure_mean", "ROUND(f.mean_sea_level_pressure_mean / 100, 1)")},`,
+      "          ']'",
+      "        ),",
+      "        ',' ORDER BY f.hours",
+      "      )",
+      "      FROM UNNEST(t.forecast) AS f",
+      "      WHERE f.hours <= @horizonte_max_h",
+      "    ), ''),",
+      "    ']'",
+      "  ) AS serie_json",
       `FROM ${tabelaCompleta} AS t`,
       "WHERE t.init_time IN UNNEST(@inits_utc)",
       `  AND ST_DWITHIN(t.geography, ST_GEOGFROMTEXT('${wktMultipoint}'), 1000)`,
@@ -797,13 +789,13 @@ export async function coletarPrevisaoWeatherNext(
         throw new Error("Passo 2 WeatherNext 3 retornou célula não solicitada.");
       }
 
-      const serie = construirSerieWeatherNextDeStruct({
+      const serie = construirSerieWeatherNextDeJsonCompacto({
         celula,
         initIso,
         coletadoEm,
         horizonteAlvo: horizonteEsperadoParaRodada(new Date(initMs)),
         nomeFonte: def.nomeFonte,
-        structArrayBruto: row.f[3]?.v,
+        serieJsonBruto: row.f[3]?.v,
       });
 
       celulasRecebidasPorInit.get(initIso)!.add(celulaId);

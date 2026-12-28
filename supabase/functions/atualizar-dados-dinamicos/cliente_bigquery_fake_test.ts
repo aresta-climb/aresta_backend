@@ -16,7 +16,7 @@ const URL_QUERIES =
 const URL_JOBS =
   "https://bigquery.googleapis.com/bigquery/v2/projects/app-escalada-croquis/jobs";
 const SQL_PASSO2_DUAS_CELULAS =
-  "SELECT FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%SZ', t.init_time), ST_X(t.geography), ST_Y(t.geography), ARRAY(SELECT AS STRUCT f.hours FROM UNNEST(t.forecast) AS f WHERE f.hours <= @horizonte_max_h) FROM tbl AS t WHERE t.init_time IN UNNEST(@inits_utc) AND ST_DWITHIN(t.geography, ST_GEOGFROMTEXT('MULTIPOINT(-43.6 -19.3, -43.2 -22.9)'), 1000)";
+  "SELECT FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%SZ', t.init_time), ST_X(t.geography), ST_Y(t.geography), CONCAT('[', IFNULL((SELECT STRING_AGG(CONCAT('[', CAST(f.hours AS STRING), ']'), ',' ORDER BY f.hours) FROM UNNEST(t.forecast) AS f WHERE f.hours <= @horizonte_max_h), ''), ']') AS serie_json FROM tbl AS t WHERE t.init_time IN UNNEST(@inits_utc) AND ST_DWITHIN(t.geography, ST_GEOGFROMTEXT('MULTIPOINT(-43.6 -19.3, -43.2 -22.9)'), 1000)";
 
 async function criarFakeComRodada(): Promise<{
   sa: Awaited<ReturnType<typeof gerarCredenciaisServiceAccountFake>>;
@@ -290,7 +290,7 @@ Deno.test("cliente_bigquery_fake: simula múltiplos ciclos jobComplete=false, pa
   });
   const p1 = (await respPoll1.json()) as {
     jobComplete: boolean;
-    rows: unknown[];
+    rows: Array<{ f: Array<{ v: string }> }>;
     pageToken?: string;
     totalRows: string;
   };
@@ -298,6 +298,12 @@ Deno.test("cliente_bigquery_fake: simula múltiplos ciclos jobComplete=false, pa
   assertEquals(p1.totalRows, "2");
   assertEquals(p1.rows.length, 1);
   assert(typeof p1.pageToken === "string");
+  assertEquals(typeof p1.rows[0].f[3].v, "string");
+  const tuplasP1 = JSON.parse(p1.rows[0].f[3].v) as Array<Array<number | null>>;
+  assertEquals(tuplasP1.length, 1);
+  assertEquals(tuplasP1[0].length, 23);
+  assertEquals(tuplasP1[0][0], 1);
+  assertEquals(tuplasP1[0][1], 25);
 
   // Página 2 completa sem pageToken
   const respPoll2 = await fetchFn(

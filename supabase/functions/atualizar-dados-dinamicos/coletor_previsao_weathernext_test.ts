@@ -250,6 +250,21 @@ Deno.test("coletor_previsao_weathernext: coleta picos públicos e pontos privado
   assertEquals(s06.pressao_nivel_mar_hpa?.[0], 1013.3);
   assertEquals(s06.umidade_pct, undefined);
 
+  // Passo 2 deve emitir SQL compactado em JSON (STRING_AGG -> serie_json) sem ARRAY(SELECT AS STRUCT)
+  const chamadaPasso2 = fake.chamadas.find(
+    (c) =>
+      c.metodo === "POST" &&
+      c.pathname.endsWith("/queries") &&
+      typeof c.corpo?.query === "string" &&
+      c.corpo.query.includes("MULTIPOINT"),
+  );
+  const sqlPasso2Enviado = String(chamadaPasso2?.corpo?.query ?? "");
+  assert(sqlPasso2Enviado.includes("STRING_AGG"));
+  assert(sqlPasso2Enviado.includes("AS serie_json"));
+  assert(sqlPasso2Enviado.includes("IS_NAN("));
+  assert(sqlPasso2Enviado.includes("IS_INF("));
+  assert(!sqlPasso2Enviado.includes("SELECT AS STRUCT"));
+
   // Tick seguinte coleta a rodada 07Z (48 h) respeitando o teto de 1 rodada por tick
   const resTick2 = await coletarPrevisaoWeatherNext({
     picos,
@@ -553,8 +568,8 @@ Deno.test("coletor_previsao_weathernext: falha isoladamente sem vazar celula_id 
     true,
   );
 
-  // Struct inválido, < 24 colunas, hours = 0 e rejeição string
-  const criarFetchStruct = (structBruto: unknown): typeof fetch =>
+  // JSON compacto inválido: não-string, JSON malformado, não-array, < 23 colunas, hours = 0 e rejeição string
+  const criarFetchSerieJson = (serieJsonBruto: unknown): typeof fetch =>
     criarFetchSeq(
       [{ f: [{ v: "2026-12-22T07:00:00Z" }, { v: "48" }] }],
       [{
@@ -562,7 +577,7 @@ Deno.test("coletor_previsao_weathernext: falha isoladamente sem vazar celula_id 
           { v: "2026-12-22T07:00:00Z" },
           { v: "-43.6" },
           { v: "-19.3" },
-          { v: structBruto },
+          { v: serieJsonBruto },
         ],
       }],
     );
@@ -570,24 +585,38 @@ Deno.test("coletor_previsao_weathernext: falha isoladamente sem vazar celula_id 
   assertEquals(
     (await coletarPrevisaoWeatherNext({
       ...baseOpcoes,
-      fetchFn: criarFetchStruct("nao-array"),
+      fetchFn: criarFetchSerieJson(123),
     })).houveErroFatal,
     true,
   );
   assertEquals(
     (await coletarPrevisaoWeatherNext({
       ...baseOpcoes,
-      fetchFn: criarFetchStruct([{ v: { f: [{ v: "1" }] } }]),
+      fetchFn: criarFetchSerieJson("{json-invalido"),
     })).houveErroFatal,
     true,
   );
-  const colunas24Zero = Array.from({ length: 24 }, (_, i) => ({
-    v: i === 0 ? "0" : null,
-  }));
   assertEquals(
     (await coletarPrevisaoWeatherNext({
       ...baseOpcoes,
-      fetchFn: criarFetchStruct([{ v: { f: colunas24Zero } }]),
+      fetchFn: criarFetchSerieJson("{}"),
+    })).houveErroFatal,
+    true,
+  );
+  assertEquals(
+    (await coletarPrevisaoWeatherNext({
+      ...baseOpcoes,
+      fetchFn: criarFetchSerieJson("[[1,25]]"),
+    })).houveErroFatal,
+    true,
+  );
+  const colunas23Zero = JSON.stringify([
+    Array.from({ length: 23 }, (_, i) => (i === 0 ? 0 : null)),
+  ]);
+  assertEquals(
+    (await coletarPrevisaoWeatherNext({
+      ...baseOpcoes,
+      fetchFn: criarFetchSerieJson(colunas23Zero),
     })).houveErroFatal,
     true,
   );
