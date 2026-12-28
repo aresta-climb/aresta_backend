@@ -51,6 +51,7 @@ jobs:
           - create-pr
           - atualizar-dados-dinamicos
           - processar-exclusoes-agendadas
+          - enviar-email-auth
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -93,7 +94,8 @@ jobs:
             --critico validador_escopo_arquivos.ts:100 \
             --critico validador_regras_branch.ts:100 \
             --critico analisador_pkt_line.ts:100 \
-            --critico validador_cobertura_lcov.ts:98
+            --critico validador_cobertura_lcov.ts:98 \
+            --critico verificador_webhook_auth.ts:100
 
   testar-cloudflare-workers:
     name: Testar Cloudflare Worker (${{ matrix.worker }})

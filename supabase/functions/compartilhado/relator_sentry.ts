@@ -39,6 +39,7 @@ const CABECALHOS_SENSIVEIS = new Set([
   "x-api-key",
   "cf-access-client-secret",
   "x-supabase-auth",
+  "webhook-signature",
 ]);
 
 /**

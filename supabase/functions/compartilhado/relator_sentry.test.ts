@@ -85,6 +85,7 @@ Deno.test("RelatorSentry: monta envelope valido, sanitiza cabecalhos sensiveis e
       "Authorization": "Bearer segredo-jwt",
       "Cookie": "token=abc",
       "x-api-key": "12345",
+      "webhook-signature": "v1,assinatura-hmac-secreta",
       "Content-Type": "application/json",
     },
   });
@@ -133,6 +134,7 @@ Deno.test("RelatorSentry: monta envelope valido, sanitiza cabecalhos sensiveis e
   assertEquals(payload.request.headers["authorization"], "[REDACTED]");
   assertEquals(payload.request.headers["cookie"], "[REDACTED]");
   assertEquals(payload.request.headers["x-api-key"], "[REDACTED]");
+  assertEquals(payload.request.headers["webhook-signature"], "[REDACTED]");
   assertEquals(payload.request.headers["content-type"], "application/json");
 });
 
