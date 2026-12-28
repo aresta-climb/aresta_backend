@@ -2,12 +2,14 @@
 // SPDX-License-Identifier: MPL-2.0
 
 /**
- * Utilitário único de configuração OAuth 2.0 (`drive.file` em modo `In Production`) para a
- * camada fria do Data Lake no Google Drive (`PEA-0040` Anexo Técnico §5.1).
+ * Utilitário compartilhado de configuração OAuth 2.0 (`drive.file` em modo `In Production`)
+ * para os pipelines do Google Drive do ecossistema Aresta Climb:
+ * - Camada fria do Data Lake (`PEA-0040`): `--pasta aresta-clima-historico --prefixo-env GOOGLE_DRIVE`
+ * - Backups diários PQC (`PMA-0058`): `--pasta aresta-backups --prefixo-env GOOGLE_DRIVE_BACKUP`
  *
  * Gera a URL de consentimento, troca o `authorization_code` por `refresh_token` e cria a pasta
- * raiz `aresta-clima-historico` sob o próprio aplicativo (evitando `HTTP 404` do escopo
- * restrito `drive.file`), imprimindo `GOOGLE_DRIVE_REFRESH_TOKEN` e `GOOGLE_DRIVE_PASTA_RAIZ_ID`.
+ * raiz sob o próprio aplicativo OAuth dedicado (evitando `HTTP 404` do escopo restrito
+ * `drive.file` e garantindo isolamento estrito de credenciais sem fallback cruzado).
  */
 
 import {
@@ -21,6 +23,72 @@ export const ESCOPO_GOOGLE_DRIVE_FILE =
 export const URL_AUTORIZACAO_GOOGLE_OAUTH =
   "https://accounts.google.com/o/oauth2/v2/auth";
 export const NOME_PASTA_RAIZ_DATALAKE_DRIVE = "aresta-clima-historico";
+export const NOME_PASTA_RAIZ_BACKUPS_DRIVE = "aresta-backups";
+
+export type PrefixoEnvOAuthDrive = "GOOGLE_DRIVE" | "GOOGLE_DRIVE_BACKUP";
+
+export interface OpcoesSetupOAuthResolvidas {
+  nomePasta: string;
+  prefixoEnv: PrefixoEnvOAuthDrive;
+}
+
+/**
+ * Interpreta `--pasta <nome>` e `--prefixo-env <GOOGLE_DRIVE|GOOGLE_DRIVE_BACKUP>` garantindo
+ * isolamento estrito de credenciais entre Data Lake (`PEA-0040`) e Backups (`PMA-0058`).
+ */
+export function resolverOpcoesSetupOAuthDrive(
+  args: ReadonlyArray<string>,
+): OpcoesSetupOAuthResolvidas {
+  let nomePasta = NOME_PASTA_RAIZ_DATALAKE_DRIVE;
+  let prefixoExplicito: string | undefined;
+
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--pasta") {
+      const valor = (args[i + 1] ?? "").trim();
+      if (!valor) {
+        throw new Error("Informe um nome válido após --pasta.");
+      }
+      nomePasta = valor;
+      i++;
+    } else if (arg === "--prefixo-env") {
+      const valor = (args[i + 1] ?? "").trim();
+      if (!valor) {
+        throw new Error("Informe um prefixo válido após --prefixo-env.");
+      }
+      prefixoExplicito = valor;
+      i++;
+    }
+  }
+
+  let prefixoEnv: PrefixoEnvOAuthDrive;
+  if (prefixoExplicito !== undefined) {
+    if (
+      prefixoExplicito !== "GOOGLE_DRIVE" &&
+      prefixoExplicito !== "GOOGLE_DRIVE_BACKUP"
+    ) {
+      throw new Error(
+        `Prefixo de ambiente inválido '${prefixoExplicito}': use GOOGLE_DRIVE ou GOOGLE_DRIVE_BACKUP.`,
+      );
+    }
+    prefixoEnv = prefixoExplicito;
+  } else {
+    prefixoEnv = nomePasta === NOME_PASTA_RAIZ_BACKUPS_DRIVE
+      ? "GOOGLE_DRIVE_BACKUP"
+      : "GOOGLE_DRIVE";
+  }
+
+  if (
+    nomePasta === NOME_PASTA_RAIZ_BACKUPS_DRIVE &&
+    prefixoEnv !== "GOOGLE_DRIVE_BACKUP"
+  ) {
+    throw new Error(
+      "Isolamento de credenciais violado: a pasta 'aresta-backups' exige --prefixo-env GOOGLE_DRIVE_BACKUP (nunca reutilize GOOGLE_DRIVE_* do Data Lake).",
+    );
+  }
+
+  return { nomePasta, prefixoEnv };
+}
 
 export interface OpcoesUrlAutorizacaoDrive {
   clientId: string;
@@ -119,6 +187,7 @@ export async function inicializarPastaRaizDataLakeDrive(
 }
 
 export interface OpcoesCliConfigurarOAuth {
+  args?: ReadonlyArray<string>;
   obterEnv?: (nome: string) => string | undefined;
   criarClienteDrive?: (
     opcoes: { clientId: string; clientSecret: string; refreshToken: string },
@@ -129,29 +198,43 @@ export interface OpcoesCliConfigurarOAuth {
 }
 
 export type ResultadoCliConfigurarOAuth =
-  | { modo: "gerar_url"; urlConsentimento: string }
+  | {
+    modo: "gerar_url";
+    urlConsentimento: string;
+    nomePasta: string;
+    prefixoEnv: PrefixoEnvOAuthDrive;
+  }
   | {
     modo: "concluido";
     refreshToken: string;
     pastaRaizId: string;
     pastaRaizNome: string;
+    prefixoEnv: PrefixoEnvOAuthDrive;
   };
 
 /** Entrypoint CLI testável do setup único OAuth 2.0 do Google Drive (`drive.file`). */
 export async function executarCliConfigurarOAuthDrive(
   opcoes: OpcoesCliConfigurarOAuth = {},
 ): Promise<ResultadoCliConfigurarOAuth> {
+  const { nomePasta, prefixoEnv } = resolverOpcoesSetupOAuthDrive(
+    opcoes.args ?? [],
+  );
   const obterEnv = opcoes.obterEnv ?? ((k) => Deno.env.get(k));
-  const clientId = (obterEnv("GOOGLE_DRIVE_CLIENT_ID") ?? "").trim();
-  const clientSecret = (obterEnv("GOOGLE_DRIVE_CLIENT_SECRET") ?? "").trim();
+  const chaveClientId = `${prefixoEnv}_CLIENT_ID`;
+  const chaveClientSecret = `${prefixoEnv}_CLIENT_SECRET`;
+  const chaveRedirectUri = `${prefixoEnv}_REDIRECT_URI`;
+  const chaveAuthCode = `${prefixoEnv}_AUTH_CODE`;
+
+  const clientId = (obterEnv(chaveClientId) ?? "").trim();
+  const clientSecret = (obterEnv(chaveClientSecret) ?? "").trim();
   const redirectUri = (
-    obterEnv("GOOGLE_DRIVE_REDIRECT_URI") ?? "http://127.0.0.1:8787/callback"
+    obterEnv(chaveRedirectUri) ?? "http://127.0.0.1:8787/callback"
   ).trim();
-  const code = (obterEnv("GOOGLE_DRIVE_AUTH_CODE") ?? "").trim();
+  const code = (obterEnv(chaveAuthCode) ?? "").trim();
 
   if (!clientId || !clientSecret) {
     throw new Error(
-      "Defina GOOGLE_DRIVE_CLIENT_ID e GOOGLE_DRIVE_CLIENT_SECRET no ambiente.",
+      `Defina ${chaveClientId} e ${chaveClientSecret} no ambiente.`,
     );
   }
 
@@ -162,7 +245,7 @@ export async function executarCliConfigurarOAuthDrive(
       redirectUri,
       state,
     });
-    return { modo: "gerar_url", urlConsentimento };
+    return { modo: "gerar_url", urlConsentimento, nomePasta, prefixoEnv };
   }
 
   const tokens = await trocarCodigoPorTokensOAuth({
@@ -179,15 +262,22 @@ export async function executarCliConfigurarOAuthDrive(
       clientSecret,
       refreshToken: tokens.refreshToken,
     });
-  const pasta = await inicializarPastaRaizDataLakeDrive(drive);
+  const pasta = await inicializarPastaRaizDataLakeDrive(drive, nomePasta);
   return {
     modo: "concluido",
     refreshToken: tokens.refreshToken,
     pastaRaizId: pasta.pastaRaizId,
     pastaRaizNome: pasta.pastaRaizNome,
+    prefixoEnv,
   };
 }
 
 if (import.meta.main) {
-  console.log(JSON.stringify(await executarCliConfigurarOAuthDrive(), null, 2));
+  console.log(
+    JSON.stringify(
+      await executarCliConfigurarOAuthDrive({ args: Deno.args }),
+      null,
+      2,
+    ),
+  );
 }

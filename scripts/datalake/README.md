@@ -5,11 +5,11 @@ Utilitários e rotinas diárias em Deno/TypeScript responsáveis por realizar ba
 ## Módulos
 
 - `empacotador_tar_ustar.ts`: escritor e leitor POSIX.1-1988 (`ustar`, blocos `512 B`, `prefix` para caminhos `> 100 B`) preservando a chave R2 completa (`v2/...`) em `EntradaTarArquivoFrio.caminho` para leitura parcial por HTTP `Range` (`PEA-0044`).
-- `cliente_r2_s3_datalake.ts` (+ `cliente_r2_s3_datalake_fake.ts`): cliente S3 SigV4 (`ListObjectsV2` paginado com RFC 3986, `GetObject`, `PutObject`, `DeleteObject`).
-- `cliente_google_drive.ts` (+ `cliente_google_drive_fake.ts`): cliente OAuth 2.0 (`drive.file`), consultas com `trashed = false` + `mimeType`, upload *resumable* multi-chunk (`308 -> 200`, `PATCH` sem `parents`) e validação **Fail-Fast** de `sha256Checksum`.
+- `../compartilhado/cliente_r2_s3.ts` (+ `cliente_r2_s3_fake.ts`): cliente S3 SigV4 compartilhado (`ListObjectsV2` paginado com RFC 3986 + `etag`, `GetObject` com `Accept-Encoding: identity`, `PutObject`, `DeleteObject`).
+- `../compartilhado/cliente_google_drive.ts` (+ `cliente_google_drive_fake.ts`): cliente OAuth 2.0 (`drive.file`) compartilhado com consultas `trashed = false` + `mimeType`, paginação `nextPageToken`, upload *resumable* multi-chunk (`308 -> 200`, `PATCH` sem `parents`) e validação **Fail-Fast** de `sha256Checksum`.
 - `arquivar_datalake_google_drive.ts`: executado diariamente às `06:00 UTC` via `.github/workflows/arquivar-datalake-google-drive.yml` (backup no Drive em `<= D-2` preservando janela quente no R2, expurgo no R2 em `<= D-14` após confirmação criptográfica no Drive, `--dry-run` e preservação total de `v2/meta/`).
 - `sincronizar_inmet_historico.ts`: executado diariamente às `07:00 UTC` via `.github/workflows/sincronizar-inmet-historico.yml` (`HEAD` em `{ano}.zip`, mais `{ano - 1}.zip` em jan/fev UTC, validação ZIP `PK\x03\x04` + EOCD `PK\x05\x06` + `Content-Length`).
-- `configurar_oauth_google_drive.ts`: setup único local OAuth 2.0 (`drive.file`, modo `In Production`) que cria a pasta raiz `aresta-clima-historico` e imprime `GOOGLE_DRIVE_REFRESH_TOKEN` e `GOOGLE_DRIVE_PASTA_RAIZ_ID`.
+- `../compartilhado/configurar_oauth_google_drive.ts`: setup único local OAuth 2.0 (`drive.file`, modo `In Production`) parametrizado por `--pasta` e `--prefixo-env` (cria `aresta-clima-historico` com `GOOGLE_DRIVE_*` ou `aresta-backups` com `GOOGLE_DRIVE_BACKUP_*`).
 
 ## Variáveis de Ambiente / GitHub Secrets
 
@@ -30,11 +30,11 @@ Utilitários e rotinas diárias em Deno/TypeScript responsáveis por realizar ba
 ```bash
 # 1. Gerar URL de consentimento (escopo drive.file)
 GOOGLE_DRIVE_CLIENT_ID=... GOOGLE_DRIVE_CLIENT_SECRET=... \
-  deno run -A --config supabase/functions/deno.json scripts/datalake/configurar_oauth_google_drive.ts
+  deno run -A --config supabase/functions/deno.json scripts/compartilhado/configurar_oauth_google_drive.ts
 
 # 2. Trocar code por refresh_token e criar pasta raiz 'aresta-clima-historico'
 GOOGLE_DRIVE_CLIENT_ID=... GOOGLE_DRIVE_CLIENT_SECRET=... GOOGLE_DRIVE_AUTH_CODE=... \
-  deno run -A --config supabase/functions/deno.json scripts/datalake/configurar_oauth_google_drive.ts
+  deno run -A --config supabase/functions/deno.json scripts/compartilhado/configurar_oauth_google_drive.ts
 ```
 
 ## Testes

@@ -94,8 +94,8 @@ export function checar(x: number): boolean {
   assertEquals(resultadoVazio.scorePercentual, 100);
 });
 
-Deno.test("auditor_mutacao: CLI retorna 0 quando score atinge limiar, 1 abaixo do limiar e contempla os 6 alvos criticos", async () => {
-  assertEquals(ALVOS_MUTACAO_CRITICOS.length, 6);
+Deno.test("auditor_mutacao: CLI retorna 0 quando score atinge limiar, 1 abaixo do limiar e contempla os 8 alvos criticos", async () => {
+  assertEquals(ALVOS_MUTACAO_CRITICOS.length, 8);
   const saidas: string[] = [];
 
   const codigoOk = await executarCliAuditorMutacao(["--min-score", "80"], {
@@ -163,6 +163,8 @@ Deno.test("auditor_mutacao: resolverAlvosModificados inclui arquivos modificados
     "supabase/functions/compartilhado/novo_modulo_test.ts",
     "cloudflare/alertas/test/classificador_ambiente_sentry.test.ts",
     "gcp/vm-servicos/monitor_saude_test.ts",
+    "scripts/compartilhado/cliente_r2_s3_test.ts",
+    "scripts/backups/cliente_d1_export_test.ts",
     "scripts/migracoes/migrar_midia_perfil_r2_test.ts",
   ]);
   const alvos = resolverAlvosModificados(
@@ -175,6 +177,8 @@ Deno.test("auditor_mutacao: resolverAlvosModificados inclui arquivos modificados
       "cloudflare/alertas/worker-configuration.d.ts", // ignorar d.ts
       "aresta_api/src/contrato.ts", // ignorar submódulo
       "gcp/vm-servicos/monitor_saude.ts",
+      "scripts/compartilhado/cliente_r2_s3.ts",
+      "scripts/backups/cliente_d1_export.ts",
       "scripts/migracoes/migrar_midia_perfil_r2.ts",
       "README.md",
     ],
@@ -187,6 +191,8 @@ Deno.test("auditor_mutacao: resolverAlvosModificados inclui arquivos modificados
       "supabase/functions/compartilhado/novo_modulo.ts",
       "cloudflare/alertas/src/classificador_ambiente_sentry.ts",
       "gcp/vm-servicos/monitor_saude.ts",
+      "scripts/compartilhado/cliente_r2_s3.ts",
+      "scripts/backups/cliente_d1_export.ts",
       "scripts/migracoes/migrar_midia_perfil_r2.ts",
     ],
   );

@@ -41,10 +41,34 @@ export class ClienteGoogleDriveFake implements InterfaceClienteGoogleDrive {
   private readonly itens = new Map<string, ItemDriveFake>();
   private readonly falhasPorNome = new Map<string, string>();
   private readonly shaCorrompidoPorNome = new Map<string, string | null>();
+  private readonly falhasListarPasta = new Map<string, string>();
+  private readonly falhasBaixarId = new Map<string, string>();
+  private readonly falhasMoverId = new Map<string, string>();
+  private readonly falhasExcluirId = new Map<string, string>();
   public uploadsExecutados = 0;
+  public readonly arquivosMovidos: Array<
+    { id: string; origem: string; destino: string }
+  > = [];
+  public readonly arquivosExcluidosDefinitivamente: string[] = [];
 
   public falharNoArquivo(nomeArquivo: string, mensagem: string): void {
     this.falhasPorNome.set(nomeArquivo, mensagem);
+  }
+
+  public falharAoListarPasta(pastaPaiId: string, mensagem: string): void {
+    this.falhasListarPasta.set(pastaPaiId, mensagem);
+  }
+
+  public falharAoBaixarId(fileId: string, mensagem: string): void {
+    this.falhasBaixarId.set(fileId, mensagem);
+  }
+
+  public falharAoMoverId(fileId: string, mensagem: string): void {
+    this.falhasMoverId.set(fileId, mensagem);
+  }
+
+  public falharAoExcluirId(fileId: string, mensagem: string): void {
+    this.falhasExcluirId.set(fileId, mensagem);
   }
 
   public corromperSha256NoArquivo(
@@ -176,6 +200,86 @@ export class ClienteGoogleDriveFake implements InterfaceClienteGoogleDrive {
     } catch (erro) {
       return Promise.reject(erro);
     }
+  }
+
+  public listarArquivosEmPasta(
+    pastaPaiId: string,
+  ): Promise<MetadadosArquivoDrive[]> {
+    const falha = this.falhasListarPasta.get(pastaPaiId);
+    if (falha) return Promise.reject(new Error(falha));
+
+    const itens = [...this.itens.values()]
+      .filter(
+        (i) =>
+          !i.trashed &&
+          i.parentId === pastaPaiId &&
+          i.mimeType !== MIME_PASTA_GOOGLE_DRIVE,
+      )
+      .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+      .map((i) => ({
+        id: i.id,
+        name: i.name,
+        tamanhoBytes: i.bytes.byteLength,
+        sha256Checksum: i.sha256Checksum,
+      }));
+    return Promise.resolve(itens);
+  }
+
+  public baixarArquivo(fileId: string): Promise<Uint8Array> {
+    const falha = this.falhasBaixarId.get(fileId);
+    if (falha) return Promise.reject(new Error(falha));
+
+    const item = this.itens.get(fileId);
+    if (!item || item.trashed) {
+      return Promise.reject(
+        new Error(`Arquivo '${fileId}' não encontrado no Google Drive Fake.`),
+      );
+    }
+    return Promise.resolve(new Uint8Array(item.bytes));
+  }
+
+  public moverArquivo(
+    fileId: string,
+    pastaOrigemId: string,
+    pastaDestinoId: string,
+  ): Promise<void> {
+    const falha = this.falhasMoverId.get(fileId);
+    if (falha) return Promise.reject(new Error(falha));
+
+    const item = this.itens.get(fileId);
+    if (!item || item.trashed) {
+      return Promise.reject(
+        new Error(`Arquivo '${fileId}' não encontrado no Google Drive Fake.`),
+      );
+    }
+    if (item.parentId !== pastaOrigemId) {
+      return Promise.reject(
+        new Error(
+          `Arquivo '${fileId}' não pertence à pasta de origem '${pastaOrigemId}'.`,
+        ),
+      );
+    }
+    item.parentId = pastaDestinoId;
+    this.arquivosMovidos.push({
+      id: fileId,
+      origem: pastaOrigemId,
+      destino: pastaDestinoId,
+    });
+    return Promise.resolve();
+  }
+
+  public excluirArquivoDefinitivamente(fileId: string): Promise<void> {
+    const falha = this.falhasExcluirId.get(fileId);
+    if (falha) return Promise.reject(new Error(falha));
+
+    const existia = this.itens.delete(fileId);
+    if (!existia) {
+      return Promise.reject(
+        new Error(`Arquivo '${fileId}' não encontrado no Google Drive Fake.`),
+      );
+    }
+    this.arquivosExcluidosDefinitivamente.push(fileId);
+    return Promise.resolve();
   }
 
   public async enviarArquivoResumable(

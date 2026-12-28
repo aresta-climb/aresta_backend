@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: MPL-2.0
 
 /**
- * Cliente S3 SigV4 completo para o Data Lake privado em Cloudflare R2 (`aresta-clima-historico`),
- * estendendo `PublicadorR2SigV4` com `ListObjectsV2` paginado (`ContinuationToken` + RFC 3986)
- * e `GetObject` assinado (`404 -> null`) via Web Crypto API nativa do Deno.
+ * Cliente S3 SigV4 compartilhado para buckets Cloudflare R2 (`aresta-clima-historico`,
+ * `aresta-perfil`, `fixalog-laudos`), estendendo `PublicadorR2SigV4` com `ListObjectsV2`
+ * paginado (`ContinuationToken` + RFC 3986 + `<ETag>`) e `GetObject` assinado (`404 -> null`,
+ * `Accept-Encoding: identity`) via Web Crypto API nativa do Deno.
  */
 
 import {
@@ -24,11 +25,12 @@ import {
 export interface ObjetoListadoR2 {
   chave: string;
   tamanhoBytes: number;
+  etag: string;
   modificadoEm: string;
 }
 
-/** Contrato completo de leitura, escrita, listagem e remoção no bucket privado do Data Lake R2. */
-export interface InterfaceClienteR2DataLake extends InterfacePublicadorR2 {
+/** Contrato completo de leitura, escrita, listagem e remoção em buckets Cloudflare R2 via S3. */
+export interface InterfaceClienteR2S3 extends InterfacePublicadorR2 {
   listarObjetos(bucket: string, prefixo: string): Promise<ObjetoListadoR2[]>;
   baixarObjeto(bucket: string, chave: string): Promise<Uint8Array | null>;
 }
@@ -78,10 +80,12 @@ function extrairObjetosListBucketXml(xml: string): {
     const bloco = match[1];
     const chave = extrairTagXml(bloco, "Key") ?? "";
     const tamanho = Number(extrairTagXml(bloco, "Size") ?? "0");
+    const etag = extrairTagXml(bloco, "ETag") ?? "";
     const modificadoEm = extrairTagXml(bloco, "LastModified") ?? "";
     objetos.push({
       chave,
       tamanhoBytes: Number.isFinite(tamanho) ? tamanho : 0,
+      etag,
       modificadoEm,
     });
   }
@@ -116,11 +120,11 @@ function bytesParaHex(bytes: Uint8Array): string {
 }
 
 /**
- * Cliente S3 SigV4 completo para operações batch do Data Lake (`scripts/datalake/`).
+ * Cliente S3 SigV4 compartilhado para operações batch em buckets Cloudflare R2 (`scripts/`).
  * Reutiliza `PublicadorR2SigV4` para `PUT` e `DELETE` e implementa `GET` assinado com
  * `CanonicalQueryString` RFC 3986 para `ListObjectsV2` e `GetObject`.
  */
-export class ClienteR2DataLakeSigV4 implements InterfaceClienteR2DataLake {
+export class ClienteR2S3SigV4 implements InterfaceClienteR2S3 {
   private readonly publicador: PublicadorR2SigV4;
   private readonly accessKeyId: string;
   private readonly secretAccessKey: string;

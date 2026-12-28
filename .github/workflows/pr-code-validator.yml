@@ -36,6 +36,8 @@ jobs:
             cloudflare/*/src \
             cloudflare/*/test \
             gcp \
+            scripts/compartilhado \
+            scripts/backups \
             scripts/datalake \
             scripts/migracoes
 
@@ -315,6 +317,52 @@ jobs:
             --min-branches 98 \
             --critico cliente_r2_migracao.ts:100
 
+  testar-compartilhado-e-backups:
+    name: Testar Fundação Compartilhada e Backups PQC (scripts/compartilhado e scripts/backups)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+
+      - name: Setup Deno
+        uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        with:
+          deno-version: v2.x
+
+      - name: Testar SPDX e Suítes scripts/compartilhado + scripts/backups (Incluindo Fakes)
+        run: |
+          COV_DIR="${RUNNER_TEMP}/cov-backups"
+          rm -rf "$COV_DIR"
+          deno test -A --config supabase/functions/deno.json \
+            --filter "/escopo scripts\/compartilhado|escopo scripts\/backups/" \
+            supabase/functions/compartilhado/validador_cabecalhos_spdx_test.ts
+          deno test -A --config supabase/functions/deno.json --coverage="$COV_DIR" \
+            scripts/compartilhado/ scripts/backups/
+          deno coverage "$COV_DIR" --include="scripts/(compartilhado|backups)/" --exclude="_test\.ts$|\.test\.ts$|aresta_api"
+          LCOV_FILE="${RUNNER_TEMP}/lcov-backups.info"
+          deno coverage "$COV_DIR" --lcov --output="$LCOV_FILE" \
+            --include="scripts/(compartilhado|backups)/" \
+            --exclude="_test\.ts$|\.test\.ts$|aresta_api"
+          deno run --allow-read --config supabase/functions/deno.json \
+            supabase/functions/compartilhado/validador_cobertura_lcov.ts \
+            --lcov "$LCOV_FILE" \
+            --min-linhas 99 \
+            --min-branches 93 \
+            --critico cliente_google_drive.ts:100 \
+            --critico cliente_google_drive_fake.ts:100 \
+            --critico cliente_r2_s3.ts:100 \
+            --critico cliente_r2_s3_fake.ts:100 \
+            --critico cliente_d1_export.ts:100 \
+            --critico cliente_d1_export_fake.ts:100 \
+            --critico cliente_storage_supabase.ts:100 \
+            --critico cliente_storage_supabase_fake.ts:100 \
+            --critico criptografador_age.ts:100 \
+            --critico manifesto_backup.ts:100 \
+            --critico cliente_sentry_crons.ts:100 \
+            --critico cliente_sentry_crons_fake.ts:100
+
   validacao-geral:
     name: Validação Geral do Backend (PR)
     runs-on: ubuntu-latest
@@ -327,6 +375,7 @@ jobs:
       - testar-gcp-infra
       - testar-datalake-arquivo-frio
       - testar-migracoes-r2
+      - testar-compartilhado-e-backups
       - smoke-exclusao-conta-docker
     if: always()
     steps:
@@ -339,10 +388,11 @@ jobs:
           RES_GCP: ${{ needs.testar-gcp-infra.result }}
           RES_DATALAKE: ${{ needs.testar-datalake-arquivo-frio.result }}
           RES_MIGRACOES: ${{ needs.testar-migracoes-r2.result }}
+          RES_BACKUPS: ${{ needs.testar-compartilhado-e-backups.result }}
           RES_SMOKE: ${{ needs.smoke-exclusao-conta-docker.result }}
         run: |
-          echo "governanca=$RES_GOV | lint-deno=$RES_LINT | supabase-functions=$RES_FN | cloudflare-workers=$RES_WK | gcp-infra=$RES_GCP | datalake=$RES_DATALAKE | migracoes=$RES_MIGRACOES | smoke-exclusao=$RES_SMOKE"
-          if [ "$RES_GOV" != "success" ] || [ "$RES_LINT" != "success" ] || [ "$RES_FN" != "success" ] || [ "$RES_WK" != "success" ] || [ "$RES_GCP" != "success" ] || [ "$RES_DATALAKE" != "success" ] || [ "$RES_MIGRACOES" != "success" ] || [ "$RES_SMOKE" != "success" ]; then
+          echo "governanca=$RES_GOV | lint-deno=$RES_LINT | supabase-functions=$RES_FN | cloudflare-workers=$RES_WK | gcp-infra=$RES_GCP | datalake=$RES_DATALAKE | migracoes=$RES_MIGRACOES | backups=$RES_BACKUPS | smoke-exclusao=$RES_SMOKE"
+          if [ "$RES_GOV" != "success" ] || [ "$RES_LINT" != "success" ] || [ "$RES_FN" != "success" ] || [ "$RES_WK" != "success" ] || [ "$RES_GCP" != "success" ] || [ "$RES_DATALAKE" != "success" ] || [ "$RES_MIGRACOES" != "success" ] || [ "$RES_BACKUPS" != "success" ] || [ "$RES_SMOKE" != "success" ]; then
             echo "::error::Uma ou mais checagens obrigatórias do backend falharam."
             exit 1
           fi

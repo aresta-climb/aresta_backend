@@ -39,7 +39,9 @@ cloudflare/
 gcp/
 └── vm-servicos/          # Docker Compose da VM dedicada GCP (ntfy + WAHA + proxy Open-Meteo Brotli + Cloudflare Tunnel + monitor-saude Sentry)
 scripts/
-├── datalake/             # Camada fria do Data Lake climático v2 (backup D-2 / expurgo D-14 -> Google Drive .tar ustar, sync INMET 24h e setup OAuth, PEA-0040)
+├── compartilhado/        # Clientes compartilhados de transporte (Google Drive OAuth `drive.file`, setup OAuth isolado por namespace e Cloudflare R2 S3 SigV4)
+├── backups/              # Backups diários criptografados pós-quânticos (`age` X-Wing + `zstd`) para o Google Drive (clientes D1/Storage/Sentry Crons e domínio de manifesto/quarentena, PMA-0058)
+├── datalake/             # Camada fria do Data Lake climático v2 (backup D-2 / expurgo D-14 -> Google Drive .tar ustar e sync INMET 24h, PEA-0040)
 └── migracoes/            # Utilitários idempotentes one-off de migração de storage (ex.: `migrar_midia_perfil_r2.ts`, PMA-0057)
 docs/
 └── acompanhamento_alertas_celular.md # Instruções públicas para acompanhar alertas no celular via ntfy e Discord
@@ -109,7 +111,7 @@ As Edge Functions utilizam as seguintes variáveis de ambiente:
 Conforme estabelecido em nossos [Princípios de Engenharia](AGENTS.md), seguimos TDD com testes orientados a comportamento e 100% de cobertura. Para rodar todos os testes unitários, de integração e de conformidade SPDX (incluindo Supabase Edge Functions e Cloudflare Workers):
 
 ```bash
-deno test -A --config supabase/functions/deno.json supabase/functions/ scripts/datalake/ scripts/migracoes/ gcp/vm-servicos/ cloudflare/alertas/test/ cloudflare/app-links/test/ cloudflare/catalogo/test/ cloudflare/cemaden-proxy/test/ cloudflare/feedback/test/ cloudflare/fixalog/test/ cloudflare/painel-api/test/ cloudflare/previa/test/
+deno test -A --config supabase/functions/deno.json supabase/functions/ scripts/compartilhado/ scripts/backups/ scripts/datalake/ scripts/migracoes/ gcp/vm-servicos/ cloudflare/alertas/test/ cloudflare/app-links/test/ cloudflare/catalogo/test/ cloudflare/cemaden-proxy/test/ cloudflare/feedback/test/ cloudflare/fixalog/test/ cloudflare/painel-api/test/ cloudflare/previa/test/
 ```
 
 ---

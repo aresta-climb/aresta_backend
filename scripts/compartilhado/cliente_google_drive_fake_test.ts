@@ -134,3 +134,75 @@ Deno.test("cliente_google_drive_fake: simula divergência/ausência de sha256Che
     "Drive 503",
   );
 });
+
+Deno.test("cliente_google_drive_fake: lista arquivos ativos em pasta, baixa, move para quarentena, exclui definitivamente e injeta falhas", async () => {
+  const drive = new ClienteGoogleDriveFake();
+  const raiz = await drive.criarPastaRaiz("aresta-backups");
+  const ativos = await drive.garantirPasta(raiz.id, ["ativos"]);
+  const quarentena = await drive.garantirPasta(raiz.id, ["_quarentena", "2026-12-28"]);
+  // Subpasta dentro de ativos não deve aparecer em listarArquivosEmPasta
+  await drive.garantirPasta(ativos, ["subpasta_ignorada"]);
+
+  const b1 = new Uint8Array([10, 20, 30]);
+  const b2 = new Uint8Array([40, 50]);
+  const s1 = await calcularSha256Hex(b1);
+  const s2 = await calcularSha256Hex(b2);
+
+  const m2 = await drive.enviarArquivoResumable({
+    pastaPaiId: ativos,
+    nomeArquivo: "b.age",
+    contentType: "application/octet-stream",
+    bytes: b2,
+    sha256Esperado: s2,
+  });
+  const m1 = await drive.enviarArquivoResumable({
+    pastaPaiId: ativos,
+    nomeArquivo: "a.age",
+    contentType: "application/octet-stream",
+    bytes: b1,
+    sha256Esperado: s1,
+  });
+
+  const listaAtivos = await drive.listarArquivosEmPasta(ativos);
+  assertEquals(listaAtivos.map((f) => f.name), ["a.age", "b.age"]);
+
+  assertEquals(await drive.baixarArquivo(m1.id), b1);
+  await assertRejects(() => drive.baixarArquivo("inexistente"), Error, "não encontrado");
+
+  await drive.moverArquivo(m1.id, ativos, quarentena);
+  assertEquals(drive.arquivosMovidos, [{ id: m1.id, origem: ativos, destino: quarentena }]);
+  assertEquals((await drive.listarArquivosEmPasta(ativos)).map((f) => f.name), ["b.age"]);
+  assertEquals((await drive.listarArquivosEmPasta(quarentena)).map((f) => f.name), ["a.age"]);
+  await assertRejects(
+    () => drive.moverArquivo(m1.id, ativos, quarentena),
+    Error,
+    "origem",
+  );
+  await assertRejects(
+    () => drive.moverArquivo("inexistente", ativos, quarentena),
+    Error,
+    "não encontrado",
+  );
+
+  await drive.excluirArquivoDefinitivamente(m1.id);
+  assertEquals(drive.arquivosExcluidosDefinitivamente, [m1.id]);
+  assertEquals(await drive.listarArquivosEmPasta(quarentena), []);
+  await assertRejects(
+    () => drive.excluirArquivoDefinitivamente(m1.id),
+    Error,
+    "não encontrado",
+  );
+
+  // Injeção de falhas determinísticas nos novos métodos
+  drive.falharAoListarPasta(ativos, "list 503");
+  await assertRejects(() => drive.listarArquivosEmPasta(ativos), Error, "list 503");
+
+  drive.falharAoBaixarId(m2.id, "download 503");
+  await assertRejects(() => drive.baixarArquivo(m2.id), Error, "download 503");
+
+  drive.falharAoMoverId(m2.id, "move 503");
+  await assertRejects(() => drive.moverArquivo(m2.id, ativos, quarentena), Error, "move 503");
+
+  drive.falharAoExcluirId(m2.id, "delete 503");
+  await assertRejects(() => drive.excluirArquivoDefinitivamente(m2.id), Error, "delete 503");
+});
