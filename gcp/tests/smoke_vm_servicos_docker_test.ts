@@ -151,6 +151,14 @@ if (respSemToken.status !== 401) {
   throw new Error("Esperado HTTP 401 em /v1/forecast sem token, obtido " + respSemToken.status);
 }
 
+const respEnsembleSemToken = await fetch("http://open-meteo-proxy:8080/v1/ensemble?latitude=0&longitude=0", {
+  signal: AbortSignal.timeout(5_000),
+});
+await respEnsembleSemToken.body?.cancel();
+if (respEnsembleSemToken.status !== 401) {
+  throw new Error("Esperado HTTP 401 em /v1/ensemble sem token, obtido " + respEnsembleSemToken.status);
+}
+
 const resp404 = await fetch("http://open-meteo-proxy:8080/rota-inexistente", {
   signal: AbortSignal.timeout(5_000),
 });
