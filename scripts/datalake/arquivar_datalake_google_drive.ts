@@ -34,11 +34,11 @@ import {
 import {
   ClienteGoogleDriveOAuth,
   type InterfaceClienteGoogleDrive,
-} from "./cliente_google_drive.ts";
+} from "../compartilhado/cliente_google_drive.ts";
 import {
-  ClienteR2DataLakeSigV4,
-  type InterfaceClienteR2DataLake,
-} from "./cliente_r2_s3_datalake.ts";
+  ClienteR2S3SigV4,
+  type InterfaceClienteR2S3,
+} from "../compartilhado/cliente_r2_s3.ts";
 import {
   empacotarTarUstar,
   type EntradaArquivoTar,
@@ -61,7 +61,7 @@ const CONCORRENCIA_R2_PADRAO = 8;
 export type NomePacoteArquivoFrio = "previsoes" | "observacoes" | "calibracao";
 
 export interface OpcoesArquivarDataLakeDrive {
-  clienteR2: InterfaceClienteR2DataLake;
+  clienteR2: InterfaceClienteR2S3;
   clienteDrive: InterfaceClienteGoogleDrive;
   bucketHistorico?: string;
   pastaRaizDriveId: string;
@@ -124,7 +124,7 @@ export function criarEstadoArquivamentoFrioVazio(
 
 /** Lê `v2/meta/estado_arquivamento_frio.json` do R2 Privado (retorna estrutura vazia em `404`). */
 export async function lerEstadoArquivamentoFrio(
-  clienteR2: InterfaceClienteR2DataLake,
+  clienteR2: InterfaceClienteR2S3,
   bucketHistorico: string,
   agoraIso: string = new Date().toISOString(),
 ): Promise<EstadoArquivamentoFrioR2> {
@@ -158,7 +158,7 @@ export async function lerEstadoArquivamentoFrio(
 
 /** Grava `v2/meta/estado_arquivamento_frio.json` no R2 Privado. */
 export async function salvarEstadoArquivamentoFrio(
-  clienteR2: InterfaceClienteR2DataLake,
+  clienteR2: InterfaceClienteR2S3,
   bucketHistorico: string,
   estado: EstadoArquivamentoFrioR2,
 ): Promise<void> {
@@ -597,7 +597,7 @@ export interface OpcoesCliArquivarDrive {
   args?: ReadonlyArray<string>;
   criarClienteR2?: (
     opcoes: { accountId: string; accessKeyId: string; secretAccessKey: string },
-  ) => InterfaceClienteR2DataLake;
+  ) => InterfaceClienteR2S3;
   criarClienteDrive?: (
     opcoes: { clientId: string; clientSecret: string; refreshToken: string },
   ) => InterfaceClienteGoogleDrive;
@@ -617,12 +617,12 @@ export async function executarCliArquivarDataLakeDrive(
   const dsnSentry = obterDsnSentryPadrao(obterEnv("SENTRY_DSN"));
   const ambienteSentry = obterEnv("SENTRY_ENVIRONMENT") ?? "producao";
 
-  let clienteR2: InterfaceClienteR2DataLake;
+  let clienteR2: InterfaceClienteR2S3;
   let clienteDrive: InterfaceClienteGoogleDrive;
   let pastaRaizDriveId: string;
   try {
     clienteR2 = (opcoes.criarClienteR2 ??
-      ((cfg) => new ClienteR2DataLakeSigV4(cfg)))({
+      ((cfg) => new ClienteR2S3SigV4(cfg)))({
         accountId: exigirEnv(obterEnv, "R2_DINAMICO_ACCOUNT_ID"),
         accessKeyId: exigirEnv(obterEnv, "R2_DINAMICO_ACCESS_KEY_ID"),
         secretAccessKey: exigirEnv(obterEnv, "R2_DINAMICO_SECRET_ACCESS_KEY"),

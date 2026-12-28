@@ -33,10 +33,14 @@ jobs:
         run: |
           deno lint --config supabase/functions/deno.json \
             supabase/functions \
+            supabase/tests \
             cloudflare/*/src \
             cloudflare/*/test \
             gcp \
-            scripts/datalake
+            scripts/compartilhado \
+            scripts/backups \
+            scripts/datalake \
+            scripts/migracoes
 
   testar-supabase-functions:
     name: Testar Edge Functions e Migrações (${{ matrix.function }})
@@ -93,7 +97,8 @@ jobs:
             --critico validador_escopo_arquivos.ts:100 \
             --critico validador_regras_branch.ts:100 \
             --critico analisador_pkt_line.ts:100 \
-            --critico validador_cobertura_lcov.ts:98
+            --critico validador_cobertura_lcov.ts:98 \
+            --critico cliente_midia_r2_sigv4.ts:100
 
   testar-cloudflare-workers:
     name: Testar Cloudflare Worker (${{ matrix.worker }})
@@ -162,7 +167,8 @@ jobs:
             --critico verificador_assinatura_laudo.ts:86 \
             --critico validador_jwt.ts:100 \
             --critico autenticacao_proxy.ts:100 \
-            --critico seguranca.ts:100
+            --critico seguranca.ts:100 \
+            --critico servico_midia_perfil_r2.ts:100
 
   testar-gcp-infra:
     name: Testar Infraestrutura GCP (gcp/vm-servicos)
@@ -278,6 +284,145 @@ jobs:
             --min-linhas 98 \
             --min-branches 90
 
+  testar-migracoes-r2:
+    name: Testar Utilitários de Migração (scripts/migracoes)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+
+      - name: Setup Deno
+        uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        with:
+          deno-version: v2.x
+
+      - name: Testar SPDX e Suíte scripts/migracoes com 100% de Cobertura
+        run: |
+          COV_DIR="${RUNNER_TEMP}/cov-migracoes"
+          rm -rf "$COV_DIR"
+          deno test -A --config supabase/functions/deno.json \
+            --filter "/escopo scripts\/migracoes/" \
+            supabase/functions/compartilhado/validador_cabecalhos_spdx_test.ts
+          deno test -A --config supabase/functions/deno.json --coverage="$COV_DIR" scripts/migracoes/
+          deno coverage "$COV_DIR" --exclude="_test\.ts$|\.test\.ts$|_fake\.ts$|aresta_api"
+          LCOV_FILE="${RUNNER_TEMP}/lcov-migracoes.info"
+          deno coverage "$COV_DIR" --lcov --output="$LCOV_FILE" \
+            --include="scripts/migracoes/" \
+            --exclude="_test\.ts$|\.test\.ts$|_fake\.ts$|aresta_api"
+          deno run --allow-read --config supabase/functions/deno.json \
+            supabase/functions/compartilhado/validador_cobertura_lcov.ts \
+            --lcov "$LCOV_FILE" \
+            --min-linhas 99 \
+            --min-branches 98 \
+            --critico cliente_r2_migracao.ts:100
+
+  testar-compartilhado-e-backups:
+    name: Testar Fundação Compartilhada e Backups PQC (scripts/compartilhado e scripts/backups)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+
+      - name: Setup Deno
+        uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        with:
+          deno-version: v2.x
+
+      - name: Testar SPDX e Suítes scripts/compartilhado + scripts/backups (Incluindo Fakes)
+        run: |
+          COV_DIR="${RUNNER_TEMP}/cov-backups"
+          rm -rf "$COV_DIR"
+          mkdir -p "$COV_DIR"
+          deno test -A --config supabase/functions/deno.json \
+            --filter "/escopo scripts\/compartilhado|escopo scripts\/backups|workflow backup diario PQC/" \
+            supabase/functions/compartilhado/validador_cabecalhos_spdx_test.ts
+          DENO_COVERAGE_DIR="$COV_DIR" \
+            deno test -A --config supabase/functions/deno.json \
+            scripts/compartilhado/ scripts/backups/
+          deno coverage "$COV_DIR" --include="scripts/(compartilhado|backups)/" --exclude="_test\.ts$|\.test\.ts$|aresta_api"
+          LCOV_FILE="${RUNNER_TEMP}/lcov-backups.info"
+          deno coverage "$COV_DIR" --lcov --output="$LCOV_FILE" \
+            --include="scripts/(compartilhado|backups)/" \
+            --exclude="_test\.ts$|\.test\.ts$|aresta_api"
+          deno run --allow-read --config supabase/functions/deno.json \
+            supabase/functions/compartilhado/validador_cobertura_lcov.ts \
+            --lcov "$LCOV_FILE" \
+            --min-linhas 99 \
+            --min-branches 93 \
+            --critico cliente_google_drive.ts:100 \
+            --critico cliente_google_drive_fake.ts:100 \
+            --critico cliente_r2_s3.ts:100 \
+            --critico cliente_r2_s3_fake.ts:100 \
+            --critico cliente_d1_export.ts:100 \
+            --critico cliente_d1_export_fake.ts:100 \
+            --critico cliente_storage_supabase.ts:100 \
+            --critico cliente_storage_supabase_fake.ts:100 \
+            --critico criptografador_age.ts:100 \
+            --critico manifesto_backup.ts:100 \
+            --critico cliente_sentry_crons.ts:100 \
+            --critico cliente_sentry_crons_fake.ts:100 \
+            --critico orquestrador_backups_drive.ts:100 \
+            --critico restaurar_objetos_backup.ts:100 \
+            --critico purgar_emergencia_drive.ts:100
+
+  smoke-backup-restauracao-pqc:
+    name: Smoke Test Backup e Restauração PQC (Postgres 17 Docker + SQLite)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+
+      - name: Setup Deno
+        uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        with:
+          deno-version: v2.x
+
+      - name: Setup Supabase CLI
+        uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13 # v3.2.0
+        with:
+          version: v3.8.0
+
+      - name: Instalar PostgreSQL Client 17 (PGDG), zstd, sqlite3 e age v1.4.0 Verificado
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends postgresql-common zstd sqlite3 ca-certificates curl
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y --no-install-recommends postgresql-client-17
+          echo "/usr/lib/postgresql/17/bin" >> "$GITHUB_PATH"
+          AGE_TAR="age-v1.4.0-linux-amd64.tar.gz"
+          AGE_URL="https://github.com/FiloSottile/age/releases/download/v1.4.0/${AGE_TAR}"
+          AGE_SHA256="63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd"
+          curl -fsSL "$AGE_URL" -o "${RUNNER_TEMP}/${AGE_TAR}"
+          echo "${AGE_SHA256}  ${RUNNER_TEMP}/${AGE_TAR}" | sha256sum -c -
+          tar -xzf "${RUNNER_TEMP}/${AGE_TAR}" -C "${RUNNER_TEMP}"
+          sudo install -m 0755 "${RUNNER_TEMP}/age/age" /usr/local/bin/age
+          sudo install -m 0755 "${RUNNER_TEMP}/age/age-keygen" /usr/local/bin/age-keygen
+          rm -rf "${RUNNER_TEMP}/${AGE_TAR}" "${RUNNER_TEMP}/age"
+
+      - name: Validar pg_dump 17 e Executar Smoke E2E de Backup/Restauração PQC
+        run: |
+          set -euo pipefail
+          pg_dump --version | grep -E ' 17\.'
+          age --version
+          supabase start -x studio,realtime,imgproxy,mailpit,logflare,vector,supavisor,edge-runtime,postgres-meta
+          eval "$(supabase status -o env)"
+          SUPABASE_URL="$API_URL" \
+          SUPABASE_SECRET_KEY="$SECRET_KEY" \
+          SUPABASE_DB_URL="$DB_URL" \
+            deno test -A --config supabase/functions/deno.json \
+              supabase/tests/smoke_backup_restauracao_pqc_docker_test.ts
+
+      - name: Encerrar Supabase Local
+        if: always()
+        run: supabase stop --no-backup || true
+
   validacao-geral:
     name: Validação Geral do Backend (PR)
     runs-on: ubuntu-latest
@@ -289,7 +434,10 @@ jobs:
       - testar-cloudflare-workers
       - testar-gcp-infra
       - testar-datalake-arquivo-frio
+      - testar-migracoes-r2
+      - testar-compartilhado-e-backups
       - smoke-exclusao-conta-docker
+      - smoke-backup-restauracao-pqc
     if: always()
     steps:
       - name: Verificar Resultado de Todos os Jobs
@@ -300,10 +448,13 @@ jobs:
           RES_WK: ${{ needs.testar-cloudflare-workers.result }}
           RES_GCP: ${{ needs.testar-gcp-infra.result }}
           RES_DATALAKE: ${{ needs.testar-datalake-arquivo-frio.result }}
+          RES_MIGRACOES: ${{ needs.testar-migracoes-r2.result }}
+          RES_BACKUPS: ${{ needs.testar-compartilhado-e-backups.result }}
           RES_SMOKE: ${{ needs.smoke-exclusao-conta-docker.result }}
+          RES_SMOKE_BACKUP: ${{ needs.smoke-backup-restauracao-pqc.result }}
         run: |
-          echo "governanca=$RES_GOV | lint-deno=$RES_LINT | supabase-functions=$RES_FN | cloudflare-workers=$RES_WK | gcp-infra=$RES_GCP | datalake=$RES_DATALAKE | smoke-exclusao=$RES_SMOKE"
-          if [ "$RES_GOV" != "success" ] || [ "$RES_LINT" != "success" ] || [ "$RES_FN" != "success" ] || [ "$RES_WK" != "success" ] || [ "$RES_GCP" != "success" ] || [ "$RES_DATALAKE" != "success" ] || [ "$RES_SMOKE" != "success" ]; then
+          echo "governanca=$RES_GOV | lint-deno=$RES_LINT | supabase-functions=$RES_FN | cloudflare-workers=$RES_WK | gcp-infra=$RES_GCP | datalake=$RES_DATALAKE | migracoes=$RES_MIGRACOES | backups=$RES_BACKUPS | smoke-exclusao=$RES_SMOKE | smoke-backup=$RES_SMOKE_BACKUP"
+          if [ "$RES_GOV" != "success" ] || [ "$RES_LINT" != "success" ] || [ "$RES_FN" != "success" ] || [ "$RES_WK" != "success" ] || [ "$RES_GCP" != "success" ] || [ "$RES_DATALAKE" != "success" ] || [ "$RES_MIGRACOES" != "success" ] || [ "$RES_BACKUPS" != "success" ] || [ "$RES_SMOKE" != "success" ] || [ "$RES_SMOKE_BACKUP" != "success" ]; then
             echo "::error::Uma ou mais checagens obrigatórias do backend falharam."
             exit 1
           fi

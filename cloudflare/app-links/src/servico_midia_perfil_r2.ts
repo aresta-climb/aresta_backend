@@ -4,7 +4,7 @@
 import {
   CODIGO_ERRO_CONTA_EXCLUSAO_AGENDADA,
   LIMITE_BYTES_AVATAR_WEBP,
-  URL_CDN_SERVING_PERFIL,
+  URL_CDN_MIDIA_PERFIL,
   construirChaveR2MidiaPerfil,
   construirPrefixoR2MidiaPerfil,
   construirUrlPublicaMidiaPerfil,
@@ -82,7 +82,7 @@ export interface VerificadorPerfilSupabase {
 }
 
 export interface AmbienteMidiaPerfil {
-  SERVING_BUCKET?: BucketR2MidiaPerfil;
+  PERFIL_BUCKET?: BucketR2MidiaPerfil;
   SUPABASE_URL?: string;
   SUPABASE_PUBLISHABLE_KEY?: string;
   SENTRY_DSN?: string;
@@ -227,7 +227,7 @@ function obterVerificadorPerfil(
 }
 
 /**
- * Remove integralmente todos os objetos sob `perfil/{autor_id_publico}/` no R2,
+ * Remove integralmente todos os objetos sob `{autor_id_publico}/` no bucket R2 `aresta-perfil`,
  * percorrendo todas as páginas (`truncated`/`cursor`) até esvaziar o prefixo.
  */
 async function removerTodosArquivosPerfilNoR2(
@@ -259,7 +259,7 @@ async function removerTodosArquivosPerfilNoR2(
 /**
  * Processa as rotas de mídia de perfil do titular autenticado
  * (`PUT /api/v1/perfil/midia/avatar.webp` e `DELETE /api/v1/perfil/midia`)
- * no bucket R2 `aresta-serving` (`SERVING_BUCKET`).
+ * no bucket R2 dedicado `aresta-perfil` (`PERFIL_BUCKET`).
  */
 export async function processarRequisicaoMidiaPerfil(
   req: Request,
@@ -292,9 +292,9 @@ export async function processarRequisicaoMidiaPerfil(
     );
   }
 
-  if (!env.SERVING_BUCKET) {
+  if (!env.PERFIL_BUCKET) {
     await relatarErroSentry(
-      new Error("Binding SERVING_BUCKET ausente no Cloudflare Worker app-links."),
+      new Error("Binding PERFIL_BUCKET ausente no Cloudflare Worker app-links."),
       {
         dsn: env.SENTRY_DSN,
         servico: NOME_SERVICO_SENTRY_MIDIA,
@@ -394,7 +394,7 @@ export async function processarRequisicaoMidiaPerfil(
 
       const sha256 = await calcularSha256HexBytes(bytes);
       const chaveR2 = construirChaveR2MidiaPerfil(autorIdPublico);
-      await env.SERVING_BUCKET.put(chaveR2, bytes, {
+      await env.PERFIL_BUCKET.put(chaveR2, bytes, {
         httpMetadata: {
           contentType: "image/webp",
           cacheControl: CABECALHO_CACHE_AVATAR_IMUTAVEL,
@@ -404,7 +404,7 @@ export async function processarRequisicaoMidiaPerfil(
         autorIdPublico,
         sha256,
         undefined,
-        URL_CDN_SERVING_PERFIL,
+        URL_CDN_MIDIA_PERFIL,
       );
       return responderJsonMidia(
         {
@@ -418,7 +418,7 @@ export async function processarRequisicaoMidiaPerfil(
     }
 
     const totalRemovidos = await removerTodosArquivosPerfilNoR2(
-      env.SERVING_BUCKET,
+      env.PERFIL_BUCKET,
       autorIdPublico,
     );
     return responderJsonMidia(

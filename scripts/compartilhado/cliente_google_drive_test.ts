@@ -550,3 +550,184 @@ Deno.test("cliente_google_drive: falha Fail-Fast em respostas HTTP/JSON anômala
     servidor.close();
   }
 });
+
+Deno.test("cliente_google_drive: lista paginado via nextPageToken, baixa com Accept-Encoding identity, move entre pastas e exclui definitivamente sem Lixeira", async () => {
+  const fieldsRecebidos: string[] = [];
+  const acceptEncodingRecebidos: Array<string | undefined> = [];
+  const operacoes: string[] = [];
+  const bytesOriginais = new Uint8Array([0x28, 0xb5, 0x2f, 0xfd, 1, 2, 3, 4]);
+  const sha = await calcularSha256Hex(bytesOriginais);
+  let modoErro: "nenhum" | "list_500" | "get_404" | "patch_500" | "delete_500" =
+    "nenhum";
+
+  const servidor = http.createServer(async (req, res) => {
+    res.setHeader("connection", "close");
+    for await (const _ of req) { /* drena */ }
+    const u = new URL(req.url ?? "/", "http://127.0.0.1");
+
+    if (u.pathname === "/oauth2/token" && req.method === "POST") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ access_token: "tok_ext", expires_in: 3600 }));
+      return;
+    }
+
+    if (u.pathname === "/drive/v3/files" && req.method === "GET") {
+      if (modoErro === "list_500") {
+        res.writeHead(500).end("erro lista");
+        return;
+      }
+      fieldsRecebidos.push(u.searchParams.get("fields") ?? "");
+      const q = u.searchParams.get("q") ?? "";
+      assert(q.includes("trashed = false"));
+      assert(q.includes("mimeType != 'application/vnd.google-apps.folder'"));
+      const pageToken = u.searchParams.get("pageToken");
+      res.writeHead(200, { "content-type": "application/json" });
+      if (!pageToken) {
+        res.end(
+          JSON.stringify({
+            nextPageToken: "pag_2",
+            files: [{
+              id: "f1",
+              name: "a.age",
+              size: "8",
+              sha256Checksum: sha,
+            }],
+          }),
+        );
+      } else {
+        assertEquals(pageToken, "pag_2");
+        res.end(
+          JSON.stringify({
+            files: [{
+              id: "f2",
+              name: "b.age",
+              size: "16",
+              sha256Checksum: sha,
+            }],
+          }),
+        );
+      }
+      return;
+    }
+
+    if (
+      u.pathname === "/drive/v3/files/f1" && req.method === "GET" &&
+      u.searchParams.get("alt") === "media"
+    ) {
+      acceptEncodingRecebidos.push(
+        typeof req.headers["accept-encoding"] === "string"
+          ? req.headers["accept-encoding"]
+          : undefined,
+      );
+      if (modoErro === "get_404") {
+        res.writeHead(404).end("nao encontrado");
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/octet-stream" });
+      res.end(bytesOriginais);
+      return;
+    }
+
+    if (u.pathname === "/drive/v3/files/f1" && req.method === "PATCH") {
+      if (modoErro === "patch_500") {
+        res.writeHead(500).end("erro patch");
+        return;
+      }
+      operacoes.push(
+        `PATCH:${u.searchParams.get("removeParents")}->${
+          u.searchParams.get("addParents")
+        }`,
+      );
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ id: "f1", parents: ["pasta_quarentena"] }));
+      return;
+    }
+
+    if (u.pathname === "/drive/v3/files/f1" && req.method === "DELETE") {
+      if (modoErro === "delete_500") {
+        res.writeHead(500).end("erro delete");
+        return;
+      }
+      operacoes.push("DELETE:f1");
+      res.writeHead(204).end();
+      return;
+    }
+
+    res.writeHead(404).end();
+  });
+
+  await new Promise<void>((r) => servidor.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${
+    (servidor.address() as { port: number }).port
+  }`;
+
+  try {
+    // Mensagem de erro de credenciais não acopla variável específica do Data Lake
+    let msgCred = "";
+    try {
+      new ClienteGoogleDriveOAuth({
+        clientId: "",
+        clientSecret: "s",
+        refreshToken: "r",
+      });
+    } catch (e) {
+      msgCred = e instanceof Error ? e.message : String(e);
+    }
+    assert(!msgCred.includes("GOOGLE_DRIVE_CLIENT_ID"));
+
+    const drive = new ClienteGoogleDriveOAuth({
+      clientId: "cid",
+      clientSecret: "csec",
+      refreshToken: "rt",
+      urlTokenOAuth: `${base}/oauth2/token`,
+      urlBaseApi: `${base}/drive/v3`,
+      urlBaseUpload: `${base}/upload/drive/v3`,
+    });
+
+    const listados = await drive.listarArquivosEmPasta("pasta_ativos");
+    assertEquals(listados.map((f) => f.id), ["f1", "f2"]);
+    assertEquals(fieldsRecebidos.length, 2);
+    assert(fieldsRecebidos.every((f) => f.includes("nextPageToken")));
+
+    const baixados = await drive.baixarArquivo("f1");
+    assertEquals(baixados, bytesOriginais);
+    assertEquals(acceptEncodingRecebidos, ["identity"]);
+
+    await drive.moverArquivo("f1", "pasta_ativos", "pasta_quarentena");
+    await drive.excluirArquivoDefinitivamente("f1");
+    assertEquals(operacoes, [
+      "PATCH:pasta_ativos->pasta_quarentena",
+      "DELETE:f1",
+    ]);
+
+    // Validações Fail-Fast de parâmetros vazios e erros HTTP
+    await assertRejects(() => drive.listarArquivosEmPasta(" "), Error);
+    await assertRejects(() => drive.baixarArquivo(""), Error);
+    await assertRejects(() => drive.moverArquivo("", "a", "b"), Error);
+    await assertRejects(() => drive.excluirArquivoDefinitivamente(" "), Error);
+
+    modoErro = "list_500";
+    await assertRejects(
+      () => drive.listarArquivosEmPasta("pasta_ativos"),
+      Error,
+      "HTTP 500",
+    );
+    modoErro = "get_404";
+    await assertRejects(() => drive.baixarArquivo("f1"), Error, "HTTP 404");
+    modoErro = "patch_500";
+    await assertRejects(
+      () => drive.moverArquivo("f1", "pasta_ativos", "pasta_quarentena"),
+      Error,
+      "HTTP 500",
+    );
+    modoErro = "delete_500";
+    await assertRejects(
+      () => drive.excluirArquivoDefinitivamente("f1"),
+      Error,
+      "HTTP 500",
+    );
+  } finally {
+    servidor.closeAllConnections?.();
+    servidor.close();
+  }
+});

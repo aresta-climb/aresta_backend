@@ -3,37 +3,39 @@
 
 /**
  * Interface canônica e biblioteca `test-only` de Fake determinístico em memória para
- * operações S3 de Data Lake no Cloudflare R2 Privado (`ListObjectsV2`, `GetObject`,
- * `PutObject` e `DeleteObject`, PEA-0040).
+ * operações S3 em buckets Cloudflare R2 (`ListObjectsV2` com `etag` determinístico,
+ * `GetObject`, `PutObject` e `DeleteObject`).
  */
 
-import type {
-  RequisicaoPublicarObjetoR2,
-  RequisicaoRemoverObjetoR2,
-  RespostaPublicarObjetoR2,
-  RespostaRemoverObjetoR2,
+import {
+  calcularSha256Hex,
+  type RequisicaoPublicarObjetoR2,
+  type RequisicaoRemoverObjetoR2,
+  type RespostaPublicarObjetoR2,
+  type RespostaRemoverObjetoR2,
 } from "../../supabase/functions/atualizar-dados-dinamicos/publicador_r2_sigv4.ts";
 import type {
-  InterfaceClienteR2DataLake,
+  InterfaceClienteR2S3,
   ObjetoListadoR2,
-} from "./cliente_r2_s3_datalake.ts";
+} from "./cliente_r2_s3.ts";
 
-export type { InterfaceClienteR2DataLake, ObjetoListadoR2 };
+export type { InterfaceClienteR2S3, ObjetoListadoR2 };
 
-/** Objeto armazenado internamente no `ClienteR2DataLakeFake`. */
+/** Objeto armazenado internamente no `ClienteR2S3Fake`. */
 export interface ObjetoArmazenadoR2Fake {
   bucket: string;
   chave: string;
   corpo: Uint8Array;
   contentType: string;
+  etag: string;
   modificadoEm: string;
 }
 
 /**
- * Fake determinístico em memória de `InterfaceClienteR2DataLake` para testes de fronteira
+ * Fake determinístico em memória de `InterfaceClienteR2S3` para testes de fronteira
  * e caos sem depender de rede externa.
  */
-export class ClienteR2DataLakeFake implements InterfaceClienteR2DataLake {
+export class ClienteR2S3Fake implements InterfaceClienteR2S3 {
   private readonly armazenamento = new Map<string, ObjetoArmazenadoR2Fake>();
   private readonly errosListar = new Map<string, string>();
   private readonly errosBaixar = new Map<string, string>();
@@ -96,6 +98,7 @@ export class ClienteR2DataLakeFake implements InterfaceClienteR2DataLake {
         itens.push({
           chave: obj.chave,
           tamanhoBytes: obj.corpo.byteLength,
+          etag: obj.etag,
           modificadoEm: obj.modificadoEm,
         });
       }
@@ -119,22 +122,25 @@ export class ClienteR2DataLakeFake implements InterfaceClienteR2DataLake {
     return Promise.resolve(obj ? new Uint8Array(obj.corpo) : null);
   }
 
-  public publicarObjeto(
+  public async publicarObjeto(
     req: RequisicaoPublicarObjetoR2,
   ): Promise<RespostaPublicarObjetoR2> {
     const limpa = req.chave.replace(/^\/+/, "");
     const erro = this.errosPublicar.get(limpa);
-    if (erro) return Promise.reject(new Error(erro));
+    if (erro) throw new Error(erro);
 
+    const bytes = new Uint8Array(req.corpo);
+    const etag = `"${await calcularSha256Hex(bytes)}"`;
     this.chavesPublicadas.push(limpa);
     this.armazenamento.set(this.chaveMapa(req.bucket, limpa), {
       bucket: req.bucket,
       chave: limpa,
-      corpo: new Uint8Array(req.corpo),
+      corpo: bytes,
       contentType: req.contentType,
+      etag,
       modificadoEm: "2026-12-26T00:00:00.000Z",
     });
-    return Promise.resolve({ statusHttp: 200, etag: '"fake"' });
+    return { statusHttp: 200, etag };
   }
 
   public removerObjeto(

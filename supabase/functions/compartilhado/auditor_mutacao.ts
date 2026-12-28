@@ -65,6 +65,26 @@ export const ALVOS_MUTACAO_CRITICOS: readonly AlvoMutacaoBackend[] = [
     arquivoFonte: "cloudflare/previa/src/validador_jwt.ts",
     arquivoTeste: "cloudflare/previa/test/validador_jwt_test.ts",
   },
+  {
+    arquivoFonte: "scripts/backups/criptografador_age.ts",
+    arquivoTeste: "scripts/backups/criptografador_age_test.ts",
+  },
+  {
+    arquivoFonte: "scripts/backups/manifesto_backup.ts",
+    arquivoTeste: "scripts/backups/manifesto_backup_test.ts",
+  },
+  {
+    arquivoFonte: "scripts/backups/orquestrador_backups_drive.ts",
+    arquivoTeste: "scripts/backups/orquestrador_backups_drive_test.ts",
+  },
+  {
+    arquivoFonte: "scripts/backups/restaurar_objetos_backup.ts",
+    arquivoTeste: "scripts/backups/restaurar_objetos_backup_test.ts",
+  },
+  {
+    arquivoFonte: "scripts/backups/purgar_emergencia_drive.ts",
+    arquivoTeste: "scripts/backups/purgar_emergencia_drive_test.ts",
+  },
 ];
 
 const REGRAS_MUTACAO: ReadonlyArray<{
@@ -364,7 +384,10 @@ export function resolverAlvosModificados(
     } else if (
       caminho.startsWith("supabase/functions/") ||
       caminho.startsWith("gcp/vm-servicos/") ||
-      caminho.startsWith("scripts/datalake/")
+      caminho.startsWith("scripts/compartilhado/") ||
+      caminho.startsWith("scripts/backups/") ||
+      caminho.startsWith("scripts/datalake/") ||
+      caminho.startsWith("scripts/migracoes/")
     ) {
       candidatosTeste.push(caminho.replace(/\.ts$/, "_test.ts"));
     }

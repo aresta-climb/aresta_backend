@@ -9,7 +9,9 @@ import {
   executarCliConfigurarOAuthDrive,
   gerarUrlAutorizacaoGoogleDrive,
   inicializarPastaRaizDataLakeDrive,
+  NOME_PASTA_RAIZ_BACKUPS_DRIVE,
   NOME_PASTA_RAIZ_DATALAKE_DRIVE,
+  resolverOpcoesSetupOAuthDrive,
   trocarCodigoPorTokensOAuth,
 } from "./configurar_oauth_google_drive.ts";
 
@@ -142,6 +144,76 @@ Deno.test("configurar_oauth_google_drive: gera URL OAuth drive.file com access_t
     if (passo2.modo === "concluido") {
       assertEquals(passo2.refreshToken, "ref-1");
       assertEquals(passo2.pastaRaizNome, NOME_PASTA_RAIZ_DATALAKE_DRIVE);
+    }
+
+    // Isolamento estrito de credenciais para --pasta aresta-backups (PMA-0058):
+    // 1. Não faz fallback para GOOGLE_DRIVE_* quando apenas credenciais do Data Lake existem
+    await assertRejects(
+      () =>
+        executarCliConfigurarOAuthDrive({
+          args: ["--pasta", NOME_PASTA_RAIZ_BACKUPS_DRIVE],
+          obterEnv: (k) =>
+            ({
+              GOOGLE_DRIVE_CLIENT_ID: "cid-datalake",
+              GOOGLE_DRIVE_CLIENT_SECRET: "csec-datalake",
+            })[k],
+        }),
+      Error,
+      "GOOGLE_DRIVE_BACKUP_CLIENT_ID",
+    );
+
+    // 2. Bloqueia Fail-Fast tentativa explícita de misturar GOOGLE_DRIVE com aresta-backups
+    let bloqueouMistura = false;
+    try {
+      resolverOpcoesSetupOAuthDrive([
+        "--pasta",
+        NOME_PASTA_RAIZ_BACKUPS_DRIVE,
+        "--prefixo-env",
+        "GOOGLE_DRIVE",
+      ]);
+    } catch (e) {
+      bloqueouMistura = String(e).includes("GOOGLE_DRIVE_BACKUP");
+    }
+    assert(bloqueouMistura);
+
+    // 3. Rejeita prefixo desconhecido ou flags sem valor
+    for (
+      const argsInvalidos of [
+        ["--prefixo-env", "OUTRO"],
+        ["--pasta"],
+        ["--prefixo-env"],
+      ]
+    ) {
+      let falhouFlag = false;
+      try {
+        resolverOpcoesSetupOAuthDrive(argsInvalidos);
+      } catch {
+        falhouFlag = true;
+      }
+      assert(falhouFlag);
+    }
+
+    // 4. Fluxo completo de backups usando GOOGLE_DRIVE_BACKUP_* cria pasta raiz aresta-backups
+    const passoBackups = await executarCliConfigurarOAuthDrive({
+      args: [
+        "--pasta",
+        NOME_PASTA_RAIZ_BACKUPS_DRIVE,
+        "--prefixo-env",
+        "GOOGLE_DRIVE_BACKUP",
+      ],
+      obterEnv: (k) =>
+        ({
+          GOOGLE_DRIVE_BACKUP_CLIENT_ID: "cid-backup",
+          GOOGLE_DRIVE_BACKUP_CLIENT_SECRET: "csec-backup",
+          GOOGLE_DRIVE_BACKUP_AUTH_CODE: "codigo-backup",
+        })[k],
+      urlTokenOAuth: `${base}/token`,
+      criarClienteDrive: () => new ClienteGoogleDriveFake(),
+    });
+    assertEquals(passoBackups.modo, "concluido");
+    if (passoBackups.modo === "concluido") {
+      assertEquals(passoBackups.pastaRaizNome, NOME_PASTA_RAIZ_BACKUPS_DRIVE);
+      assertEquals(passoBackups.prefixoEnv, "GOOGLE_DRIVE_BACKUP");
     }
   } finally {
     servidor.closeAllConnections?.();

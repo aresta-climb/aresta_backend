@@ -205,6 +205,27 @@ Deno.test("validador_cabecalhos_spdx: escopo scripts/datalake possui cabecalho S
   assertEquals(semSpdx, []);
 });
 
+Deno.test("validador_cabecalhos_spdx: escopo scripts/migracoes possui cabecalho SPDX MPL-2.0", async () => {
+  const semSpdx = await validarCabecalhosSpdxRepositorio(
+    `${RAIZ_REPOSITORIO}/scripts/migracoes`,
+  );
+  assertEquals(semSpdx, []);
+});
+
+Deno.test("validador_cabecalhos_spdx: escopo scripts/compartilhado possui cabecalho SPDX MPL-2.0", async () => {
+  const semSpdx = await validarCabecalhosSpdxRepositorio(
+    `${RAIZ_REPOSITORIO}/scripts/compartilhado`,
+  );
+  assertEquals(semSpdx, []);
+});
+
+Deno.test("validador_cabecalhos_spdx: escopo scripts/backups possui cabecalho SPDX MPL-2.0", async () => {
+  const semSpdx = await validarCabecalhosSpdxRepositorio(
+    `${RAIZ_REPOSITORIO}/scripts/backups`,
+  );
+  assertEquals(semSpdx, []);
+});
+
 Deno.test("validador_cabecalhos_spdx: workflows camada fria PEA-0040 usam actions pinadas por SHA, concurrency compartilhado e RES_DATALAKE no PR validator", async () => {
   const wfDrive = await Deno.readTextFile(
     `${RAIZ_REPOSITORIO}/.github/workflows/arquivar-datalake-google-drive.yml`,
@@ -239,13 +260,78 @@ Deno.test("validador_cabecalhos_spdx: workflows camada fria PEA-0040 usam action
   assertStringIncludes(wfPr, "RES_LINT");
   assertStringIncludes(wfPr, "testar-datalake-arquivo-frio");
   assertStringIncludes(wfPr, "RES_DATALAKE");
+  assertStringIncludes(wfPr, "testar-migracoes-r2");
+  assertStringIncludes(wfPr, "RES_MIGRACOES");
+  assertStringIncludes(wfPr, "testar-compartilhado-e-backups");
+  assertStringIncludes(wfPr, "RES_BACKUPS");
   assertStringIncludes(wfPr, '[ "$RES_GOV" != "success" ]');
   assertStringIncludes(wfPr, '[ "$RES_LINT" != "success" ]');
   assertStringIncludes(wfPr, '[ "$RES_FN" != "success" ]');
   assertStringIncludes(wfPr, '[ "$RES_WK" != "success" ]');
   assertStringIncludes(wfPr, '[ "$RES_GCP" != "success" ]');
   assertStringIncludes(wfPr, '[ "$RES_DATALAKE" != "success" ]');
+  assertStringIncludes(wfPr, '[ "$RES_MIGRACOES" != "success" ]');
+  assertStringIncludes(wfPr, '[ "$RES_BACKUPS" != "success" ]');
   assertStringIncludes(wfPr, '[ "$RES_SMOKE" != "success" ]');
+  assertStringIncludes(wfPr, '[ "$RES_SMOKE_BACKUP" != "success" ]');
+});
+
+Deno.test("validador_cabecalhos_spdx: workflow backup diario PQC PMA-0058 usa actions SHA-40, age SHA-256, PG 17 no PATH e secrets isolados", async () => {
+  const wfBackup = await Deno.readTextFile(
+    `${RAIZ_REPOSITORIO}/.github/workflows/backup-diario-google-drive.yml`,
+  );
+  const wfPr = await Deno.readTextFile(
+    `${RAIZ_REPOSITORIO}/.github/workflows/pr-code-validator.yml`,
+  );
+
+  assert(
+    /actions\/checkout@[0-9a-f]{40}/.test(wfBackup),
+    "backup-diario-google-drive.yml: actions/checkout deve estar pinada por SHA 40-hex.",
+  );
+  assert(
+    /denoland\/setup-deno@[0-9a-f]{40}/.test(wfBackup),
+    "backup-diario-google-drive.yml: denoland/setup-deno deve estar pinada por SHA 40-hex.",
+  );
+  assertStringIncludes(wfBackup, 'cron: "0 5 * * *"');
+  assertStringIncludes(wfBackup, "group: backup-diario-google-drive");
+  assertStringIncludes(wfBackup, "cancel-in-progress: false");
+  assertStringIncludes(wfBackup, "contents: read");
+  assertStringIncludes(wfBackup, "/usr/lib/postgresql/17/bin");
+  assertStringIncludes(wfBackup, "pg_dump --version | grep -E ' 17\\.'");
+  assertStringIncludes(wfBackup, "age-v1.4.0-linux-amd64.tar.gz");
+  assertStringIncludes(
+    wfBackup,
+    "63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd",
+  );
+  assertStringIncludes(wfBackup, "sha256sum -c -");
+  assertStringIncludes(wfBackup, "GOOGLE_DRIVE_BACKUP_CLIENT_ID");
+  assertStringIncludes(wfBackup, "GOOGLE_DRIVE_BACKUP_REFRESH_TOKEN");
+  assertStringIncludes(wfBackup, "GOOGLE_DRIVE_BACKUP_PASTA_RAIZ_ID");
+  assertStringIncludes(wfBackup, "BACKUP_AGE_PUBLIC_KEYS");
+  assertStringIncludes(wfBackup, "R2_BACKUP_ACCESS_KEY_ID");
+  assertStringIncludes(wfBackup, "CLOUDFLARE_BACKUP_D1_API_TOKEN");
+  assertStringIncludes(wfBackup, "SUPABASE_DB_POOLER_URL");
+  assertStringIncludes(wfBackup, "SENTRY_DSN");
+
+  // Isolamento absoluto: jamais referenciar credenciais do Data Lake (PEA-0040) ou JWT service_role
+  assert(
+    !wfBackup.includes("secrets.GOOGLE_DRIVE_REFRESH_TOKEN") &&
+      !wfBackup.includes("secrets.GOOGLE_DRIVE_CLIENT_ID") &&
+      !wfBackup.includes("R2_DINAMICO_") &&
+      !wfBackup.includes("SUPABASE_SERVICE_ROLE_KEY"),
+    "backup-diario-google-drive.yml não deve usar credenciais do Data Lake ou JWT service_role.",
+  );
+
+  // Job smoke E2E real no pr-code-validator.yml
+  assertStringIncludes(wfPr, "smoke-backup-restauracao-pqc:");
+  assertStringIncludes(wfPr, "smoke_backup_restauracao_pqc_docker_test.ts");
+  assertStringIncludes(wfPr, "RES_SMOKE_BACKUP");
+  assertStringIncludes(wfPr, "/usr/lib/postgresql/17/bin");
+  assertStringIncludes(wfPr, "pg_dump --version | grep -E ' 17\\.'");
+  assertStringIncludes(
+    wfPr,
+    "63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd",
+  );
 });
 
 Deno.test("validador_cabecalhos_spdx: workflow deploy-gcp.yml valida testes, smoke Docker real e saude pos-deploy via IAP preservando .env", async () => {
