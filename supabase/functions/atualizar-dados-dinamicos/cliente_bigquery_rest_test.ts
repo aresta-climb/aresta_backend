@@ -16,7 +16,7 @@ import { GuardaOrcamentoExecucao } from "./registro_fontes_clima.ts";
 const SQL_PASSO1 =
   "SELECT FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%SZ', t.init_time), ARRAY_LENGTH(t.forecast) FROM tbl AS t WHERE t.init_time >= TIMESTAMP(@proximo_init_utc)";
 const SQL_PASSO2 =
-  "SELECT FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%SZ', t.init_time), ST_X(t.geography), ST_Y(t.geography), ARRAY(SELECT AS STRUCT f.hours FROM UNNEST(t.forecast) AS f WHERE f.hours <= @horizonte_max_h) FROM tbl AS t WHERE t.init_time IN UNNEST(@inits_utc) AND ST_DWITHIN(t.geography, ST_GEOGFROMTEXT('MULTIPOINT(-43.6 -19.3, -43.2 -22.9)'), 1000)";
+  "SELECT FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%SZ', t.init_time), ST_X(t.geography), ST_Y(t.geography), CONCAT('[', IFNULL((SELECT STRING_AGG(CONCAT('[', CAST(f.hours AS STRING), ']'), ',' ORDER BY f.hours) FROM UNNEST(t.forecast) AS f WHERE f.hours <= @horizonte_max_h), ''), ']') AS serie_json FROM tbl AS t WHERE t.init_time IN UNNEST(@inits_utc) AND ST_DWITHIN(t.geography, ST_GEOGFROMTEXT('MULTIPOINT(-43.6 -19.3, -43.2 -22.9)'), 1000)";
 
 async function criarFakePadrao(): Promise<ClienteBigQueryFake> {
   const sa = await gerarCredenciaisServiceAccountFake("https://oauth2.fake.local/token");
