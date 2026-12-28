@@ -160,6 +160,7 @@ jobs:
             --min-branches 82 \
             --critico extrator_indice_epub.ts:97 \
             --critico verificador_assinatura_laudo.ts:86 \
+            --critico i18n_laudo.ts:100 \
             --critico validador_jwt.ts:100 \
             --critico autenticacao_proxy.ts:100 \
             --critico seguranca.ts:100

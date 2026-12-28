@@ -17,6 +17,7 @@ Este repositório contém a infraestrutura de backend e as Edge Functions do **A
    - `catalogo` (`catalogo.arestaclimb.com`): Sincronização incremental (Delta Squash) do catálogo SQLite (`catalogo.db`) via Cloudflare D1.
    - `cemaden-proxy` (`cemaden-proxy.arestaclimb.com`): Proxy autenticado com batching em 3 lotes de 9 UFs (sem `JSON.parse` na borda) e streaming de `311_24.json` para coleta nacional do CEMADEN via DNS resiliente da Cloudflare (`1.1.1.1`).
    - `feedback` (`feedback.arestaclimb.com`): Proxy com cache imutável para anexos de feedback e redirecionamento para diagnóstico no Supabase.
+   - `fixalog` (`fixalog.app`): Portal público de verificação de laudos técnicos EPUB 3 assinados por XML-DSig ECDSA P-256 + OpenPubkey OIDC nos 9 idiomas oficiais (`?lang=` → `Accept-Language` → idioma do EPUB → `pt-BR`, com isolamento bidirecional do miolo assinado, CSP SHA-256 estrita, moderação assíncrona de mídias e streaming Byte-Range do R2, `PMA-0055`).
    - `app-links` (`aresta.cc`, `arestaclimb.com/croquis*` e `serving.arestaclimb.com/api/v1/perfil/midia*`): Verificação de Android App Links / iOS Universal Links (`.well-known`), redirecionamento `301` de links curtos preservando CGI args/UTMs, vitrine web SSR indexável e API de mídia de perfil autenticada do titular no R2 (bloqueio `403 CONTA_EXCLUSAO_AGENDADA` em carência; zero rotas `/admin` públicas).
    - `previa` (`previa.arestaclimb.com`): Proxy de artefatos de prévia de Pull Requests e túnel WebSocket do Editor Desktop.
    - `painel-api` (`aresta-painel-api`, via Service Binding `PAINEL_API` em `painel.arestaclimb.com`): BFF privado do Painel Unificado de Observabilidade, Métricas de Croquis e Explorador de Dados (`PEA-0044`), responsável por autenticação/RBAC no Supabase, gestão auditável de contas, cron de uptime de 5 min com logs diários `.ndjson`/`.ndjson.gz` no R2 Privado, ingestão da VM GCP e proxy live Sentry Business.
@@ -34,6 +35,7 @@ cloudflare/
 ├── catalogo/             # Worker de Delta Sync do catálogo SQLite (catalogo.arestaclimb.com)
 ├── cemaden-proxy/        # Worker proxy autenticado com batching do CEMADEN via DNS 1.1.1.1 (cemaden-proxy.arestaclimb.com)
 ├── feedback/             # Worker de proxy de anexos de feedback (feedback.arestaclimb.com)
+├── fixalog/              # Worker de verificação pública de laudos EPUB 3 em 9 idiomas (fixalog.app, PMA-0055)
 ├── painel-api/           # Worker privado BFF do Painel de Observabilidade (Service Binding em painel.arestaclimb.com, PEA-0044)
 └── previa/               # Worker de prévia de Pull Requests (previa.arestaclimb.com)
 gcp/

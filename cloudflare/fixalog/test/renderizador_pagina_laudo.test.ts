@@ -5,8 +5,10 @@ import { assertEquals } from "@std/assert";
 import {
   CABECALHO_CSP_EM_ANALISE,
   CABECALHO_CSP_LAUDO_PUBLICO,
+  CABECALHO_CSP_PAGINA_ERRO,
   reescreverCaminhosMidiaXhtml,
   renderizarPaginaEmAnaliseLaudo,
+  renderizarPaginaErroLaudo,
   renderizarPaginaPublicaLaudo,
   sanitizarCssLaudo,
   sanitizarHtmlLaudo,
@@ -229,7 +231,15 @@ Deno.test("renderizador_pagina_laudo: neutraliza Stored XSS em XHTML, CSS e JSON
     fingerprint_chave: "abcdef0123456789abcdef0123456789",
     nome_mantenedor: "Renato",
     clube_mantenedor: null,
-    indices_zip_json: "{}",
+    indices_zip_json: JSON.stringify({
+      'OEBPS/midias/x"><meta http-equiv="refresh" content="0;url=https://evil.test/phish"><meta a=".webp': {
+        offset: 0,
+        length: 10,
+        metodo: 0,
+        tamanhoDescomprimido: 10,
+        mimeType: "image/webp",
+      },
+    }),
     materiais_referenciados_json: "[]",
     status_moderacao: "ativo",
     motivo_moderacao: null,
@@ -257,11 +267,19 @@ Deno.test("renderizador_pagina_laudo: neutraliza Stored XSS em XHTML, CSS e JSON
     cssOriginal: cssMalicioso,
   });
 
-  // Página renderizada não possui onclick inline nem payloads XSS injetados
+  // Página renderizada não possui onclick inline nem payloads XSS / meta refresh injetados
   assertEquals(pagina.includes('onclick="'), false);
   assertEquals(pagina.includes('alert("xss1")'), false);
   assertEquals(pagina.includes('alert("css_breakout")'), false);
   assertEquals(pagina.includes("javascript:alert(2)"), false);
+  assertEquals(pagina.includes('http-equiv="refresh"'), false);
+  assertEquals(pagina.includes("https://evil.test/phish"), false);
+  assertEquals(
+    pagina.includes(
+      '<meta property="og:image" content="https://fixalog.app/v/sessao_xss/midias/OEBPS/midias/x%22%3E%3Cmeta',
+    ),
+    true,
+  );
 
   // Verifica que os hashes SHA-256 das constantes CSP correspondem exatamente aos scripts inline estáticos
   const calcularHashCsp = async (script: string): Promise<string> => {
@@ -283,4 +301,120 @@ Deno.test("renderizador_pagina_laudo: neutraliza Stored XSS em XHTML, CSS e JSON
     CABECALHO_CSP_LAUDO_PUBLICO.includes("script-src 'unsafe-inline'"),
     false,
   );
+  assertEquals(CABECALHO_CSP_PAGINA_ERRO.includes("script-src 'none'"), true);
+});
+
+Deno.test("renderizador_pagina_laudo: renderiza casca nos 9 idiomas, RTL arabe com isolamento bidi do miolo e paginas de erro 400/404/451", () => {
+  const v1 = {
+    id_sessao: "sessao_i18n",
+    versao: 1,
+    r2_key: "laudos/sessao_i18n/v1.epub",
+    tamanho_bytes: 100,
+    hash_epub_sha256: "h1",
+    fingerprint_chave: "abcdef0123456789abcdef0123456789",
+    nome_mantenedor: "Renato Ferreira",
+    clube_mantenedor: null,
+    indices_zip_json: "{}",
+    materiais_referenciados_json: "[]",
+    status_moderacao: "ativo",
+    motivo_moderacao: null,
+    criado_em: "2026-11-08T00:00:00Z",
+  };
+  const laudoBase = {
+    id_sessao: "sessao_i18n",
+    user_id: "usr_1",
+    categoria: "MATERIAL",
+    id_protocolo: "material_registration",
+    titulo: "Parabolt Inox 316L",
+    escalada_uid: null,
+    latitude: null,
+    longitude: null,
+    versao_atual: 1,
+    criado_em: "2026-11-08T00:00:00Z",
+    atualizado_em: "2026-11-08T01:00:00Z",
+  };
+
+  // Casca RTL Árabe envolvendo miolo LTR Português legado (sem lang) + links de versão preservando &lang=ar
+  const htmlAr = renderizarPaginaPublicaLaudo({
+    laudo: laudoBase,
+    versaoExibida: v1,
+    todasVersoes: [v1],
+    chaveInfo: null,
+    totalLaudosAssinadosPelaChave: 2,
+    xhtmlOriginal: "<html><body><h1>Conteúdo Pericial Assinado</h1></body></html>",
+    cssOriginal: "",
+    materiaisAnexosXhtml: [
+      { idMaterial: "mat_ar", xhtml: '<html lang="en"><body><p>Bolt</p></body></html>' },
+    ],
+    idiomaCasca: "ar",
+    idiomaExplicitoQuery: "ar",
+    versaoQueryExplicita: 1,
+  });
+
+  assertEquals(htmlAr.includes('<html lang="ar" dir="rtl">'), true);
+  assertEquals(htmlAr.includes('<meta property="og:locale" content="ar_AR" />'), true);
+  assertEquals(htmlAr.includes("AR · العربية"), true);
+  assertEquals(htmlAr.includes('href="/v/sessao_i18n?v=1&amp;lang=ar"'), true);
+  assertEquals(htmlAr.includes('href="/v/sessao_i18n?v=1&amp;lang=ja"'), true);
+  assertEquals(htmlAr.includes('<div class="conteudo-laudo-epub" lang="pt-BR" dir="ltr">'), true);
+  assertEquals(htmlAr.includes('data-material-id="mat_ar" lang="en" dir="ltr"'), true);
+  assertEquals(htmlAr.includes('<span dir="ltr">2026-11-08T00:00:00Z</span>'), true);
+
+  // Casca LTR Inglês envolvendo miolo RTL Árabe assinado
+  const htmlEnComMioloAr = renderizarPaginaPublicaLaudo({
+    laudo: laudoBase,
+    versaoExibida: v1,
+    todasVersoes: [v1],
+    chaveInfo: null,
+    totalLaudosAssinadosPelaChave: 1,
+    xhtmlOriginal: '<html lang="ar" dir="rtl"><body><h1>تقرير فني</h1></body></html>',
+    cssOriginal: "",
+    idiomaCasca: "en",
+  });
+  assertEquals(htmlEnComMioloAr.includes('<html lang="en" dir="ltr">'), true);
+  assertEquals(htmlEnComMioloAr.includes('<meta property="og:locale" content="en_US" />'), true);
+  assertEquals(htmlEnComMioloAr.includes('<div class="conteudo-laudo-epub" lang="ar" dir="rtl">'), true);
+  assertEquals(htmlEnComMioloAr.includes('href="/v/sessao_i18n?v=1"'), true);
+
+  // Tela Em Análise em árabe RTL sem letter-spacing em texto árabe
+  const emAnaliseAr = renderizarPaginaEmAnaliseLaudo({
+    laudo: laudoBase,
+    versaoExibida: { ...v1, status_moderacao: "em_analise" },
+    idiomaCasca: "ar",
+  });
+  assertEquals(emAnaliseAr.includes('<html lang="ar" dir="rtl">'), true);
+  assertEquals(emAnaliseAr.includes('html[dir="rtl"] .selo'), true);
+  assertEquals(emAnaliseAr.includes("AR · العربية"), true);
+
+  // Páginas de erro 400 (href relativo ?lang=), 404 (laudo e versão) e 451 em japonês e árabe
+  const erro400 = renderizarPaginaErroLaudo({
+    tipoErro: "parametro_invalido",
+    idiomaCasca: "ja",
+    caminhoBaseSeletor: "",
+  });
+  assertEquals(erro400.includes('<html lang="ja" dir="ltr">'), true);
+  assertEquals(erro400.includes('<meta name="robots" content="noindex, nofollow" />'), true);
+  assertEquals(erro400.includes('href="?lang=en"'), true);
+
+  const erro404Laudo = renderizarPaginaErroLaudo({
+    tipoErro: "laudo_nao_encontrado",
+    idiomaCasca: "de",
+    caminhoBaseSeletor: "/v/inexistente",
+  });
+  assertEquals(erro404Laudo.includes('<html lang="de" dir="ltr">'), true);
+  assertEquals(erro404Laudo.includes('href="/v/inexistente?lang=fr"'), true);
+
+  const erro404Versao = renderizarPaginaErroLaudo({
+    tipoErro: "versao_nao_encontrada",
+    idiomaCasca: "es",
+    caminhoBaseSeletor: "/v/sessao_i18n",
+  });
+  assertEquals(erro404Versao.includes('<html lang="es" dir="ltr">'), true);
+
+  const erro451 = renderizarPaginaErroLaudo({
+    tipoErro: "laudo_bloqueado",
+    idiomaCasca: "ar",
+    caminhoBaseSeletor: "/v/sessao_i18n",
+  });
+  assertEquals(erro451.includes('<html lang="ar" dir="rtl">'), true);
 });
