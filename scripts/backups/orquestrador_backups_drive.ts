@@ -154,17 +154,31 @@ export function sanitizarCredenciaisPostgres(
 
 /**
  * Remove entradas `TABLE DATA` e `SEQUENCE SET` das tabelas internas de controle de migração
- * (`auth.schema_migrations`, `storage.migrations`, `supabase_migrations.*`) da listagem de
- * `pg_restore --list`, permitindo restauração limpa pós-`supabase db push`/`reset`.
+ * (`auth.schema_migrations`, `storage.migrations`, `supabase_migrations.*`) e tabelas internas
+ * somente-leitura do Storage (`storage.buckets_vectors`, `storage.vector_indexes`,
+ * `storage.buckets_analytics`) da listagem de `pg_restore --list`, permitindo restauração limpa
+ * pós-`supabase db push`/`reset`. Quando `tabelasRestauraveis` (`"schema.tabela"`) é informado,
+ * filtra também qualquer `TABLE DATA` fora do conjunto com privilégio `INSERT`+`DELETE`.
  */
 export function filtrarListaRestauracaoPostgres(
   listagemPgRestore: string,
+  tabelasRestauraveis?: ReadonlySet<string>,
 ): string {
   const regexIgnorar =
-    /\b(?:TABLE DATA|SEQUENCE SET)\s+(?:auth\s+schema_migrations|storage\s+migrations|supabase_migrations\s+\S+)\b/;
+    /\b(?:TABLE DATA|SEQUENCE SET)\s+(?:auth\s+schema_migrations|storage\s+(?:migrations|buckets_vectors|vector_indexes|buckets_analytics)|supabase_migrations\s+\S+)\b/;
+  const regexTableData = /\bTABLE DATA\s+(\S+)\s+(\S+)\b/;
   return listagemPgRestore
     .split(/\r?\n/)
-    .filter((linha) => !regexIgnorar.test(linha))
+    .filter((linha) => {
+      if (regexIgnorar.test(linha)) return false;
+      if (tabelasRestauraveis) {
+        const match = regexTableData.exec(linha);
+        if (match && !tabelasRestauraveis.has(`${match[1]}.${match[2]}`)) {
+          return false;
+        }
+      }
+      return true;
+    })
     .join("\n");
 }
 

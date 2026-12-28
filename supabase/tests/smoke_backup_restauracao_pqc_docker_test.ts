@@ -258,8 +258,24 @@ Deno.test("smoke E2E PQC (Postgres 17 Docker + Storage + SQLite D1 + age-keygen 
       caminhoDumpRestaurar,
     ]);
     assert(resLista.sucesso);
+    const saidaTabelasRestauraveis = await executarPsql(
+      dbUrl,
+      `
+      SELECT schemaname || '.' || tablename
+      FROM pg_tables
+      WHERE schemaname IN ('public', 'auth', 'storage')
+        AND NOT (schemaname = 'auth' AND tablename = 'schema_migrations')
+        AND NOT (schemaname = 'storage' AND tablename = 'migrations')
+        AND has_table_privilege(current_user, format('%I.%I', schemaname, tablename), 'DELETE')
+        AND has_table_privilege(current_user, format('%I.%I', schemaname, tablename), 'INSERT');
+      `,
+    );
+    const tabelasRestauraveis = new Set(
+      saidaTabelasRestauraveis.split(/\r?\n/).map((l) => l.trim()).filter(Boolean),
+    );
     const listaFiltrada = filtrarListaRestauracaoPostgres(
       DECODER.decode(resLista.stdout),
+      tabelasRestauraveis,
     );
     const caminhoLista = `${dirTemp}/lista_restauracao.txt`;
     const caminhoDadosSql = `${dirTemp}/dados_restauracao.sql`;
@@ -318,6 +334,8 @@ Deno.test("smoke E2E PQC (Postgres 17 Docker + Storage + SQLite D1 + age-keygen 
         "    WHERE schemaname IN ('public', 'auth', 'storage')",
         "      AND NOT (schemaname = 'auth' AND tablename = 'schema_migrations')",
         "      AND NOT (schemaname = 'storage' AND tablename = 'migrations')",
+        "      AND has_table_privilege(current_user, format('%I.%I', schemaname, tablename), 'DELETE')",
+        "      AND has_table_privilege(current_user, format('%I.%I', schemaname, tablename), 'INSERT')",
         "  LOOP",
         "    EXECUTE format('DELETE FROM %I.%I', r.schemaname, r.tablename);",
         "  END LOOP;",

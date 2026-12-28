@@ -46,6 +46,7 @@ const LISTAGEM_PG_VALIDA = [
   "103; 0 4 TABLE DATA public cadenas postgres",
   "104; 0 5 TABLE DATA storage migrations supabase_storage_admin",
   "105; 0 6 TABLE DATA storage buckets supabase_storage_admin",
+  "105b; 0 6 TABLE DATA storage buckets_vectors supabase_storage_admin",
   "106; 0 7 TABLE DATA supabase_migrations schema_migrations postgres",
   "107; 0 8 SEQUENCE SET supabase_migrations schema_migrations_seq postgres",
   "108; 0 9 SEQUENCE SET public interacoes_comunidade_id_seq postgres",
@@ -137,11 +138,20 @@ Deno.test("orquestrador_backups_drive: sanitiza URIs Postgres e filtra tabelas i
   const filtrada = filtrarListaRestauracaoPostgres(LISTAGEM_PG_VALIDA);
   assert(!filtrada.includes("auth schema_migrations"));
   assert(!filtrada.includes("storage migrations"));
+  assert(!filtrada.includes("storage buckets_vectors"));
   assert(!filtrada.includes("supabase_migrations"));
   assert(filtrada.includes("TABLE DATA auth users"));
   assert(filtrada.includes("TABLE DATA public perfis"));
   assert(filtrada.includes("TABLE DATA storage buckets"));
   assert(filtrada.includes("SEQUENCE SET public interacoes_comunidade_id_seq"));
+
+  const filtradaPorPermissao = filtrarListaRestauracaoPostgres(
+    LISTAGEM_PG_VALIDA,
+    new Set(["auth.users", "public.perfis"]),
+  );
+  assert(filtradaPorPermissao.includes("TABLE DATA auth users"));
+  assert(filtradaPorPermissao.includes("TABLE DATA public perfis"));
+  assert(!filtradaPorPermissao.includes("TABLE DATA storage buckets"));
 
   // executarDumpPostgres valida URL vazia, erro sanitizado no pg_dump, dump vazio e listagem incompleta
   await assertRejects(

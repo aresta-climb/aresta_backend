@@ -79,10 +79,10 @@ O orquestrador envia automaticamente `monitor_config` nos check-ins:
    age -d -i chave-backup-aresta-pq.txt supabase_pg_AAAA-MM-DD.dump.zst.age \
      | zstd -d > supabase_pg.dump
    ```
-3. Gere a lista filtrada de restauração excluindo as tabelas internas de controle de migrações (`auth.schema_migrations`, `storage.migrations`, `supabase_migrations.*`) e extraia o stream SQL de dados (ou filtre tabelas específicas com `-t` em restauração seletiva):
+3. Gere a lista filtrada de restauração excluindo as tabelas internas de controle de migrações (`auth.schema_migrations`, `storage.migrations`, `supabase_migrations.*`) e tabelas internas somente-leitura do Storage (`storage.buckets_vectors`, `storage.vector_indexes`, `storage.buckets_analytics`), e extraia o stream SQL de dados (ou filtre tabelas específicas com `-t` em restauração seletiva):
    ```bash
    pg_restore --list supabase_pg.dump \
-     | grep -Ev '\b(TABLE DATA|SEQUENCE SET) (auth schema_migrations|storage migrations|supabase_migrations [^ ]+)\b' \
+     | grep -Ev '\b(TABLE DATA|SEQUENCE SET) (auth schema_migrations|storage (migrations|buckets_vectors|vector_indexes|buckets_analytics)|supabase_migrations [^ ]+)\b' \
      > lista_restauracao.txt
 
    pg_restore --data-only --no-owner --no-privileges \
@@ -104,6 +104,8 @@ O orquestrador envia automaticamente `monitor_config` nos check-ins:
        WHERE schemaname IN ('public', 'auth', 'storage')
          AND NOT (schemaname = 'auth' AND tablename = 'schema_migrations')
          AND NOT (schemaname = 'storage' AND tablename = 'migrations')
+         AND has_table_privilege(current_user, format('%I.%I', schemaname, tablename), 'DELETE')
+         AND has_table_privilege(current_user, format('%I.%I', schemaname, tablename), 'INSERT')
      LOOP
        EXECUTE format('DELETE FROM %I.%I', r.schemaname, r.tablename);
      END LOOP;
