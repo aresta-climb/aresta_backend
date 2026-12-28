@@ -213,7 +213,6 @@ export class ClienteGithubAppFake implements InterfaceClienteGithubApp {
   public readonly consultasIssuesAbertasSentry: OpcoesListarIssuesAbertasSentry[] = [];
   private readonly agoraMsFn: () => number;
   private readonly stepsFalhosPorRunId = new Map<string, string[]>();
-  private readonly jobsFalhosPorRunId = new Map<string, string[]>();
   private readonly resultadosSincronizacaoPorSentryId = new Map<
     string,
     { issuesEncontradas: number; issuesAtualizadas: number }
@@ -229,10 +228,6 @@ export class ClienteGithubAppFake implements InterfaceClienteGithubApp {
 
   definirStepsFalhosWorkflowRun(runId: number | string, nomesSteps: string[]): void {
     this.stepsFalhosPorRunId.set(String(runId), [...nomesSteps]);
-  }
-
-  definirJobsFalhosWorkflowRun(runId: number | string, nomesJobs: string[]): void {
-    this.jobsFalhosPorRunId.set(String(runId), [...nomesJobs]);
   }
 
   definirFalhaStepsWorkflowRun(erro: string | null, statusHttp = 503): void {
@@ -534,12 +529,10 @@ export class ClienteGithubAppFake implements InterfaceClienteGithubApp {
 
     this.consultasStepsWorkflow.push({ ...opcoes });
     const steps = this.stepsFalhosPorRunId.get(String(opcoes.runId)) ?? [];
-    const jobs = this.jobsFalhosPorRunId.get(String(opcoes.runId)) ?? [];
     return {
       sucesso: true,
       statusHttp: 200,
       nomesStepsFalhos: [...steps],
-      nomesJobsFalhos: [...jobs],
     };
   }
 
@@ -630,7 +623,6 @@ export class ClienteGithubAppFake implements InterfaceClienteGithubApp {
     this.consultasStepsWorkflow.length = 0;
     this.paletasSincronizadasPorRepo.clear();
     this.consultasIssuesAbertasSentry.length = 0;
-    this.jobsFalhosPorRunId.clear();
     this.stepsFalhosPorRunId.clear();
     this.resultadosSincronizacaoPorSentryId.clear();
     this.deveFalhar = false;

@@ -55,16 +55,16 @@ O sistema SHALL criar, deduplicar e atualizar Issues no GitHub de forma serializ
 O sistema SHALL rotear notificações operacionais para três canais independentes no Discord e três tópicos correspondentes no `ntfy` (`incidentes-prod`, `bugs-pre-prod` e `comunidade-e-prs`), servindo três ícones WebP dedicados (`256x256`) pelo próprio Worker.
 
 #### Scenario: Roteamento de incidentes de produção e falhas de deploy para o Canal 1
-- **WHEN** ocorrer um erro ou crash do Sentry classificado como `producao` (seja na abertura ou ao ser promovido), um alerta de métrica/spike ou uma falha de pipeline/deploy em branches críticas (`main`, `master`, `v*`, `deploy.yml`, `monitor-release-editor.yml` / `"Monitor de Release do Editor"` em branch crítica, ou erro interno de `pr-*.yml`)
-- **THEN** o sistema SHALL entregar o alerta no canal Discord de incidentes de produção e no tópico `incidentes-prod` do `ntfy` com ícone `/icones/incidentes_prod.webp`, utilizando prioridade `5` para eventos fatais, spikes, `deploy.yml`, `monitor-release-editor.yml` (em branch crítica) e erro interno de `pr-*.yml`, e prioridade `4` para erros não-fatais de produção e demais falhas de CI/deploy
+- **WHEN** ocorrer um erro ou crash do Sentry classificado como `producao` (seja na abertura ou ao ser promovido), um alerta de métrica/spike, ou uma falha (`failure`, `timed_out` ou `startup_failure`) em um dos cinco workflows da allowlist de produção (`aresta_db/deploy.yml`, `aresta_db/monitor-release-editor.yml` em branch crítica, `aresta_backend/smoke-pos-deploy-borda.yml` em branch crítica, ou erro interno em `aresta_db/pr-db-validator.yml` ou `aresta_db/pr-integrator.yml`)
+- **THEN** o sistema SHALL entregar o alerta no canal Discord de incidentes de produção e no tópico `incidentes-prod` do `ntfy` com ícone `/icones/incidentes_prod.webp`, utilizando prioridade `5` para eventos fatais, spikes e os cinco workflows críticos da allowlist, e prioridade `4` para erros não-fatais de produção do Sentry
 
 #### Scenario: Auto-fechamento da Issue P0 do monitor de release do Editor ao retornar ao verde na main
-- **WHEN** o GitHub notificar um `workflow_run` com `conclusion === "success"` para `monitor-release-editor.yml` (ou nome `"Monitor de Release do Editor"`) na branch `main`
-- **THEN** o sistema SHALL fechar automaticamente a Issue operacional correspondente (`🚨 [FALHA DE DEPLOY/CI] Monitor de Release do Editor (main)`) comentando o link da execução bem-sucedida
+- **WHEN** o GitHub notificar um `workflow_run` com `conclusion === "success"` para `monitor-release-editor.yml` (ou `smoke-pos-deploy-borda.yml`) na branch `main`
+- **THEN** o sistema SHALL fechar automaticamente a Issue operacional correspondente (`🚨 [FALHA DE DEPLOY/CI] <Nome do Workflow> (main)`) comentando o link da execução bem-sucedida
 
 #### Scenario: Roteamento de bugs de pré-produção (Teste e Dev) para o Canal 2
-- **WHEN** ocorrer um erro ou crash do Sentry classificado como `teste` ou `dev` (sem promover uma Issue já `producao`)
-- **THEN** o sistema SHALL entregar o alerta no canal Discord de bugs pré-produção e no tópico `bugs-pre-prod` do `ntfy` com ícone `/icones/bugs_pre_prod.webp`, utilizando prioridade `3` para `teste` e prioridade `2` (push visual silencioso) para `dev`
+- **WHEN** ocorrer um erro ou crash do Sentry classificado como `teste` ou `dev` (sem promover uma Issue já `producao`), ou uma falha de CI/CD ou deploy externo fora da allowlist de produção em branch crítica (`main`, `master`, `v*`)
+- **THEN** o sistema SHALL entregar o alerta no canal Discord de bugs pré-produção e no tópico `bugs-pre-prod` do `ntfy` com ícone `/icones/bugs_pre_prod.webp`, utilizando prioridade `3` para ocorrências `teste` do Sentry e prioridade `2` (push visual silencioso) para ocorrências `dev` do Sentry e falhas de CI/CD ou deploy pré-produção
 
 #### Scenario: Roteamento de feedbacks comunitários, Pull Requests e Issues manuais para o Canal 3
 - **WHEN** o GitHub notificar a abertura ou reabertura de uma Issue sem vínculo com o Sentry (como feedbacks enviados pelo aplicativo ou Issues manuais) ou de um Pull Request
@@ -97,14 +97,18 @@ O handler `scheduled` do `aresta-alertas-worker` SHALL emitir check-ins Sentry C
 - **THEN** o cliente SHALL anexar um `AbortSignal` com timeout limitado (padrão `10 s`) à requisição para impedir que um serviço externo lento (como reinício de `ntfy`/VM) trave `processarFilaRetentativas` e aborte o check-in `ok` do gatilho `scheduled`
 
 ### Requirement: Filtragem determinística de recusas legítimas de PR pelo prefixo `[VALIDACAO_PR]`
-Para falhas nos workflows de PR do `aresta_db`, o sistema SHALL ignorar a falha somente quando a conclusão não for `startup_failure` nem `timed_out`, houver ao menos um step falho e todos iniciarem com `[VALIDACAO_PR]`. Em falha na consulta de steps ao GitHub, SHALL reportar ao Sentry, registrar o erro no alerta/Issue e abrir `P0`.
+Para falhas nos workflows críticos de PR comunitário do `aresta_db` (`pr-db-validator.yml` e `pr-integrator.yml`), o sistema SHALL ignorar a falha somente quando a conclusão for `failure`, houver ao menos um step falho e todos iniciarem com `[VALIDACAO_PR]`. Em falha na consulta de steps ao GitHub, SHALL reportar ao Sentry e abrir `P0`. O workflow `pr-code-validator.yml` do `aresta_db` SHALL ser ignorado em branches de PR.
 
 #### Scenario: Falha exclusiva em etapas com prefixo `[VALIDACAO_PR]` é ignorada
-- **WHEN** um `workflow_run` de `pr-db-validator.yml`, `pr-code-validator.yml` ou `pr-integrator.yml` concluir com `failure` e todos os steps falhos iniciarem com `[VALIDACAO_PR]` (por exemplo, `[VALIDACAO_PR] Recusa na Validação do Database` ou `[VALIDACAO_PR] Validar Declaração no Corpo do Pull Request`)
+- **WHEN** um `workflow_run` de `pr-db-validator.yml` ou `pr-integrator.yml` do `aresta_db` concluir com `failure` e todos os steps falhos iniciarem com `[VALIDACAO_PR]`
 - **THEN** o sistema SHALL classificar a ocorrência como recusa legítima de Pull Request e ignorar o evento sem abrir Issue nem notificar nenhum canal
 
+#### Scenario: Falha em `pr-code-validator.yml` do `aresta_db` em branch de PR é ignorada
+- **WHEN** um `workflow_run` de `pr-code-validator.yml` (`Validador de Código (Unit Tests)`) do `aresta_db` concluir com `failure`, `timed_out` ou `startup_failure` em uma branch de PR (como `feat/*`, `fix/*` ou `dependabot/*`)
+- **THEN** o sistema SHALL ignorar o evento sem abrir Issue nem notificar nenhum canal
+
 #### Scenario: Falha em etapa sem prefixo `[VALIDACAO_PR]`, `timed_out` ou `startup_failure` dispara alerta P0
-- **WHEN** um `workflow_run` de PR do `aresta_db` concluir com `timed_out` ou `startup_failure` (mesmo que todos os steps falhos iniciem com `[VALIDACAO_PR]`), sem steps falhos identificados, ou com ao menos um step falho sem o prefixo `[VALIDACAO_PR]` (por exemplo, `[ERRO_INTERNO_CI]`, `Checkout`, `Install dependencies` ou nome legado sem prefixo)
+- **WHEN** um `workflow_run` de `pr-db-validator.yml` ou `pr-integrator.yml` do `aresta_db` concluir com `timed_out` ou `startup_failure` (mesmo que todos os steps falhos iniciem com `[VALIDACAO_PR]`), sem steps falhos identificados, ou com ao menos um step falho sem o prefixo `[VALIDACAO_PR]`
 - **THEN** o sistema SHALL abrir ou atualizar a Issue operacional `P0` e notificar o canal `incidentes-prod` com prioridade `5`
 
 #### Scenario: Falha ao consultar steps falhos na API do GitHub reporta ao Sentry e dispara P0 com diagnóstico
@@ -176,17 +180,25 @@ O classificador determinístico de ocorrências do Sentry (`resolverRepositorioP
 - **WHEN** `resolverRepositorioPorServicoSentry` recebe `"painel-api"` ou `"aresta-painel-api"`
 - **THEN** o classificador SHALL retornar `"aresta-climb/aresta_backend"`
 
-### Requirement: Roteamento de falhas de CI pré-produção e pré-publicação de release para `bugs_pre_prod`
-O roteador de webhooks GitHub (`aresta-alertas-worker`) SHALL classificar falhas (`failure`, `timed_out` ou `startup_failure`) em branches críticas de workflows recorrentes de validação pré-produção ou exclusivamente de etapas pré-publicação em workflows de release no canal `bugs_pre_prod` (`🧪 [FALHA DE CI PRÉ-PROD]`), com auto-fechamento no retorno ao verde.
+### Requirement: Roteamento de CI/CD por allowlist de produção e padrão silencioso em `bugs_pre_prod`
+O roteador de webhooks GitHub SHALL ignorar workflows dinâmicos do Dependabot, reservar `incidentes_prod` exclusivamente para a allowlist de cinco workflows críticos e rotear todas as demais falhas de `workflow_run`, `check_run` e `status` em branches críticas (`main`, `master`, `v*`) para `bugs_pre_prod` com prioridade `ntfy` `2` e Issue operacional auto-fechável sem `origem:producao`.
 
-#### Scenario: Falha ou timeout em workflow recorrente de validação pré-produção roteia para `bugs_pre_prod`
-- **WHEN** um `workflow_run` na branch `main` de workflow de validação pré-produção (ex.: `robo-caotico-diario.yml`, `smoke-pos-build-recorrente.yml`, `smoke-docker-gcp-recorrente.yml`, `smoke-e2e-recorrente.yml` ou `auditoria-mutacao-semanal.yml`) conclui com `failure`, `timed_out` ou `startup_failure`
-- **THEN** o Worker SHALL entregar o alerta no canal `bugs_pre_prod` (prioridade `ntfy` 3) e abrir ou atualizar a Issue `🧪 [FALHA DE CI PRÉ-PROD] <Nome do Workflow> (main)` com labels `origem:teste`, `bug` e `prioridade:p2-media`
+#### Scenario: Workflow dinâmico do Dependabot na branch `main` é ignorado
+- **WHEN** o GitHub notificar um `workflow_run` com falha em `main` cujo caminho inicia com `dynamic/dependabot` ou cujo evento é `dynamic` com ator `dependabot[bot]`
+- **THEN** o sistema SHALL ignorar o evento sem abrir Issue nem notificar nenhum canal
 
-#### Scenario: Falha exclusiva em etapa pré-publicação de workflow de release roteia para `bugs_pre_prod`
-- **WHEN** `release_new_app_version.yml` ou `release-editor.yml` falha na branch `main` e todos os jobs falhos identificados pertencem exclusivamente às etapas pré-corte/pré-publicação
-- **THEN** o Worker SHALL rotear o alerta e a Issue para `bugs_pre_prod` (`🧪 [FALHA DE CI PRÉ-PROD]`), preservando `incidentes_prod` quando houver falha em etapas de corte/publicação ou indisponibilidade na consulta de jobs
+#### Scenario: Falha no `smoke-pos-deploy-borda.yml` na `main` dispara incidente de produção P0
+- **WHEN** `smoke-pos-deploy-borda.yml` (`Smoke Sintético Pós-Deploy na Borda (Read-Only)`) no repositório `aresta-climb/aresta_backend` concluir com `failure`, `timed_out` ou `startup_failure` em `main`, `master` ou tag `v*`
+- **THEN** o sistema SHALL notificar `incidentes_prod` com prioridade `5` e abrir ou atualizar a Issue `🚨 [FALHA DE DEPLOY/CI] Smoke Sintético Pós-Deploy na Borda (Read-Only) (<branch>)` com labels `origem:producao`, `emergencia` e `prioridade:p0-critica`
 
-#### Scenario: Retorno ao verde fecha automaticamente a Issue de CI pré-produção
-- **WHEN** o mesmo workflow de validação pré-produção ou release concluir com `success` na branch `main`
-- **THEN** o Worker SHALL encerrar automaticamente a Issue aberta com título `🧪 [FALHA DE CI PRÉ-PROD] <Nome do Workflow> (main)` comentando o link da execução bem-sucedida
+#### Scenario: Falha em pipeline de release ou workflow geral em branch crítica roteia para `bugs_pre_prod` silencioso
+- **WHEN** qualquer `workflow_run` fora da allowlist de produção e fora do Dependabot (incluindo `Unified App Release`, `Lançamento Editor Aresta`, `build_android.yml`, `deploy-functions.yml`, `deploy-gcp.yml`, `pr-approve.yml` e workflows recorrentes de pré-produção) concluir com `failure`, `timed_out` ou `startup_failure` em `main`, `master` ou tag `v*`
+- **THEN** o sistema SHALL entregar o alerta em `bugs_pre_prod` com prioridade `ntfy` `2` (silencioso) e abrir ou atualizar a Issue deduplicada `🧪 [FALHA DE CI PRÉ-PROD] <Nome do Workflow> (<branch>)` com labels `origem:teste`, `bug` e `prioridade:p2-media`
+
+#### Scenario: Falha externa de `check_run` (Cloudflare) ou `status` (Vercel) em branch crítica roteia para `bugs_pre_prod` silencioso
+- **WHEN** ocorrer falha de `check_run` externo (`app.slug !== "github-actions"`) ou `status` (`failure`/`error`, não cancelado) em `main`, `master` ou tag `v*`
+- **THEN** o sistema SHALL entregar o alerta em `bugs_pre_prod` com prioridade `ntfy` `2` (silencioso) e abrir ou atualizar a Issue deduplicada `🧪 [FALHA DE DEPLOY PRÉ-PROD] <Serviço/Provedor> (<branch>)` com labels `origem:teste`, `bug` e `prioridade:p2-media`
+
+#### Scenario: Retorno ao verde em `workflow_run` ou `check_run` fecha automaticamente a Issue pré-produção
+- **WHEN** um `workflow_run` ou `check_run` externo em branch crítica concluir com `success`
+- **THEN** o sistema SHALL encerrar automaticamente a Issue aberta correspondente (`🧪 [FALHA DE CI PRÉ-PROD] <Nome do Workflow> (<branch>)` ou `🧪 [FALHA DE DEPLOY PRÉ-PROD] <Nome do Check> (<branch>)`, além de eventuais títulos legados), comentando o link da execução bem-sucedida
