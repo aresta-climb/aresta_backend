@@ -328,6 +328,14 @@ export class ClienteDiscordHttp implements InterfaceClienteDiscord {
   }
 }
 
+function removerBarrasFinais(texto: string): string {
+  let fim = texto.length;
+  while (fim > 0 && texto.charCodeAt(fim - 1) === 47) {
+    fim -= 1;
+  }
+  return texto.slice(0, fim);
+}
+
 /**
  * Implementação HTTP real do cliente `ntfy` (`POST <urlBase>`).
  */
@@ -342,7 +350,7 @@ export class ClienteNtfyHttp implements InterfaceClienteNtfy {
   }
 
   async enviarNotificacaoPush(opcoes: OpcoesEnvioNtfy): Promise<ResultadoEnvioNtfy> {
-    const url = opcoes.urlBase.replace(/\/+$/, "");
+    const url = removerBarrasFinais(opcoes.urlBase);
 
     try {
       const cabecalhos: Record<string, string> = {
@@ -411,7 +419,7 @@ export class ClienteWahaHttp implements InterfaceClienteWaha {
   }
 
   async enviarMensagemGrupo(opcoes: OpcoesEnvioWaha): Promise<ResultadoEnvioWaha> {
-    const baseLimpa = opcoes.urlBase.replace(/\/+$/, "");
+    const baseLimpa = removerBarrasFinais(opcoes.urlBase);
     const url = `${baseLimpa}/api/sendText`;
 
     try {
@@ -3335,7 +3343,7 @@ export interface ContextoExecucaoAlertas {
  * no canal adequado (`incidentes_prod` para borda, `bugs_pre_prod` para pré-prod) caso algum
  * workflow esteja desativado ou sem execução concluída dentro da janela máxima esperada.
  */
-export async function auditarWorkflowsRecorrentes(
+async function auditarWorkflowsRecorrentes(
   env: AmbienteAlertas,
 ): Promise<{ verificados: number; anomaliasDetectadas: number }> {
   const clienteGithub = obterClienteGithubApp(env);
