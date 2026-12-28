@@ -1376,10 +1376,23 @@ export class ClienteGithubAppHttp implements InterfaceClienteGithubApp {
       }
 
       const dadosJobs = (await resJobs.json()) as {
-        jobs?: Array<{ steps?: Array<{ name?: string; conclusion?: string }> }>;
+        jobs?: Array<{
+          name?: string;
+          conclusion?: string;
+          steps?: Array<{ name?: string; conclusion?: string }>;
+        }>;
       };
       const nomesStepsFalhos: string[] = [];
+      const nomesJobsFalhos: string[] = [];
       for (const job of dadosJobs.jobs ?? []) {
+        if (
+          (job.conclusion === "failure" ||
+            job.conclusion === "timed_out" ||
+            job.conclusion === "cancelled") &&
+          job.name
+        ) {
+          nomesJobsFalhos.push(job.name);
+        }
         for (const step of job.steps ?? []) {
           if (
             (step.conclusion === "failure" ||
@@ -1396,6 +1409,7 @@ export class ClienteGithubAppHttp implements InterfaceClienteGithubApp {
         sucesso: true,
         statusHttp: resJobs.status,
         nomesStepsFalhos,
+        nomesJobsFalhos,
       };
     } catch (erro: unknown) {
       const msg = erro instanceof Error ? erro.message : String(erro);
@@ -1680,6 +1694,76 @@ function ehWorkflowPrArestaDb(
   );
 }
 
+/**
+ * Identifica workflows recorrentes de validação pré-produção (Robô Caótico, Smoke pré-release,
+ * Smoke Docker GCP recorrente, Smoke E2E recorrente e Auditoria de Mutation Testing) cujas falhas
+ * pertencem ao canal `bugs_pre_prod` e nunca devem disparar alarme de produção.
+ */
+function ehWorkflowValidacaoPreProd(
+  caminhoWorkflow: string,
+  nomeWorkflow: string,
+): boolean {
+  const caminho = caminhoWorkflow.toLowerCase();
+  const nome = nomeWorkflow.toLowerCase();
+  if (
+    /(robo-caotico|caos-recorrente|smoke-pos-build|smoke-docker-gcp-recorrente|smoke-e2e-recorrente|auditoria-mutacao).*\.ya?ml$/
+      .test(caminho)
+  ) {
+    return true;
+  }
+  return (
+    nome.includes("robô caótico") ||
+    nome.includes("robo caotico") ||
+    nome.includes("smoke pós-build") ||
+    nome.includes("smoke pos-build") ||
+    nome.includes("smoke docker gcp") ||
+    nome.includes("smoke e2e recorrente") ||
+    nome.includes("mutation testing")
+  );
+}
+
+/**
+ * Identifica os pipelines unificados de release de aplicativos móveis e do Editor Desktop.
+ */
+function ehWorkflowReleaseAppOuEditor(
+  caminhoWorkflow: string,
+  nomeWorkflow: string,
+): boolean {
+  const caminho = caminhoWorkflow.toLowerCase();
+  return (
+    caminho.endsWith("/release_new_app_version.yml") ||
+    caminho === "release_new_app_version.yml" ||
+    caminho.endsWith("/release-editor.yml") ||
+    caminho === "release-editor.yml" ||
+    nomeWorkflow === "Unified App Release" ||
+    nomeWorkflow === "Lançamento Editor Aresta"
+  );
+}
+
+/**
+ * Verifica se o nome de um job falho em workflow de release representa exclusivamente etapa
+ * pré-corte/pré-publicação (validação de testes, Robô Caótico ou Build+Smoke pré-corte).
+ */
+function ehJobPrePublicacaoRelease(nomeJob: string): boolean {
+  const normalizado = nomeJob.toLowerCase();
+  if (
+    normalizado.includes("cortar") ||
+    normalizado.includes("publicar") ||
+    normalizado.includes("submeter") ||
+    normalizado.includes("submit") ||
+    normalizado.includes("deploy")
+  ) {
+    return false;
+  }
+  return (
+    normalizado.includes("preparar versão") ||
+    normalizado.includes("prepare_release") ||
+    normalizado.includes("smoke") ||
+    normalizado.includes("caótico") ||
+    normalizado.includes("caotico")
+  );
+}
+
 function obterFilaRetentativas(env: AmbienteAlertas): InterfaceFilaRetentativas | null {
   if (env.filaRetentativas) {
     return env.filaRetentativas;
@@ -1760,14 +1844,27 @@ async function classificarWebhookGithub(
       branch,
     );
     const ehPrDb = ehWorkflowPrArestaDb(repositorio, nomeWorkflow, caminhoWorkflow);
+    const ehValidacaoPreProd =
+      ehWorkflowValidacaoPreProd(caminhoWorkflow, nomeWorkflow) &&
+      ehBranchProducaoOuRelease(branch);
+    const ehReleaseAppOuEditor =
+      ehWorkflowReleaseAppOuEditor(caminhoWorkflow, nomeWorkflow) &&
+      ehBranchProducaoOuRelease(branch);
     const ehFalhaGeralBranchCritica =
       conclusao === "failure" && ehBranchProducaoOuRelease(branch);
 
-    if (!ehCriticoDb && !ehPrDb && !ehFalhaGeralBranchCritica) {
+    if (
+      !ehCriticoDb &&
+      !ehPrDb &&
+      !ehValidacaoPreProd &&
+      !ehReleaseAppOuEditor &&
+      !ehFalhaGeralBranchCritica
+    ) {
       return null;
     }
 
     let nomesStepsFalhos: string[] = [];
+    let nomesJobsFalhos: string[] = [];
     let erroConsultaSteps = "";
     const clienteGithub = obterClienteGithubApp(env);
     const runId = execucao?.id;
@@ -1782,6 +1879,7 @@ async function classificarWebhookGithub(
       });
       if (resSteps.sucesso) {
         nomesStepsFalhos = resSteps.nomesStepsFalhos;
+        nomesJobsFalhos = resSteps.nomesJobsFalhos ?? [];
       } else {
         erroConsultaSteps = resSteps.erro || `HTTP ${resSteps.statusHttp}`;
         await relatarErroSentry(
@@ -1840,16 +1938,23 @@ async function classificarWebhookGithub(
       }
     }
 
+    const ehFalhaPrePublicacaoRelease =
+      ehReleaseAppOuEditor &&
+      nomesJobsFalhos.length > 0 &&
+      nomesJobsFalhos.every((nomeJob) => ehJobPrePublicacaoRelease(nomeJob));
+    const ehPreProdCi = ehValidacaoPreProd || ehFalhaPrePublicacaoRelease;
     const ehCriticoP0 = ehCriticoDb || ehPrDb;
     const prefixoTitulo = ehCriticoDb
       ? "🚨 [FALHA DE DEPLOY/CI]"
       : ehPrDb
         ? "🚨 [ERRO NO WORKFLOW DE PR]"
-        : "🔴 [FALHA DE CI/CD]";
+        : ehPreProdCi
+          ? "🧪 [FALHA DE CI PRÉ-PROD]"
+          : "🔴 [FALHA DE CI/CD]";
 
     return {
-      categoria: "incidentes_prod",
-      prioridadeNtfy: ehCriticoP0 ? 5 : 4,
+      categoria: ehPreProdCi ? "bugs_pre_prod" : "incidentes_prod",
+      prioridadeNtfy: ehCriticoP0 ? 5 : ehPreProdCi ? 3 : 4,
       assuntoFallback: `[CONTINGÊNCIA ALERTA] ${prefixoTitulo} ${nomeWorkflow} em ${repositorio}`,
       urlOrigem: urlRun || undefined,
       texto: [
@@ -1878,7 +1983,9 @@ async function classificarWebhookGithub(
         ].join("\n"),
         labels: ehCriticoP0
           ? ["origem:producao", "emergencia", "prioridade:p0-critica"]
-          : ["origem:producao", "bug", "prioridade:p1-alta"],
+          : ehPreProdCi
+            ? ["origem:teste", "bug", "prioridade:p2-media"]
+            : ["origem:producao", "bug", "prioridade:p1-alta"],
       },
     };
   }
@@ -2942,6 +3049,7 @@ export async function processarRequisicaoAlertas(
           titulosParaFechar = [
             `🔴 [FALHA DE CI/CD] ${nomeWorkflow} (${branch})`,
             `🚨 [FALHA DE DEPLOY/CI] ${nomeWorkflow} (${branch})`,
+            `🧪 [FALHA DE CI PRÉ-PROD] ${nomeWorkflow} (${branch})`,
             `🐛 [FALHA DE CI/CD] ${nomeWorkflow} (${branch})`,
           ];
           comentarioResolucao =

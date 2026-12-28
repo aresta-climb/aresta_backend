@@ -36,6 +36,8 @@ export interface OpcoesCliAuditorMutacao {
   alvos?: readonly AlvoMutacaoBackend[];
   avaliarAlvo?: (alvo: AlvoMutacaoBackend) => Promise<ResultadoMutacaoAlvo>;
   imprimir?: (mensagem: string) => void;
+  existeArquivo?: (caminhoRelativo: string) => boolean;
+  listarArquivosModificadosGit?: (baseSha: string) => Promise<string[]>;
 }
 
 export const ALVOS_MUTACAO_CRITICOS: readonly AlvoMutacaoBackend[] = [
@@ -326,6 +328,87 @@ export function formatarRelatorioMutacao(
 }
 
 /**
+ * Resolve arquivos-fonte TypeScript modificados em alvos de mutação com teste espelhado 1:1,
+ * excluindo testes, fakes, declarações `.d.ts`, submódulos e arquivos já presentes em `alvosJaIncluidos`.
+ */
+export function resolverAlvosModificados(
+  caminhosModificados: readonly string[],
+  existeArquivo: (caminhoRelativo: string) => boolean,
+  alvosJaIncluidos: readonly AlvoMutacaoBackend[] = ALVOS_MUTACAO_CRITICOS,
+): AlvoMutacaoBackend[] {
+  const fontesIncluidas = new Set<string>(alvosJaIncluidos.map((a) => a.arquivoFonte));
+  const resolvidos: AlvoMutacaoBackend[] = [];
+
+  for (const caminhoBruto of caminhosModificados) {
+    const caminho = caminhoBruto.trim().replaceAll("\\", "/").replace(/^\.\//, "");
+    if (
+      !caminho.endsWith(".ts") ||
+      caminho.endsWith("_test.ts") ||
+      caminho.endsWith(".test.ts") ||
+      caminho.endsWith("_fake.ts") ||
+      caminho.endsWith(".d.ts") ||
+      caminho.startsWith("aresta_api/") ||
+      fontesIncluidas.has(caminho)
+    ) {
+      continue;
+    }
+
+    const candidatosTeste: string[] = [];
+    const matchWorker = caminho.match(/^(cloudflare\/[^/]+)\/src\/(.+)\.ts$/);
+    if (matchWorker) {
+      const [, dirWorker, nomeRel] = matchWorker;
+      candidatosTeste.push(
+        `${dirWorker}/test/${nomeRel}.test.ts`,
+        `${dirWorker}/test/${nomeRel}_test.ts`,
+      );
+    } else if (
+      caminho.startsWith("supabase/functions/") ||
+      caminho.startsWith("gcp/vm-servicos/") ||
+      caminho.startsWith("scripts/datalake/")
+    ) {
+      candidatosTeste.push(caminho.replace(/\.ts$/, "_test.ts"));
+    }
+
+    const testeEncontrado = candidatosTeste.find((c) => existeArquivo(c));
+    if (testeEncontrado) {
+      fontesIncluidas.add(caminho);
+      resolvidos.push({ arquivoFonte: caminho, arquivoTeste: testeEncontrado });
+    }
+  }
+
+  return resolvidos;
+}
+
+function existeArquivoNoDisco(raizRepositorio: string, caminhoRelativo: string): boolean {
+  try {
+    return Deno.statSync(`${raizRepositorio}/${caminhoRelativo}`).isFile;
+  } catch {
+    return false;
+  }
+}
+
+async function listarModificadosGitPadrao(
+  raizRepositorio: string,
+  baseSha: string,
+): Promise<string[]> {
+  const cmd = new Deno.Command("git", {
+    args: ["diff", "--name-only", `${baseSha}...HEAD`],
+    cwd: raizRepositorio,
+    stdout: "piped",
+    stderr: "piped",
+  });
+  const saida = await cmd.output();
+  if (!saida.success) {
+    return [];
+  }
+  return new TextDecoder()
+    .decode(saida.stdout)
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0);
+}
+
+/**
  * Orquestra a CLI de Mutation Testing retornando `0` (aprovado) ou `1` (reprovado).
  */
 export async function executarCliAuditorMutacao(
@@ -334,17 +417,38 @@ export async function executarCliAuditorMutacao(
 ): Promise<number> {
   let minScore = 80;
   let filtroAlvo = "";
+  let baseSha = "";
+  const arquivosModificadosCli: string[] = [];
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--min-score" && args[i + 1]) {
       minScore = Number(args[++i]);
     } else if (args[i] === "--alvo" && args[i + 1]) {
       filtroAlvo = args[++i];
+    } else if (args[i] === "--base-sha" && args[i + 1]) {
+      baseSha = args[++i].trim();
+    } else if (args[i] === "--arquivos-modificados" && args[i + 1]) {
+      for (const item of args[++i].split(",")) {
+        if (item.trim()) arquivosModificadosCli.push(item.trim());
+      }
     }
   }
 
   const imprimir = opcoes.imprimir ?? ((m: string) => console.log(m));
   const raizRepositorio = Deno.cwd().replaceAll("\\", "/");
-  const alvosBase = opcoes.alvos ?? ALVOS_MUTACAO_CRITICOS;
+  const existeArquivo = opcoes.existeArquivo ??
+    ((caminho: string) => existeArquivoNoDisco(raizRepositorio, caminho));
+  const alvosBase = [...(opcoes.alvos ?? ALVOS_MUTACAO_CRITICOS)];
+
+  const modificados = [...arquivosModificadosCli];
+  if (baseSha) {
+    const listarGit = opcoes.listarArquivosModificadosGit ??
+      ((sha: string) => listarModificadosGitPadrao(raizRepositorio, sha));
+    modificados.push(...(await listarGit(baseSha)));
+  }
+  if (modificados.length > 0) {
+    alvosBase.push(...resolverAlvosModificados(modificados, existeArquivo, alvosBase));
+  }
+
   const alvos = filtroAlvo
     ? alvosBase.filter((a) => a.arquivoFonte.includes(filtroAlvo))
     : alvosBase;

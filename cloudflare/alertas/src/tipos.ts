@@ -332,6 +332,7 @@ export interface ResultadoObterStepsWorkflowGithub {
   sucesso: boolean;
   statusHttp: number;
   nomesStepsFalhos: string[];
+  nomesJobsFalhos?: string[];
   erro?: string;
 }
 
