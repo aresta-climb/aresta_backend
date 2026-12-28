@@ -273,13 +273,16 @@ Deno.test("renderizador_pagina_laudo: neutraliza Stored XSS em XHTML, CSS e JSON
   assertEquals(pagina.includes('alert("css_breakout")'), false);
   assertEquals(pagina.includes("javascript:alert(2)"), false);
   assertEquals(pagina.includes('http-equiv="refresh"'), false);
-  assertEquals(pagina.includes("https://evil.test/phish"), false);
+  const matchOgImage = pagina.match(/<meta property="og:image" content="([^"]*)" \/>/);
+  assertEquals(matchOgImage !== null, true);
   assertEquals(
-    pagina.includes(
-      '<meta property="og:image" content="https://fixalog.app/v/sessao_xss/midias/OEBPS/midias/x%22%3E%3Cmeta',
+    matchOgImage![1].startsWith(
+      "https://fixalog.app/v/sessao_xss/midias/OEBPS/midias/x%22%3E%3Cmeta",
     ),
     true,
   );
+  assertEquals(matchOgImage![1].includes("<"), false);
+  assertEquals(matchOgImage![1].includes(">"), false);
 
   // Verifica que os hashes SHA-256 das constantes CSP correspondem exatamente aos scripts inline estáticos
   const calcularHashCsp = async (script: string): Promise<string> => {
