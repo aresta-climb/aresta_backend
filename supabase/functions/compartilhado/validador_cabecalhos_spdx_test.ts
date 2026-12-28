@@ -205,6 +205,13 @@ Deno.test("validador_cabecalhos_spdx: escopo scripts/datalake possui cabecalho S
   assertEquals(semSpdx, []);
 });
 
+Deno.test("validador_cabecalhos_spdx: escopo scripts/migracoes possui cabecalho SPDX MPL-2.0", async () => {
+  const semSpdx = await validarCabecalhosSpdxRepositorio(
+    `${RAIZ_REPOSITORIO}/scripts/migracoes`,
+  );
+  assertEquals(semSpdx, []);
+});
+
 Deno.test("validador_cabecalhos_spdx: workflows camada fria PEA-0040 usam actions pinadas por SHA, concurrency compartilhado e RES_DATALAKE no PR validator", async () => {
   const wfDrive = await Deno.readTextFile(
     `${RAIZ_REPOSITORIO}/.github/workflows/arquivar-datalake-google-drive.yml`,
@@ -239,12 +246,15 @@ Deno.test("validador_cabecalhos_spdx: workflows camada fria PEA-0040 usam action
   assertStringIncludes(wfPr, "RES_LINT");
   assertStringIncludes(wfPr, "testar-datalake-arquivo-frio");
   assertStringIncludes(wfPr, "RES_DATALAKE");
+  assertStringIncludes(wfPr, "testar-migracoes-r2");
+  assertStringIncludes(wfPr, "RES_MIGRACOES");
   assertStringIncludes(wfPr, '[ "$RES_GOV" != "success" ]');
   assertStringIncludes(wfPr, '[ "$RES_LINT" != "success" ]');
   assertStringIncludes(wfPr, '[ "$RES_FN" != "success" ]');
   assertStringIncludes(wfPr, '[ "$RES_WK" != "success" ]');
   assertStringIncludes(wfPr, '[ "$RES_GCP" != "success" ]');
   assertStringIncludes(wfPr, '[ "$RES_DATALAKE" != "success" ]');
+  assertStringIncludes(wfPr, '[ "$RES_MIGRACOES" != "success" ]');
   assertStringIncludes(wfPr, '[ "$RES_SMOKE" != "success" ]');
 });
 

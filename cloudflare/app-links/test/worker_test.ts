@@ -281,7 +281,11 @@ Deno.test("worker app-links: serve /.well-known/*, /robots.txt e /favicon.* com 
   assertStringIncludes(textoRobotsArestaCc, "User-agent: *");
   assertStringIncludes(textoRobotsArestaCc, "Disallow: /cdn-cgi/");
 
-  for (const hostInterno of ["waha.arestaclimb.com", "ntfy.arestaclimb.com"]) {
+  for (const hostInterno of [
+    "waha.arestaclimb.com",
+    "ntfy.arestaclimb.com",
+    "perfil.arestaclimb.com",
+  ]) {
     const resInterno = await processarRequisicao(
       new Request(`https://${hostInterno}/robots.txt`)
     );
@@ -305,7 +309,7 @@ Deno.test("worker app-links: serve /.well-known/*, /robots.txt e /favicon.* com 
   const textoServingRobots = await resServingRobots.text();
   assertStringIncludes(textoServingRobots, "Disallow: /$");
   assertStringIncludes(textoServingRobots, "Disallow: /cdn-cgi/");
-  assertStringIncludes(textoServingRobots, "Disallow: /perfil/");
+  assertEquals(textoServingRobots.includes("Disallow: /perfil/"), false);
   assertStringIncludes(textoServingRobots, "Disallow: /*.binarypb$");
   assertStringIncludes(textoServingRobots, "Allow: /\n");
 
@@ -969,7 +973,7 @@ Deno.test("worker vitrine: POST /croquis/purgar-cache autentica Bearer token, va
   assertEquals(resFalhaPurga.status, 500);
 });
 
-Deno.test("worker app-links: roteia PUT e DELETE de /api/v1/perfil/midia* para o bucket R2 aresta-serving", async () => {
+Deno.test("worker app-links: roteia PUT e DELETE de /api/v1/perfil/midia* apenas em perfil.arestaclimb.com para PERFIL_BUCKET e recusa hosts irmãos", async () => {
   const bucket = new BucketR2MidiaFake();
   const verificador = new VerificadorPerfilSupabaseFake();
   verificador.registrarSessao("jwt-perfil-1", "hv7YWgTBQGyWOX");
@@ -978,22 +982,53 @@ Deno.test("worker app-links: roteia PUT e DELETE de /api/v1/perfil/midia* para o
     0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x20,
   ]);
 
+  // Hosts fora de perfil.arestaclimb.com não podem alcançar PERFIL_BUCKET
+  for (const hostNaoAutorizado of [
+    "serving.arestaclimb.com",
+    "aresta.cc",
+    "www.arestaclimb.com",
+  ]) {
+    const resPutRecusado = await processarRequisicao(
+      new Request(`https://${hostNaoAutorizado}/api/v1/perfil/midia/avatar.webp`, {
+        method: "PUT",
+        headers: { Authorization: "Bearer jwt-perfil-1" },
+        body: webp,
+      }),
+      { PERFIL_BUCKET: bucket, verificadorPerfil: verificador },
+    );
+    assertEquals(resPutRecusado.status, 405);
+
+    const resDelRecusado = await processarRequisicao(
+      new Request(`https://${hostNaoAutorizado}/api/v1/perfil/midia`, {
+        method: "DELETE",
+        headers: { Authorization: "Bearer jwt-perfil-1" },
+      }),
+      { PERFIL_BUCKET: bucket, verificadorPerfil: verificador },
+    );
+    assertEquals(resDelRecusado.status, 405);
+  }
+  assertEquals(bucket.obterRegistro("hv7YWgTBQGyWOX/avatar.webp"), undefined);
+
   const resPut = await processarRequisicao(
-    new Request("https://serving.arestaclimb.com/api/v1/perfil/midia/avatar.webp", {
+    new Request("https://perfil.arestaclimb.com/api/v1/perfil/midia/avatar.webp", {
       method: "PUT",
       headers: { Authorization: "Bearer jwt-perfil-1" },
       body: webp,
     }),
-    { SERVING_BUCKET: bucket, verificadorPerfil: verificador },
+    { PERFIL_BUCKET: bucket, verificadorPerfil: verificador },
   );
   assertEquals(resPut.status, 200);
+  assertEquals(
+    bucket.obterRegistro("hv7YWgTBQGyWOX/avatar.webp")?.httpMetadata?.contentType,
+    "image/webp",
+  );
 
   const resDel = await processarRequisicao(
-    new Request("https://serving.arestaclimb.com/api/v1/perfil/midia", {
+    new Request("https://perfil.arestaclimb.com/api/v1/perfil/midia", {
       method: "DELETE",
       headers: { Authorization: "Bearer jwt-perfil-1" },
     }),
-    { SERVING_BUCKET: bucket, verificadorPerfil: verificador },
+    { PERFIL_BUCKET: bucket, verificadorPerfil: verificador },
   );
   assertEquals(resDel.status, 200);
   assertEquals((await resDel.json()).arquivos_removidos, 1);

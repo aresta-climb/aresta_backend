@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import {
-  PREFIXO_PASTA_MIDIA_PERFIL,
   construirPrefixoR2MidiaPerfil,
 } from "../../../aresta_api/openapi/generated/ts/identidade_perfil.ts";
 import type { RespostaRemocaoMidiaPerfil } from "../../../aresta_api/openapi/generated/ts/midia_perfil.ts";
@@ -14,7 +13,7 @@ const SERVICO_S3 = "s3";
 const SHA256_PAYLOAD_VAZIO =
   "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
-export const BUCKET_SERVING_PADRAO = "aresta-serving";
+export const BUCKET_PERFIL_PADRAO = "aresta-perfil";
 export const TIMEOUT_MIDIA_R2_PADRAO_MS = 15_000;
 
 export interface InterfaceClienteMidiaR2 {
@@ -154,8 +153,8 @@ export function analisarRespostaListObjectsV2Xml(
 
 /**
  * Cliente S3 privado (AWS Signature Version 4 via Web Crypto API nativa) para remoção
- * de mídias de perfil em `perfil/{autor_id_publico}/` e verificação somente-leitura de
- * saúde diretamente no bucket Cloudflare R2 `aresta-serving`, sem expor rotas `/admin`
+ * de mídias de perfil em `{autor_id_publico}/` e verificação somente-leitura de
+ * saúde diretamente no bucket Cloudflare R2 dedicado `aresta-perfil`, sem expor rotas `/admin`
  * públicas em Cloudflare Workers.
  */
 export class ClienteMidiaR2SigV4 implements InterfaceClienteMidiaR2 {
@@ -173,11 +172,11 @@ export class ClienteMidiaR2SigV4 implements InterfaceClienteMidiaR2 {
     const accountId = opcoes.accountId.trim();
     const accessKeyId = opcoes.accessKeyId.trim();
     const secretAccessKey = opcoes.secretAccessKey.trim();
-    const bucket = (opcoes.bucket ?? BUCKET_SERVING_PADRAO).trim();
+    const bucket = (opcoes.bucket ?? BUCKET_PERFIL_PADRAO).trim();
 
     if (!accountId || !accessKeyId || !secretAccessKey || !bucket) {
       throw new Error(
-        "Credenciais R2 incompletas: R2_SERVING_ACCOUNT_ID, R2_SERVING_ACCESS_KEY_ID, R2_SERVING_SECRET_ACCESS_KEY e R2_BUCKET_SERVING são obrigatórios.",
+        "Credenciais R2 incompletas: R2_PERFIL_ACCOUNT_ID, R2_PERFIL_ACCESS_KEY_ID, R2_PERFIL_SECRET_ACCESS_KEY e R2_BUCKET_PERFIL são obrigatórios.",
       );
     }
 
@@ -286,8 +285,10 @@ export class ClienteMidiaR2SigV4 implements InterfaceClienteMidiaR2 {
   ): Promise<ResultadoListagemXmlS3> {
     const parametros: Array<[string, string]> = [
       ["list-type", "2"],
-      ["prefix", prefixo],
     ];
+    if (prefixo.length > 0) {
+      parametros.push(["prefix", prefixo]);
+    }
     if (opcoes.continuationToken !== undefined) {
       parametros.push(["continuation-token", opcoes.continuationToken]);
     }
@@ -302,8 +303,9 @@ export class ClienteMidiaR2SigV4 implements InterfaceClienteMidiaR2 {
     });
     if (!resposta.ok) {
       const corpoErro = await resposta.text();
+      const alvo = prefixo.length > 0 ? `${this.bucket}/${prefixo}` : this.bucket;
       throw new Error(
-        `ListObjectsV2 R2 (${this.bucket}/${prefixo}) falhou: HTTP ${resposta.status} ${corpoErro}`,
+        `ListObjectsV2 R2 (${alvo}) falhou: HTTP ${resposta.status} ${corpoErro}`,
       );
     }
     const xml = await resposta.text();
@@ -337,7 +339,7 @@ export class ClienteMidiaR2SigV4 implements InterfaceClienteMidiaR2 {
         continuationToken,
       });
       for (const chave of pagina.chaves) {
-        // Defesa em profundidade: jamais remove objeto fora de `perfil/{autor_id_publico}/`
+        // Defesa em profundidade: jamais remove objeto fora de `{autor_id_publico}/`
         if (!chave.startsWith(prefixo)) {
           throw new Error(
             `Chave S3 inesperada fora do prefixo autorizado (${prefixo}): ${chave}`,
@@ -359,7 +361,7 @@ export class ClienteMidiaR2SigV4 implements InterfaceClienteMidiaR2 {
   }
 
   public async verificarSaude(): Promise<void> {
-    await this.listarObjetosPorPrefixo(`${PREFIXO_PASTA_MIDIA_PERFIL}/`, {
+    await this.listarObjetosPorPrefixo("", {
       maxKeys: 1,
     });
   }

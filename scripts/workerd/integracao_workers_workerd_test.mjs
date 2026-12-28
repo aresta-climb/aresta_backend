@@ -172,7 +172,7 @@ describe("Integração Real em Workerd/Miniflare — 8 Cloudflare Workers", () =
     async () => {
       const instancia = await iniciarWorkerEmWorkerd("app-links", {
         d1Databases: ["DB"],
-        r2Buckets: ["SERVING_BUCKET"],
+        r2Buckets: ["PERFIL_BUCKET"],
         bindings: {
           SUPABASE_URL: "https://yzkhiaoqtxvvcyyuwmqg.supabase.co",
           SUPABASE_PUBLISHABLE_KEY: "sb_publishable_teste_workerd",
@@ -233,6 +233,22 @@ describe("Integração Real em Workerd/Miniflare — 8 Cloudflare Workers", () =
         );
         assert.match(await resRobotsWaha.text(), /Disallow:\s*\//);
 
+        const resRobotsPerfil = await instancia.mf.dispatchFetch(
+          "https://perfil.arestaclimb.com/robots.txt",
+        );
+        assert.equal(resRobotsPerfil.status, 200);
+        assert.equal(
+          resRobotsPerfil.headers.get("x-robots-tag"),
+          "noindex, nofollow",
+        );
+        assert.equal(await resRobotsPerfil.text(), "User-agent: *\nDisallow: /\n");
+
+        const resRobotsServing = await instancia.mf.dispatchFetch(
+          "https://serving.arestaclimb.com/robots.txt",
+        );
+        assert.equal(resRobotsServing.status, 200);
+        assert.equal((await resRobotsServing.text()).includes("Disallow: /perfil/"), false);
+
         const resIndice = await instancia.mf.dispatchFetch(
           "https://arestaclimb.com/croquis/busca.json",
         );
@@ -243,8 +259,14 @@ describe("Integração Real em Workerd/Miniflare — 8 Cloudflare Workers", () =
           "Índice de busca deve retornar entidade consultada no D1 real",
         );
 
-        const resMidiaSemAuth = await instancia.mf.dispatchFetch(
+        const resMidiaHostInvalido = await instancia.mf.dispatchFetch(
           "https://serving.arestaclimb.com/api/v1/perfil/midia/avatar.webp",
+          { method: "PUT", body: new Uint8Array([1, 2, 3]) },
+        );
+        assert.equal(resMidiaHostInvalido.status, 405);
+
+        const resMidiaSemAuth = await instancia.mf.dispatchFetch(
+          "https://perfil.arestaclimb.com/api/v1/perfil/midia/avatar.webp",
           { method: "PUT", body: new Uint8Array([1, 2, 3]) },
         );
         assert.equal(resMidiaSemAuth.status, 401);

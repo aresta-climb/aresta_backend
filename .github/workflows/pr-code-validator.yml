@@ -36,7 +36,8 @@ jobs:
             cloudflare/*/src \
             cloudflare/*/test \
             gcp \
-            scripts/datalake
+            scripts/datalake \
+            scripts/migracoes
 
   testar-supabase-functions:
     name: Testar Edge Functions e Migrações (${{ matrix.function }})
@@ -93,7 +94,8 @@ jobs:
             --critico validador_escopo_arquivos.ts:100 \
             --critico validador_regras_branch.ts:100 \
             --critico analisador_pkt_line.ts:100 \
-            --critico validador_cobertura_lcov.ts:98
+            --critico validador_cobertura_lcov.ts:98 \
+            --critico cliente_midia_r2_sigv4.ts:100
 
   testar-cloudflare-workers:
     name: Testar Cloudflare Worker (${{ matrix.worker }})
@@ -162,7 +164,8 @@ jobs:
             --critico verificador_assinatura_laudo.ts:86 \
             --critico validador_jwt.ts:100 \
             --critico autenticacao_proxy.ts:100 \
-            --critico seguranca.ts:100
+            --critico seguranca.ts:100 \
+            --critico servico_midia_perfil_r2.ts:100
 
   testar-gcp-infra:
     name: Testar Infraestrutura GCP (gcp/vm-servicos)
@@ -278,6 +281,40 @@ jobs:
             --min-linhas 98 \
             --min-branches 90
 
+  testar-migracoes-r2:
+    name: Testar Utilitários de Migração (scripts/migracoes)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+
+      - name: Setup Deno
+        uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        with:
+          deno-version: v2.x
+
+      - name: Testar SPDX e Suíte scripts/migracoes com 100% de Cobertura
+        run: |
+          COV_DIR="${RUNNER_TEMP}/cov-migracoes"
+          rm -rf "$COV_DIR"
+          deno test -A --config supabase/functions/deno.json \
+            --filter "/escopo scripts\/migracoes/" \
+            supabase/functions/compartilhado/validador_cabecalhos_spdx_test.ts
+          deno test -A --config supabase/functions/deno.json --coverage="$COV_DIR" scripts/migracoes/
+          deno coverage "$COV_DIR" --exclude="_test\.ts$|\.test\.ts$|_fake\.ts$|aresta_api"
+          LCOV_FILE="${RUNNER_TEMP}/lcov-migracoes.info"
+          deno coverage "$COV_DIR" --lcov --output="$LCOV_FILE" \
+            --include="scripts/migracoes/" \
+            --exclude="_test\.ts$|\.test\.ts$|_fake\.ts$|aresta_api"
+          deno run --allow-read --config supabase/functions/deno.json \
+            supabase/functions/compartilhado/validador_cobertura_lcov.ts \
+            --lcov "$LCOV_FILE" \
+            --min-linhas 99 \
+            --min-branches 98 \
+            --critico cliente_r2_migracao.ts:100
+
   validacao-geral:
     name: Validação Geral do Backend (PR)
     runs-on: ubuntu-latest
@@ -289,6 +326,7 @@ jobs:
       - testar-cloudflare-workers
       - testar-gcp-infra
       - testar-datalake-arquivo-frio
+      - testar-migracoes-r2
       - smoke-exclusao-conta-docker
     if: always()
     steps:
@@ -300,10 +338,11 @@ jobs:
           RES_WK: ${{ needs.testar-cloudflare-workers.result }}
           RES_GCP: ${{ needs.testar-gcp-infra.result }}
           RES_DATALAKE: ${{ needs.testar-datalake-arquivo-frio.result }}
+          RES_MIGRACOES: ${{ needs.testar-migracoes-r2.result }}
           RES_SMOKE: ${{ needs.smoke-exclusao-conta-docker.result }}
         run: |
-          echo "governanca=$RES_GOV | lint-deno=$RES_LINT | supabase-functions=$RES_FN | cloudflare-workers=$RES_WK | gcp-infra=$RES_GCP | datalake=$RES_DATALAKE | smoke-exclusao=$RES_SMOKE"
-          if [ "$RES_GOV" != "success" ] || [ "$RES_LINT" != "success" ] || [ "$RES_FN" != "success" ] || [ "$RES_WK" != "success" ] || [ "$RES_GCP" != "success" ] || [ "$RES_DATALAKE" != "success" ] || [ "$RES_SMOKE" != "success" ]; then
+          echo "governanca=$RES_GOV | lint-deno=$RES_LINT | supabase-functions=$RES_FN | cloudflare-workers=$RES_WK | gcp-infra=$RES_GCP | datalake=$RES_DATALAKE | migracoes=$RES_MIGRACOES | smoke-exclusao=$RES_SMOKE"
+          if [ "$RES_GOV" != "success" ] || [ "$RES_LINT" != "success" ] || [ "$RES_FN" != "success" ] || [ "$RES_WK" != "success" ] || [ "$RES_GCP" != "success" ] || [ "$RES_DATALAKE" != "success" ] || [ "$RES_MIGRACOES" != "success" ] || [ "$RES_SMOKE" != "success" ]; then
             echo "::error::Uma ou mais checagens obrigatórias do backend falharam."
             exit 1
           fi
