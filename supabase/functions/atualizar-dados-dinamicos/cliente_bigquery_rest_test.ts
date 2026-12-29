@@ -1,12 +1,13 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
 // SPDX-License-Identifier: MPL-2.0
 
-import { assert, assertEquals, assertRejects } from "@std/assert";
+import { assert, assertEquals, assertRejects, assertStringIncludes } from "@std/assert";
 import {
   ClienteBigQueryFake,
   gerarCredenciaisServiceAccountFake,
 } from "./cliente_bigquery_fake.ts";
 import {
+  ErroConsultaBigQueryRest,
   executarConsultaBigQueryRest,
   parsearInteiroNaoNegativoBigQuery,
   parsearNumeroBigQuery,
@@ -435,4 +436,151 @@ Deno.test("cliente_bigquery_rest: falha Fail-Fast em respostas inconsistentes (a
           ),
     })
   );
+});
+
+Deno.test("cliente_bigquery_rest: preserva totalBytesBilled e contexto diagnóstico em ErroConsultaBigQueryRest quando falha pós-jobComplete", async () => {
+  // 1. Interrupção por guarda de orçamento (wall_clock) na paginação
+  let relogioMs = 0;
+  const guardaWall = new GuardaOrcamentoExecucao({
+    limiteWallClockMs: 500,
+    limiteCpuMs: 5_000,
+    agoraMs: () => relogioMs,
+    lerCpuMs: () => 42,
+  });
+  const erroWall = await assertRejects(
+    () =>
+      executarConsultaBigQueryRest({
+        projectId: "app-escalada-croquis",
+        accessToken: "token",
+        query: SQL_PASSO2,
+        queryParameters: [],
+        useQueryCache: true,
+        guardaOrcamento: guardaWall,
+        fetchFn: () => {
+          relogioMs = 950;
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                jobComplete: true,
+                jobReference: { jobId: "j_wall" },
+                totalBytesBilled: "3700424704",
+                totalRows: "197",
+                pageToken: "p2",
+                rows: [{ f: [{ v: "1" }] }],
+              }),
+            ),
+          );
+        },
+      }),
+    ErroConsultaBigQueryRest,
+  );
+  assertEquals(erroWall.totalBytesBilled, 3_700_424_704);
+  assertEquals(erroWall.cacheHit, false);
+  assertEquals(erroWall.jobId, "j_wall");
+  assertEquals(erroWall.paginasLidas, 1);
+  assertEquals(erroWall.linhasLidas, 1);
+  assertEquals(erroWall.totalRowsEsperado, 197);
+  assertStringIncludes(erroWall.message, "wall_clock");
+  assertStringIncludes(erroWall.message, "1 pág.");
+  assertStringIncludes(erroWall.message, "1/197 linhas");
+  assertStringIncludes(erroWall.message, "wall 950 ms");
+  assert(erroWall.message.length <= 160);
+
+  // 2. Interrupção por CPU na paginação com cacheHit=true -> totalBytesBilled = 0
+  let cpuMs = 0;
+  const guardaCpu = new GuardaOrcamentoExecucao({
+    limiteWallClockMs: 90_000,
+    limiteCpuMs: 1_500,
+    agoraMs: () => 120,
+    lerCpuMs: () => cpuMs,
+  });
+  const erroCpu = await assertRejects(
+    () =>
+      executarConsultaBigQueryRest({
+        projectId: "app-escalada-croquis",
+        accessToken: "token",
+        query: SQL_PASSO2,
+        queryParameters: [],
+        useQueryCache: true,
+        guardaOrcamento: guardaCpu,
+        fetchFn: () => {
+          cpuMs = 1_800;
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                jobComplete: true,
+                jobReference: { jobId: "j_cpu" },
+                cacheHit: true,
+                pageToken: "p2",
+                rows: [{ f: [{ v: "1" }] }],
+              }),
+            ),
+          );
+        },
+      }),
+    ErroConsultaBigQueryRest,
+  );
+  assertEquals(erroCpu.cacheHit, true);
+  assertEquals(erroCpu.totalBytesBilled, 0);
+  assertStringIncludes(erroCpu.message, "cpu");
+  assertStringIncludes(erroCpu.message, "1/? linhas");
+  assertStringIncludes(erroCpu.message, "CPU 1800 ms");
+
+  // 3. Erro HTTP na página 2 preserva totalBytesBilled da página 1
+  const erroPagHttp = await assertRejects(
+    () =>
+      executarConsultaBigQueryRest({
+        projectId: "app-escalada-croquis",
+        accessToken: "token",
+        query: SQL_PASSO2,
+        queryParameters: [],
+        useQueryCache: true,
+        fetchFn: (u) =>
+          String(u).includes("pageToken=p2")
+            ? Promise.resolve(new Response("erro", { status: 503 }))
+            : Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  jobComplete: true,
+                  jobReference: { jobId: "j_http" },
+                  totalBytesBilled: "12345678",
+                  totalRows: "10",
+                  pageToken: "p2",
+                  rows: [{ f: [{ v: "1" }] }],
+                }),
+              ),
+            ),
+      }),
+    ErroConsultaBigQueryRest,
+  );
+  assertEquals(erroPagHttp.totalBytesBilled, 12_345_678);
+  assertEquals(erroPagHttp.paginasLidas, 1);
+
+  // 4. Divergência de totalRows preserva totalBytesBilled
+  const erroRows = await assertRejects(
+    () =>
+      executarConsultaBigQueryRest({
+        projectId: "app-escalada-croquis",
+        accessToken: "token",
+        query: SQL_PASSO2,
+        queryParameters: [],
+        useQueryCache: true,
+        fetchFn: () =>
+          Promise.resolve(
+            new Response(
+              JSON.stringify({
+                jobComplete: true,
+                jobReference: { jobId: "j_rows" },
+                totalBytesBilled: "99999",
+                totalRows: "5",
+                rows: [{ f: [{ v: "1" }] }],
+              }),
+            ),
+          ),
+      }),
+    ErroConsultaBigQueryRest,
+  );
+  assertEquals(erroRows.totalBytesBilled, 99_999);
+  assertEquals(erroRows.linhasLidas, 1);
+  assertEquals(erroRows.totalRowsEsperado, 5);
 });
