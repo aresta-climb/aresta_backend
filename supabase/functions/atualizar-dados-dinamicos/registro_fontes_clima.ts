@@ -60,7 +60,7 @@ export interface DefinicaoFonteClima {
   /** Slot preferencial (0..5 correspondendo a :03, :13, :23, :33, :43, :53), ou `null` para qualquer slot. */
   slotPreferencial: number | null;
   modeloOpenMeteo?: string;
-  /** Horizonte máximo nativo em horas consultado no Open-Meteo para arquivamento no Data Lake privado. */
+  /** Horizonte público em horas consultado no Open-Meteo (`120 h` = 5 dias do app; `168 h` e calibração ficam no S3 do `aresta_pipelines`). */
   horizonteHoras?: number;
   /** Resolução espacial nativa de deduplicação por célula em graus (declarada nos 8 modelos de previsão, PEA-0040). */
   gradeDeduplicacaoGraus?: number;
@@ -136,7 +136,7 @@ export const FONTES_CLIMA_REGISTRADAS: ReadonlyArray<DefinicaoFonteClima> = [
     resolucaoNativaHoras: 3,
     slotPreferencial: 0,
     modeloOpenMeteo: "ecmwf_ifs",
-    horizonteHoras: 360,
+    horizonteHoras: 120,
     gradeDeduplicacaoGraus: 0.09,
   },
   {
@@ -148,7 +148,7 @@ export const FONTES_CLIMA_REGISTRADAS: ReadonlyArray<DefinicaoFonteClima> = [
     resolucaoNativaHoras: 6,
     slotPreferencial: 1,
     modeloOpenMeteo: "ecmwf_aifs025_single",
-    horizonteHoras: 360,
+    horizonteHoras: 120,
     gradeDeduplicacaoGraus: 0.25,
   },
   {
@@ -160,7 +160,7 @@ export const FONTES_CLIMA_REGISTRADAS: ReadonlyArray<DefinicaoFonteClima> = [
     resolucaoNativaHoras: 1,
     slotPreferencial: 2,
     modeloOpenMeteo: "gfs_seamless",
-    horizonteHoras: 384,
+    horizonteHoras: 120,
     gradeDeduplicacaoGraus: 0.125,
     incluiUvIndex: true,
   },
@@ -173,7 +173,7 @@ export const FONTES_CLIMA_REGISTRADAS: ReadonlyArray<DefinicaoFonteClima> = [
     resolucaoNativaHoras: 1,
     slotPreferencial: 3,
     modeloOpenMeteo: "icon_global",
-    horizonteHoras: 180,
+    horizonteHoras: 120,
     gradeDeduplicacaoGraus: 0.125,
   },
   {
@@ -185,7 +185,7 @@ export const FONTES_CLIMA_REGISTRADAS: ReadonlyArray<DefinicaoFonteClima> = [
     resolucaoNativaHoras: 1,
     slotPreferencial: 4,
     modeloOpenMeteo: "ukmo_global_deterministic_10km",
-    horizonteHoras: 168,
+    horizonteHoras: 120,
     gradeDeduplicacaoGraus: 0.09,
   },
   {
@@ -207,7 +207,7 @@ export const FONTES_CLIMA_REGISTRADAS: ReadonlyArray<DefinicaoFonteClima> = [
     resolucaoNativaHoras: 3,
     slotPreferencial: 5,
     modeloOpenMeteo: "gem_global",
-    horizonteHoras: 240,
+    horizonteHoras: 120,
     gradeDeduplicacaoGraus: 0.15,
   },
   {

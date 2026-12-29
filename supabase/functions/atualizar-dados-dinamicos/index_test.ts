@@ -537,6 +537,7 @@ test(
     const rangesCelulasRecebidos: string[] = [];
     const fontesLimpasOrfas: string[] = [];
     const ifModifiedSinceMetPrivada: string[] = [];
+    const consultasOpenMeteo: Array<{ lats: string[]; forecastHours: string | null }> = [];
     const ingestaoPainelRecebidas: Array<{
       auth: string;
       payload: RequisicaoIngestaoSaudeClima;
@@ -744,6 +745,10 @@ test(
       }
       if (u.pathname === "/open-meteo/v1/forecast") {
         const lats = (u.searchParams.get("latitude") ?? "").split(",").filter(Boolean);
+        consultasOpenMeteo.push({
+          lats,
+          forecastHours: u.searchParams.get("forecast_hours"),
+        });
         const montar = () => ({
           elevation: 1000,
           hourly: {
@@ -1002,6 +1007,21 @@ test(
       const serieMetVale = prevVale.series.find((s) => s.fonte_id === "met_norway")!;
       assert.equal(serieMetCume.temp_c[0], Math.fround(17.4));
       assert.equal(serieMetVale.temp_c[0], Math.fround(22.6));
+
+      // 7b. Open-Meteo consulta exclusivamente células públicas em 120 h (células privadas cobertas via S3 no aresta_pipelines)
+      assert.equal(consultasOpenMeteo.length, 1);
+      assert.equal(consultasOpenMeteo[0].forecastHours, "120");
+      assert.equal(consultasOpenMeteo[0].lats.length, 1);
+      assert.equal(
+        consultasOpenMeteo[0].lats.some((lat) => Math.abs(Number(lat) - (-3.1)) < 1.0),
+        false,
+      );
+      assert.equal(
+        r2Fake.publicacoes.some(
+          (p) => p.chave.startsWith("v2/calibracao/previsoes/") && p.chave.includes("open_meteo_gfs"),
+        ),
+        false,
+      );
 
       // 8. Prova absoluta de privacidade: zero vazamento da sentinela residencial em R2 público, estado_celulas_clima, saude_fontes, v2/previsoes, v2/catalogo, v2/observacoes
       const textosPublicos: string[] = [
@@ -1929,13 +1949,13 @@ test(
       assert.ok(!prevYaml.includes("weathernext_3"));
       assert.ok(!prevYaml.includes("961.42"));
 
-      // Privado v2: horizonte bruto 150h com -0.02 e -999 intactos!
+      // Privado v2: horizonte bruto 120h (corte público da API Open-Meteo) com -0.02 e -999 intactos!
       const pubOm = r2Fake.publicacoes.find((p) =>
         p.chave.startsWith("v2/previsoes/") && p.chave.includes("open_meteo_")
       )!;
       const decOm = await descomprimirJsonGzip<MicroArquivoPrevisaoR2>(pubOm.corpo);
       const serieBruta = Object.values(decOm.previsoes_por_celula)[0];
-      assert.equal(serieBruta.horizonte_horas, 150);
+      assert.equal(serieBruta.horizonte_horas, 120);
       assert.deepEqual(serieBruta.chuva_mm?.slice(0, 8), [-0.02, -0.02, -0.02, -0.02, -0.02, -0.02, -999, 0]);
 
       // Sentry recebeu warning de anomalia física -999 e alerta cota BigQuery >= 80%

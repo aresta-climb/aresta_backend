@@ -75,7 +75,7 @@ Deno.test("coletor_previsao_open_meteo: agrupa células em lotes sem enviar elev
     assertEquals(consultas[0].searchParams.get("latitude"), "-19.25,-23,-22.75");
     assertEquals(consultas[0].searchParams.get("longitude"), "-43.5,-43.25,-46.5");
     assertEquals(consultas[0].searchParams.get("elevation"), null);
-    assertEquals(consultas[0].searchParams.get("forecast_hours"), "384");
+    assertEquals(consultas[0].searchParams.get("forecast_hours"), "120");
     const hourlyGfs = consultas[0].searchParams.get("hourly") ?? "";
     assert(hourlyGfs.includes("uv_index"));
 
@@ -464,7 +464,7 @@ Deno.test("coletor_previsao_open_meteo: fatia 67 células em lotes padrão de 25
     assertEquals(tamanhosLotesRecebidos, [25, 25, 17]);
     assertStringIncludes(
       saudeOk.paraJson().open_meteo_gem.detalhe ?? "",
-      "67 células (240 h, 3 lotes)",
+      "67 células (120 h, 3 lotes)",
     );
 
     // Falha apenas no lote 1/3 -> parcial identificando o lote sem vazar celula_id ou coordenadas
