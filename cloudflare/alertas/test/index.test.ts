@@ -4057,7 +4057,7 @@ Deno.test("GitHub webhook workflow_run: cancelled em schedule exige 2 falhas seg
   assertEquals(relatorSentryFake.eventos.length, 1);
 });
 
-Deno.test("Cron diário (0 13 * * *): vigia dead-man's switch audita os 14 workflows recorrentes, abre issues e permite auto-close", async () => {
+Deno.test("Cron diário (0 13 * * *): vigia dead-man's switch audita os 16 workflows recorrentes, abre issues e permite auto-close", async () => {
   const agoraMs = Date.parse("2026-12-28T13:00:00Z");
   const discordFake = new ClienteDiscordFake();
   const ntfyFake = new ClienteNtfyFake();
@@ -4105,7 +4105,7 @@ Deno.test("Cron diário (0 13 * * *): vigia dead-man's switch audita os 14 workf
 
   await executarCronAlertas(env, { cron: "0 13 * * *" });
 
-  assertEquals(githubFake.consultasStatusWorkflow.length, 14);
+  assertEquals(githubFake.consultasStatusWorkflow.length, 16);
   assertEquals(githubFake.issuesCriadas.length, 2);
 
   const issueBorda = githubFake.issuesCriadas.find(
@@ -4157,7 +4157,7 @@ Deno.test("Cron diário (0 13 * * *): vigia dead-man's switch audita os 14 workf
   // Falha HTTP na consulta de saúde durante o cron é reportada ao Sentry sem derrubar os demais workflows
   githubFake.definirFalhaStatusWorkflowRecorrente("HTTP 503", 503);
   await executarCronAlertas(env, { cron: "0 13 * * *" });
-  assertEquals(relatorSentryFake.eventos.length, 14);
+  assertEquals(relatorSentryFake.eventos.length, 16);
 });
 
 Deno.test("ClienteGithubAppHttp: obterStatusWorkflowRecorrente consulta estado e execuções e trata erros HTTP/rede", async () => {

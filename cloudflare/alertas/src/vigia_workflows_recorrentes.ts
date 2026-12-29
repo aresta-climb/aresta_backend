@@ -49,7 +49,7 @@ export interface AvaliacaoSaudeWorkflowRecorrente {
 }
 
 /**
- * Catálogo canônico dos 14 workflows recorrentes ativos nos 5 repositórios do ecossistema Aresta.
+ * Catálogo canônico dos 16 workflows recorrentes ativos nos 6 repositórios do ecossistema Aresta.
  */
 export const CATALOGO_WORKFLOWS_RECORRENTES: readonly DefinicaoWorkflowRecorrente[] = [
   // aresta_backend (3)
@@ -139,6 +139,19 @@ export const CATALOGO_WORKFLOWS_RECORRENTES: readonly DefinicaoWorkflowRecorrent
     repositorio: "aresta-climb/aresta_db",
     arquivoWorkflow: "auditoria-mutacao-recorrente.yml",
     nomeWorkflow: "Auditoria de Mutation Testing (Aresta DB)",
+    janelaMaximaSemExecucaoHoras: 36,
+  },
+  // aresta_pipelines (2)
+  {
+    repositorio: "aresta-climb/aresta_pipelines",
+    arquivoWorkflow: "coletar-datalake-estendido.yml",
+    nomeWorkflow: "Coletar Data Lake Estendido para R2 v2 (30 min)",
+    janelaMaximaSemExecucaoHoras: 6,
+  },
+  {
+    repositorio: "aresta-climb/aresta_pipelines",
+    arquivoWorkflow: "sincronizar-chirps-datalake.yml",
+    nomeWorkflow: "Sincronizar CHIRPS Preliminary (Append TAR Google Drive 24h)",
     janelaMaximaSemExecucaoHoras: 36,
   },
 ];
