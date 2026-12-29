@@ -42,6 +42,7 @@ import {
   ItemFilaRetentativa,
   OpcoesAtualizarStatusSentry,
   OpcoesCriarIssueGithub,
+  OpcoesDispararWorkflowGithub,
   OpcoesEnvioDiscord,
   OpcoesEnvioNtfy,
   OpcoesEnvioResend,
@@ -55,6 +56,7 @@ import {
   OpcoesSincronizarEstadoIssueGithub,
   ResultadoAtualizarStatusSentry,
   ResultadoCriarIssueGithub,
+  ResultadoDispararWorkflowGithub,
   ResultadoEnvioDiscord,
   ResultadoEnvioNtfy,
   ResultadoEnvioResend,
@@ -70,7 +72,9 @@ import {
 import {
   atingiuMinimoFalhasConsecutivasCancelamento,
   avaliarSaudeWorkflowRecorrente,
+  CATALOGO_DISPAROS_WORKFLOWS_30M,
   CATALOGO_WORKFLOWS_RECORRENTES,
+  CRON_DISPARO_DATALAKE_30M,
   CRON_VIGIA_WORKFLOWS_RECORRENTES,
   extrairNomeArquivoWorkflow,
 } from "./vigia_workflows_recorrentes.ts";
@@ -1509,6 +1513,50 @@ export class ClienteGithubAppHttp implements InterfaceClienteGithubApp {
         sucesso: false,
         statusHttp: 0,
         execucoesRecentes: [],
+        erro: msg,
+      };
+    }
+  }
+
+  async dispararWorkflowDispatch(
+    opcoes: OpcoesDispararWorkflowGithub,
+  ): Promise<ResultadoDispararWorkflowGithub> {
+    try {
+      const token = await this.obterTokenInstalacao(
+        opcoes.clientId,
+        opcoes.privateKey,
+        opcoes.installationId,
+      );
+      const headersJson = {
+        ...this.montarHeadersGithub(token),
+        "Content-Type": "application/json",
+      };
+      const arquivo = encodeURIComponent(opcoes.arquivoWorkflow);
+      const resposta = await this.fetchImpl(
+        `https://api.github.com/repos/${opcoes.repositorio}/actions/workflows/${arquivo}/dispatches`,
+        {
+          method: "POST",
+          headers: headersJson,
+          body: JSON.stringify({ ref: opcoes.ref }),
+        },
+      );
+      if (!resposta.ok) {
+        const detalhe = await resposta.text();
+        return {
+          sucesso: false,
+          statusHttp: resposta.status,
+          erro: `HTTP ${resposta.status}: ${detalhe}`,
+        };
+      }
+      return {
+        sucesso: true,
+        statusHttp: resposta.status,
+      };
+    } catch (erro: unknown) {
+      const msg = erro instanceof Error ? erro.message : String(erro);
+      return {
+        sucesso: false,
+        statusHttp: 0,
         erro: msg,
       };
     }
@@ -3457,6 +3505,61 @@ async function auditarWorkflowsRecorrentes(
 }
 
 /**
+ * Dispara deterministicamente via `workflow_dispatch` os workflows contínuos de 30 min
+ * (`CATALOGO_DISPAROS_WORKFLOWS_30M`), reportando qualquer falha ao Sentry sem derrubar o cron.
+ */
+export async function dispararWorkflowsAgendados30m(
+  env: AmbienteAlertas,
+): Promise<{ disparados: number; falhas: number }> {
+  const clienteGithub = obterClienteGithubApp(env);
+  if (!clienteGithub?.dispararWorkflowDispatch) {
+    return { disparados: 0, falhas: 0 };
+  }
+
+  let disparados = 0;
+  let falhas = 0;
+  for (const wf of CATALOGO_DISPAROS_WORKFLOWS_30M) {
+    const res = await clienteGithub.dispararWorkflowDispatch({
+      clientId: env.ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID || "",
+      privateKey: env.ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY || "",
+      installationId: env.ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID || "",
+      repositorio: wf.repositorio,
+      arquivoWorkflow: wf.arquivoWorkflow,
+      ref: wf.ref,
+    });
+    if (res.sucesso) {
+      disparados += 1;
+      continue;
+    }
+    falhas += 1;
+    await relatarErroSentry(
+      new Error(
+        `Falha ao disparar workflow_dispatch ${wf.repositorio}/${wf.arquivoWorkflow} (${wf.ref}): ${res.erro ?? `HTTP ${res.statusHttp}`}`,
+      ),
+      {
+        dsn: env.SENTRY_DSN,
+        servico: "aresta-alertas-worker",
+        nivel: "error",
+        fingerprint: ["disparo-workflow-30m-falha", wf.repositorio, wf.arquivoWorkflow],
+        tags: {
+          etapa: "disparo_workflows_30m",
+          repositorio: wf.repositorio,
+          status_http: String(res.statusHttp),
+        },
+        extras: {
+          repositorio: wf.repositorio,
+          arquivoWorkflow: wf.arquivoWorkflow,
+          ref: wf.ref,
+          erro: res.erro,
+        },
+      },
+      env.relatorSentry ?? relatorSentryPadrao,
+    );
+  }
+  return { disparados, falhas };
+}
+
+/**
  * Executa o gatilho agendado (`scheduled`) do Worker com monitoramento Sentry Crons
  * (`in_progress` -> `ok`/`error`) e reporte Fail-Fast de exceções não tratadas ao Sentry.
  */
@@ -3484,6 +3587,9 @@ export async function executarCronAlertas(
 
   try {
     await processarFilaRetentativas(env);
+    if (controller?.cron === CRON_DISPARO_DATALAKE_30M) {
+      await dispararWorkflowsAgendados30m(env);
+    }
     if (controller?.cron === CRON_VIGIA_WORKFLOWS_RECORRENTES) {
       await auditarWorkflowsRecorrentes(env);
     }

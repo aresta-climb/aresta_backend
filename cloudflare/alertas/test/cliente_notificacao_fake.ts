@@ -15,6 +15,7 @@ import type {
   ItemFilaRetentativa,
   OpcoesAtualizarStatusSentry,
   OpcoesCriarIssueGithub,
+  OpcoesDispararWorkflowGithub,
   OpcoesEnvioDiscord,
   OpcoesEnvioNtfy,
   OpcoesEnvioResend,
@@ -28,6 +29,7 @@ import type {
   OpcoesSincronizarEstadoIssueGithub,
   ResultadoAtualizarStatusSentry,
   ResultadoCriarIssueGithub,
+  ResultadoDispararWorkflowGithub,
   ResultadoEnvioDiscord,
   ResultadoEnvioNtfy,
   ResultadoEnvioResend,
@@ -55,6 +57,7 @@ export type {
   ItemFilaRetentativa,
   OpcoesAtualizarStatusSentry,
   OpcoesCriarIssueGithub,
+  OpcoesDispararWorkflowGithub,
   OpcoesEnvioDiscord,
   OpcoesEnvioNtfy,
   OpcoesEnvioResend,
@@ -67,6 +70,7 @@ export type {
   OpcoesSincronizarEstadoIssueGithub,
   ResultadoAtualizarStatusSentry,
   ResultadoCriarIssueGithub,
+  ResultadoDispararWorkflowGithub,
   ResultadoEnvioDiscord,
   ResultadoEnvioNtfy,
   ResultadoEnvioResend,
@@ -213,6 +217,7 @@ export class ClienteGithubAppFake implements InterfaceClienteGithubApp {
   public readonly sincronizacoesEstado: OpcoesSincronizarEstadoIssueGithub[] = [];
   public readonly consultasStepsWorkflow: OpcoesObterStepsWorkflowGithub[] = [];
   public readonly consultasStatusWorkflow: OpcoesObterStatusWorkflowGithub[] = [];
+  public readonly disparosWorkflow: OpcoesDispararWorkflowGithub[] = [];
   public readonly paletasSincronizadasPorRepo = new Set<string>();
   public readonly consultasIssuesAbertasSentry: OpcoesListarIssuesAbertasSentry[] = [];
   private readonly agoraMsFn: () => number;
@@ -230,6 +235,7 @@ export class ClienteGithubAppFake implements InterfaceClienteGithubApp {
   public mensagemFalha = "API do GitHub indisponível";
   private falhaStepsWorkflowRun: { erro: string; statusHttp: number } | null = null;
   private falhaStatusWorkflow: { erro: string; statusHttp: number } | null = null;
+  private falhaDisparoWorkflow: { erro: string; statusHttp: number } | null = null;
 
   constructor(agoraMsFn: () => number = () => Date.now()) {
     this.agoraMsFn = agoraMsFn;
@@ -257,6 +263,10 @@ export class ClienteGithubAppFake implements InterfaceClienteGithubApp {
 
   definirFalhaStatusWorkflowRecorrente(erro: string | null, statusHttp = 503): void {
     this.falhaStatusWorkflow = erro === null ? null : { erro, statusHttp };
+  }
+
+  definirFalhaDisparoWorkflow(erro: string | null, statusHttp = 503): void {
+    this.falhaDisparoWorkflow = erro === null ? null : { erro, statusHttp };
   }
 
   definirResultadoSincronizacaoPorIdSentry(
@@ -691,12 +701,37 @@ export class ClienteGithubAppFake implements InterfaceClienteGithubApp {
     };
   }
 
+  async dispararWorkflowDispatch(
+    opcoes: OpcoesDispararWorkflowGithub,
+  ): Promise<ResultadoDispararWorkflowGithub> {
+    this.disparosWorkflow.push({ ...opcoes });
+    if (this.falhaDisparoWorkflow) {
+      return {
+        sucesso: false,
+        statusHttp: this.falhaDisparoWorkflow.statusHttp,
+        erro: this.falhaDisparoWorkflow.erro,
+      };
+    }
+    if (this.deveFalhar) {
+      return {
+        sucesso: false,
+        statusHttp: this.statusFalha,
+        erro: this.mensagemFalha,
+      };
+    }
+    return {
+      sucesso: true,
+      statusHttp: 204,
+    };
+  }
+
   limpar(): void {
     this.issuesCriadas.length = 0;
     this.comentariosAdicionados.length = 0;
     this.sincronizacoesEstado.length = 0;
     this.consultasStepsWorkflow.length = 0;
     this.consultasStatusWorkflow.length = 0;
+    this.disparosWorkflow.length = 0;
     this.paletasSincronizadasPorRepo.clear();
     this.consultasIssuesAbertasSentry.length = 0;
     this.stepsFalhosPorRunId.clear();
@@ -707,6 +742,7 @@ export class ClienteGithubAppFake implements InterfaceClienteGithubApp {
     this.mensagemFalha = "API do GitHub indisponível";
     this.falhaStepsWorkflowRun = null;
     this.falhaStatusWorkflow = null;
+    this.falhaDisparoWorkflow = null;
   }
 }
 

@@ -795,3 +795,48 @@ Deno.test("ClienteGithubAppFake: obterStatusWorkflowRecorrente respeita configur
   githubFake.limpar();
   assertEquals(githubFake.consultasStatusWorkflow.length, 0);
 });
+
+Deno.test("ClienteGithubAppFake: dispararWorkflowDispatch registra disparos, simula falhas e limpa estado", async () => {
+  const githubFake = new ClienteGithubAppFake();
+  const resOk = await githubFake.dispararWorkflowDispatch({
+    clientId: "cid",
+    privateKey: "pk",
+    installationId: "inst",
+    repositorio: "aresta-climb/aresta_pipelines",
+    arquivoWorkflow: "coletar-datalake-estendido.yml",
+    ref: "main",
+  });
+  assertEquals(resOk.sucesso, true);
+  assertEquals(resOk.statusHttp, 204);
+  assertEquals(githubFake.disparosWorkflow.length, 1);
+  assertEquals(githubFake.disparosWorkflow[0].arquivoWorkflow, "coletar-datalake-estendido.yml");
+
+  githubFake.definirFalhaDisparoWorkflow("Permissão actions:write ausente", 403);
+  const resFalha = await githubFake.dispararWorkflowDispatch({
+    clientId: "cid",
+    privateKey: "pk",
+    installationId: "inst",
+    repositorio: "aresta-climb/aresta_pipelines",
+    arquivoWorkflow: "coletar-datalake-estendido.yml",
+    ref: "main",
+  });
+  assertEquals(resFalha.sucesso, false);
+  assertEquals(resFalha.statusHttp, 403);
+  assertEquals(resFalha.erro, "Permissão actions:write ausente");
+
+  githubFake.definirFalhaDisparoWorkflow(null);
+  githubFake.deveFalhar = true;
+  const resFalhaGeral = await githubFake.dispararWorkflowDispatch({
+    clientId: "cid",
+    privateKey: "pk",
+    installationId: "inst",
+    repositorio: "aresta-climb/aresta_pipelines",
+    arquivoWorkflow: "coletar-datalake-estendido.yml",
+    ref: "main",
+  });
+  assertEquals(resFalhaGeral.sucesso, false);
+  assertEquals(resFalhaGeral.statusHttp, 503);
+
+  githubFake.limpar();
+  assertEquals(githubFake.disparosWorkflow.length, 0);
+});

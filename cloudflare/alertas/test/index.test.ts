@@ -4257,3 +4257,110 @@ Deno.test("ClienteGithubAppHttp: obterStatusWorkflowRecorrente consulta estado e
   assertEquals(resRede.sucesso, false);
   assertEquals(resRede.statusHttp, 0);
 });
+
+Deno.test("Cron 30 min (7,37 * * * *): dispara workflow_dispatch determinístico do aresta_pipelines e reporta erro ao Sentry", async () => {
+  const githubFake = new ClienteGithubAppFake();
+  const relatorSentryFake = new RelatorSentryFake();
+  const relatorCronsFake = new RelatorSentryCronsFake();
+  const filaFake = new FilaRetentativasFake();
+
+  const env: AmbienteAlertas = {
+    SENTRY_WEBHOOK_SECRET: "segredo-sentry",
+    GITHUB_WEBHOOK_SECRET: "segredo-github",
+    RESEND_API_KEY: "re_test",
+    filaRetentativas: filaFake,
+    clienteGithubApp: githubFake,
+    relatorSentry: relatorSentryFake,
+    relatorSentryCrons: relatorCronsFake,
+    SENTRY_DSN: "https://pub@o1.ingest.sentry.io/1",
+    ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID: "cid",
+    ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY: "pk",
+    ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID: "1",
+  };
+
+  // Cron de 5 min NÃO dispara workflow_dispatch
+  await executarCronAlertas(env, { cron: "*/5 * * * *" });
+  assertEquals(githubFake.disparosWorkflow.length, 0);
+
+  // Cron de 30 min dispara coletar-datalake-estendido.yml na main
+  await executarCronAlertas(env, { cron: "7,37 * * * *" });
+  assertEquals(githubFake.disparosWorkflow.length, 1);
+  assertEquals(githubFake.disparosWorkflow[0].repositorio, "aresta-climb/aresta_pipelines");
+  assertEquals(githubFake.disparosWorkflow[0].arquivoWorkflow, "coletar-datalake-estendido.yml");
+  assertEquals(githubFake.disparosWorkflow[0].ref, "main");
+  assertEquals(relatorSentryFake.eventos.length, 0);
+
+  // Em falha HTTP 403/500 do dispatch, reporta erro ao Sentry sem derrubar o cron
+  githubFake.definirFalhaDisparoWorkflow("HTTP 403: Resource not accessible by integration", 403);
+  await executarCronAlertas(env, { cron: "7,37 * * * *" });
+  assertEquals(relatorSentryFake.eventos.length, 1);
+  assertEquals(relatorSentryFake.eventos[0].tags?.etapa, "disparo_workflows_30m");
+  assertEquals(relatorSentryFake.eventos[0].tags?.status_http, "403");
+});
+
+Deno.test("ClienteGithubAppHttp: dispararWorkflowDispatch envia POST /dispatches (204) e trata erros HTTP/rede", async () => {
+  const parRsa = await crypto.subtle.generateKey(
+    { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
+    true,
+    ["sign", "verify"],
+  );
+  const pkcs8Bytes = new Uint8Array(await crypto.subtle.exportKey("pkcs8", parRsa.privateKey));
+  const pem = `-----BEGIN PRIVATE KEY-----\n${btoa(String.fromCharCode(...pkcs8Bytes))}\n-----END PRIVATE KEY-----`;
+
+  let urlChamada = "";
+  let corpoChamado = "";
+  const ghOk = new ClienteGithubAppHttp((input, init) => {
+    const url = String(input);
+    if (url.endsWith("/access_tokens")) {
+      return Promise.resolve(new Response(JSON.stringify({ token: "ghs_ok" }), { status: 201 }));
+    }
+    urlChamada = url;
+    corpoChamado = String(init?.body ?? "");
+    return Promise.resolve(new Response(null, { status: 204 }));
+  });
+
+  const resOk = await ghOk.dispararWorkflowDispatch({
+    clientId: "cid",
+    privateKey: pem,
+    installationId: "1",
+    repositorio: "aresta-climb/aresta_pipelines",
+    arquivoWorkflow: "coletar-datalake-estendido.yml",
+    ref: "main",
+  });
+  assertEquals(resOk.sucesso, true);
+  assertEquals(resOk.statusHttp, 204);
+  assertEquals(
+    urlChamada,
+    "https://api.github.com/repos/aresta-climb/aresta_pipelines/actions/workflows/coletar-datalake-estendido.yml/dispatches",
+  );
+  assertEquals(JSON.parse(corpoChamado), { ref: "main" });
+
+  const ghErro = new ClienteGithubAppHttp((input) => {
+    if (String(input).endsWith("/access_tokens")) {
+      return Promise.resolve(new Response(JSON.stringify({ token: "ghs_ok" }), { status: 201 }));
+    }
+    return Promise.resolve(new Response("Forbidden", { status: 403 }));
+  });
+  const resErro = await ghErro.dispararWorkflowDispatch({
+    clientId: "cid",
+    privateKey: pem,
+    installationId: "1",
+    repositorio: "aresta-climb/aresta_pipelines",
+    arquivoWorkflow: "coletar-datalake-estendido.yml",
+    ref: "main",
+  });
+  assertEquals(resErro.sucesso, false);
+  assertEquals(resErro.statusHttp, 403);
+
+  const ghRede = new ClienteGithubAppHttp(() => Promise.reject(new Error("Falha rede")));
+  const resRede = await ghRede.dispararWorkflowDispatch({
+    clientId: "cid",
+    privateKey: pem,
+    installationId: "1",
+    repositorio: "aresta-climb/aresta_pipelines",
+    arquivoWorkflow: "coletar-datalake-estendido.yml",
+    ref: "main",
+  });
+  assertEquals(resRede.sucesso, false);
+  assertEquals(resRede.statusHttp, 0);
+});
