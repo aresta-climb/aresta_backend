@@ -13,6 +13,7 @@ import {
   type AmbienteCemadenProxy,
   type ContextoExecucaoProxy,
   processarRequisicao,
+  TIMEOUT_UF_PADRAO_MS,
 } from "../src/index.ts";
 
 function criarContextoTeste(): {
@@ -78,6 +79,16 @@ Deno.test("cemaden-proxy: falha Fail-Fast (500 + Sentry) quando CEMADEN_PROXY_TO
   assertEquals(res500.status, 500);
   assertEquals(relator.eventos.length, 1);
   assertStringIncludes(relator.eventos[0].mensagem, "CEMADEN_PROXY_TOKEN");
+
+  // Sem ctx.waitUntil também despacha diretamente o relato de configuração
+  const res500SemCtx = await processarRequisicao(
+    new Request(`${URL_SERVIDOR_PADRAO}${ROTA_COLETAR_LOTE_UFS_CEMADEN}?ufs=MG`, {
+      headers: { Authorization: "Bearer qualquer" },
+    }),
+    { relatorSentry: relator, SENTRY_DSN: "https://fake@sentry.io/1" },
+  );
+  assertEquals(res500SemCtx.status, 500);
+  assertEquals(relator.eventos.length, 2);
 
   const res401 = await processarRequisicao(
     new Request(`${URL_SERVIDOR_PADRAO}${ROTA_COLETAR_LOTE_UFS_CEMADEN}?ufs=MG`, {
@@ -183,7 +194,8 @@ Deno.test("cemaden-proxy: coleta lote de UFs em servidor HTTP real com retentati
   }
 });
 
-Deno.test("cemaden-proxy: retorna HTTP 502 com envelope de erros e reporta ao Sentry quando todas as UFs do lote falham", async () => {
+Deno.test("cemaden-proxy: retorna HTTP 502 com envelope de erros quando todas as UFs do lote falham sem duplicar alerta de upstream no Sentry (Issue #121)", async () => {
+  assertEquals(TIMEOUT_UF_PADRAO_MS, 8_000);
   const servidor = Deno.serve({ port: 0, hostname: "127.0.0.1", onListen: () => {} }, () => {
     return new Response("indisponivel", { status: 503 });
   });
@@ -212,14 +224,14 @@ Deno.test("cemaden-proxy: retorna HTTP 502 com envelope de erros e reporta ao Se
     const corpo = await res.json();
     assertEquals(corpo.ok, {});
     assertEquals(Object.keys(corpo.erros).sort(), ["AC", "AL"]);
-    assertEquals(relator.eventos.length, 1);
-    assertEquals(relator.eventos[0].tags?.origem, "cemaden_upstream");
+    // Oscilações do upstream gov.br são consolidadas sob o limiar de 3 ciclos em saude_fontes.ts
+    assertEquals(relator.eventos.length, 0);
   } finally {
     await servidor.shutdown();
   }
 });
 
-Deno.test("cemaden-proxy: GET /v1/cemaden/cadastro faz streaming do 311_24.json e retorna 502 + Sentry em falha total", async () => {
+Deno.test("cemaden-proxy: GET /v1/cemaden/cadastro faz streaming do 311_24.json e retorna 502 em falha de upstream sem duplicar alerta no Sentry", async () => {
   let modoFalha = false;
   const jsonpFake = 'jsonCallback({"estacao":[{"idestacao":9410,"uf":"MG"}]})';
   const servidor = Deno.serve({ port: 0, hostname: "127.0.0.1", onListen: () => {} }, () => {
@@ -269,14 +281,13 @@ Deno.test("cemaden-proxy: GET /v1/cemaden/cadastro faz streaming do 311_24.json 
     await aguardarTodas();
 
     assertEquals(resErro.status, 502);
-    assertEquals(relator.eventos.length, 1);
-    assertEquals(relator.eventos[0].tags?.rota, "cadastro");
+    assertEquals(relator.eventos.length, 0);
   } finally {
     await servidor.shutdown();
   }
 });
 
-Deno.test("cemaden-proxy: trata timeout real de upstream no lote e no cadastro com retentativa curta e reporte sem ctx", async () => {
+Deno.test("cemaden-proxy: trata timeout real de upstream no lote e no cadastro com retentativa curta sem duplicar alerta no Sentry", async () => {
   const encerramentos: Array<() => void> = [];
   const servidorLento = Deno.serve(
     { port: 0, hostname: "127.0.0.1", onListen: () => {} },
@@ -327,7 +338,7 @@ Deno.test("cemaden-proxy: trata timeout real de upstream no lote e no cadastro c
       },
     );
     assertEquals(resCad.status, 502);
-    assertEquals(relator.eventos.length, 2);
+    assertEquals(relator.eventos.length, 0);
   } finally {
     for (const finalizar of encerramentos) finalizar();
     await servidorLento.shutdown();

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
 // SPDX-License-Identifier: MPL-2.0
 
-import { assert, assertEquals } from "@std/assert";
+import { assert, assertEquals, assertStringIncludes } from "@std/assert";
 import { RelatorSentryFake } from "../compartilhado/relator_sentry_fake.ts";
 import type { TokenOAuthGoogleEmCache } from "./autenticacao_google_jwt.ts";
 import {
@@ -16,6 +16,7 @@ import {
   LIMIAR_ALERTA_COTA_BIGQUERY_BYTES,
   MAX_RODADAS_WEATHERNEXT_POR_TICK,
 } from "./coletor_previsao_weathernext.ts";
+import { GuardaOrcamentoExecucao } from "./registro_fontes_clima.ts";
 import { RegistroSaudeFontes } from "./saude_fontes.ts";
 
 const PICOS_BR = [
@@ -627,4 +628,85 @@ Deno.test("coletor_previsao_weathernext: falha isoladamente sem vazar celula_id 
     })).houveErroFatal,
     true,
   );
+});
+
+Deno.test("coletor_previsao_weathernext: preserva totalBytesBilled do Passo 2 quando paginação falha pós-jobComplete (Issue #118)", async () => {
+  const { sa, cacheTokens } = await criarCenarioFake();
+
+  const executarCenario = async (cacheHitPasso2: boolean) => {
+    let chamada = 0;
+    let relogioMs = 0;
+    const guarda = new GuardaOrcamentoExecucao({
+      limiteWallClockMs: 500,
+      agoraMs: () => relogioMs,
+      lerCpuMs: () => 0,
+    });
+    const saude = new RegistroSaudeFontes();
+
+    const res = await coletarPrevisaoWeatherNext({
+      picos: [PICOS_BR[0]],
+      credenciaisJson: sa.credenciaisJson,
+      ultimoInitWeatherNextUtc: "2026-12-22T06:00:00Z",
+      ultimaDataArquivadaUtc: "2026-12-21",
+      agora: new Date("2026-12-22T15:00:00Z"),
+      cacheTokens,
+      guardaOrcamento: guarda,
+      saude,
+      fetchFn: (input) => {
+        if (String(input).endsWith("/token")) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ access_token: "tk", expires_in: 3600 })),
+          );
+        }
+        chamada++;
+        if (chamada === 1) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                jobComplete: true,
+                totalBytesBilled: "10485760",
+                rows: [{ f: [{ v: "2026-12-22T07:00:00Z" }, { v: "48" }] }],
+              }),
+            ),
+          );
+        }
+        relogioMs = 900;
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              jobComplete: true,
+              jobReference: { jobId: "job_p2_interrompido" },
+              cacheHit: cacheHitPasso2,
+              totalBytesBilled: "500000000",
+              totalRows: "197",
+              pageToken: "pag_2",
+              rows: [{
+                f: [
+                  { v: "2026-12-22T07:00:00Z" },
+                  { v: "-43.6" },
+                  { v: "-19.3" },
+                  { v: "[]" },
+                ],
+              }],
+            }),
+          ),
+        );
+      },
+    });
+    return { res, detalhe: saude.paraJson().weathernext_3.detalhe ?? "" };
+  };
+
+  // 1. Sem cacheHit: soma Passo 1 (10_485_760) + Passo 2 cobrado antes da interrupção (500_000_000)
+  const c1 = await executarCenario(false);
+  assertEquals(c1.res.houveErroFatal, true);
+  assertEquals(c1.res.bytesCobrados, 510_485_760);
+  assertStringIncludes(c1.detalhe, "wall_clock");
+  assertStringIncludes(c1.detalhe, "1 pág.");
+  assertStringIncludes(c1.detalhe, "1/197 linhas");
+  assert(!c1.detalhe.includes("-43.6") && !c1.detalhe.includes("-19.3"));
+
+  // 2. Com cacheHit=true no Passo 2: contabiliza 0 para Passo 2, preservando apenas Passo 1
+  const c2 = await executarCenario(true);
+  assertEquals(c2.res.houveErroFatal, true);
+  assertEquals(c2.res.bytesCobrados, 10_485_760);
 });

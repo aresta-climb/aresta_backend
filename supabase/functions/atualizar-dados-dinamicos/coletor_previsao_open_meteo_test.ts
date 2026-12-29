@@ -744,3 +744,121 @@ Deno.test("coletor_previsao_open_meteo: respeita GuardaOrcamentoExecucao entre l
   assertEquals(rSemDireto.status, "falha");
   assertStringIncludes(rSemDireto.erroResumo ?? "", "guarda de orçamento (wall_clock)");
 });
+
+Deno.test("coletor_previsao_open_meteo: reporta fallback proxy ao Sentry após buscarDireto diferenciando proxy_vm vs upstream_open_meteo vs orcamento_execucao (Issue #51)", async () => {
+  const agora = new Date("2026-12-28T16:43:00.000Z");
+  const dsn = "https://pub@o1.ingest.sentry.io/999";
+
+  // 1. Proxy falha, direto responde 200 -> nivel warning, origem_falha=proxy_vm, resultado_fallback_direto=sucesso
+  const sentrySucesso = new RelatorSentryFake();
+  const rOk = await coletarPrevisaoOpenMeteo({
+    fonteId: "open_meteo_ukmo",
+    celulas: [CELULAS_GFS[0]],
+    agora,
+    urlBase: "https://direto.local/v1/forecast",
+    urlProxy: "https://proxy.local/proxy/v1/forecast",
+    tokenProxy: "tok",
+    relatorSentry: sentrySucesso,
+    dsnSentry: dsn,
+    fetchFn: (input) => {
+      if (String(input).includes("/proxy/")) {
+        return Promise.reject(new DOMException("Signal timed out.", "TimeoutError"));
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            elevation: 900,
+            hourly: {
+              time: ["2026-12-28T16:00"],
+              temperature_2m: [24.0],
+              precipitation: [0.0],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+      );
+    },
+  });
+  assertEquals(rOk.status, "ok");
+  assertEquals(sentrySucesso.eventos.length, 1);
+  assertEquals(sentrySucesso.eventos[0].nivel, "warning");
+  assertEquals(sentrySucesso.eventos[0].tags?.origem_falha, "proxy_vm");
+  assertEquals(sentrySucesso.eventos[0].extras?.resultado_fallback_direto, "sucesso");
+  assert(typeof sentrySucesso.eventos[0].extras?.duracao_proxy_ms === "number");
+  assert(typeof sentrySucesso.eventos[0].extras?.duracao_direto_ms === "number");
+
+  // 2. Proxy falha e direto também falha -> nivel error, origem_falha=upstream_open_meteo, resultado_fallback_direto=erro
+  const sentryErro = new RelatorSentryFake();
+  const rErro = await coletarPrevisaoOpenMeteo({
+    fonteId: "open_meteo_gem",
+    celulas: [CELULAS_GFS[0]],
+    agora,
+    urlBase: "https://direto.local/v1/forecast",
+    urlProxy: "https://proxy.local/proxy/v1/forecast",
+    tokenProxy: "tok",
+    relatorSentry: sentryErro,
+    dsnSentry: dsn,
+    fetchFn: () => Promise.reject(new DOMException("Signal timed out.", "TimeoutError")),
+  });
+  assertEquals(rErro.status, "falha");
+  assertEquals(sentryErro.eventos.length, 1);
+  assertEquals(sentryErro.eventos[0].nivel, "error");
+  assertEquals(sentryErro.eventos[0].tags?.origem_falha, "upstream_open_meteo");
+  assertEquals(sentryErro.eventos[0].extras?.resultado_fallback_direto, "erro");
+  assertStringIncludes(String(sentryErro.eventos[0].extras?.motivo_direto ?? ""), "Signal timed out.");
+
+  // 3. Proxy falha e direto devolve HTTP 429 (cota) -> nivel error, origem_falha=upstream_open_meteo, resultado_fallback_direto=cota
+  const sentryCota = new RelatorSentryFake();
+  const rCota = await coletarPrevisaoOpenMeteo({
+    fonteId: "open_meteo_gfs",
+    celulas: [CELULAS_GFS[0]],
+    agora,
+    urlBase: "https://direto.local/v1/forecast",
+    urlProxy: "https://proxy.local/proxy/v1/forecast",
+    tokenProxy: "tok",
+    relatorSentry: sentryCota,
+    dsnSentry: dsn,
+    fetchFn: (input) =>
+      String(input).includes("/proxy/")
+        ? Promise.resolve(new Response("Gateway timeout", { status: 504 }))
+        : Promise.resolve(
+          new Response(JSON.stringify({ reason: "Rate limit" }), {
+            status: 429,
+            headers: { "retry-after": "120" },
+          }),
+        ),
+  });
+  assertEquals(rCota.abortadoPorCota, true);
+  assertEquals(sentryCota.eventos.length, 1);
+  assertEquals(sentryCota.eventos[0].nivel, "error");
+  assertEquals(sentryCota.eventos[0].tags?.origem_falha, "upstream_open_meteo");
+  assertEquals(sentryCota.eventos[0].extras?.resultado_fallback_direto, "cota");
+
+  // 4. Proxy falha e guarda de orçamento estoura antes do direto -> nivel error, origem_falha=orcamento_execucao
+  let relogioMs = 0;
+  const sentryOrc = new RelatorSentryFake();
+  await coletarPrevisaoOpenMeteo({
+    fonteId: "open_meteo_icon",
+    celulas: [CELULAS_GFS[0]],
+    agora,
+    urlBase: "https://direto.local/v1/forecast",
+    urlProxy: "https://proxy.local/proxy/v1/forecast",
+    tokenProxy: "tok",
+    guardaOrcamento: new GuardaOrcamentoExecucao({
+      limiteWallClockMs: 500,
+      agoraMs: () => relogioMs,
+      lerCpuMs: () => 0,
+    }),
+    relatorSentry: sentryOrc,
+    dsnSentry: dsn,
+    fetchFn: () => {
+      relogioMs = 900;
+      return Promise.resolve(new Response("timeout", { status: 504 }));
+    },
+  });
+  assertEquals(sentryOrc.eventos.length, 1);
+  assertEquals(sentryOrc.eventos[0].nivel, "error");
+  assertEquals(sentryOrc.eventos[0].tags?.origem_falha, "orcamento_execucao");
+  assertEquals(sentryOrc.eventos[0].extras?.resultado_fallback_direto, "orcamento_esgotado");
+  assertEquals(sentryOrc.eventos[0].extras?.duracao_direto_ms, 0);
+});
