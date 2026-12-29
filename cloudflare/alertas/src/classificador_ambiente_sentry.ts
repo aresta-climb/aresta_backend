@@ -150,6 +150,7 @@ const SLUGS_PROJETO_SENTRY_POR_ID: Record<string, string> = {
   "4512313384239104": "aresta-backend",
   "4512313437913088": "arestaclimb-com",
   "4512399433269248": "fixalog",
+  "4512685630291968": "aresta_pipelines",
 };
 
 function normalizarIdentificadorProjetoSentry(valor: unknown): string {
@@ -200,6 +201,13 @@ export function resolverRepositorioPorServicoSentry(servicoTag: string): string 
   }
   if (tagNormalizada.includes("db") || tagNormalizada.includes("editor")) {
     return "aresta-climb/aresta_db";
+  }
+  if (
+    tagNormalizada.includes("aresta-pipelines") ||
+    tagNormalizada.includes("aresta_pipelines") ||
+    tagNormalizada.includes("pipelines")
+  ) {
+    return "aresta-climb/aresta_pipelines";
   }
   if (tagNormalizada.includes("fixalog") || tagNormalizada.includes("fixlog")) {
     return "aresta-climb/fixalog";

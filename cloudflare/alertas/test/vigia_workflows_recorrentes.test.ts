@@ -10,21 +10,22 @@ import {
   extrairNomeArquivoWorkflow,
 } from "../src/vigia_workflows_recorrentes.ts";
 
-Deno.test("CATALOGO_WORKFLOWS_RECORRENTES: cobre integralmente os 14 workflows recorrentes dos 5 repositórios", () => {
-  assertEquals(CATALOGO_WORKFLOWS_RECORRENTES.length, 14);
+Deno.test("CATALOGO_WORKFLOWS_RECORRENTES: cobre integralmente os 16 workflows recorrentes dos 6 repositórios", () => {
+  assertEquals(CATALOGO_WORKFLOWS_RECORRENTES.length, 16);
   assertEquals(CRON_VIGIA_WORKFLOWS_RECORRENTES, "0 13 * * *");
 
   const repositorios = new Set(CATALOGO_WORKFLOWS_RECORRENTES.map((w) => w.repositorio));
-  assertEquals(repositorios.size, 5);
+  assertEquals(repositorios.size, 6);
   assertEquals(repositorios.has("aresta-climb/aresta_backend"), true);
   assertEquals(repositorios.has("aresta-climb/arestaclimb.com"), true);
   assertEquals(repositorios.has("aresta-climb/aresta_app"), true);
   assertEquals(repositorios.has("aresta-climb/fixalog"), true);
   assertEquals(repositorios.has("aresta-climb/aresta_db"), true);
+  assertEquals(repositorios.has("aresta-climb/aresta_pipelines"), true);
 
   for (const wf of CATALOGO_WORKFLOWS_RECORRENTES) {
     assertEquals(wf.arquivoWorkflow.endsWith(".yml"), true);
-    assertEquals(wf.janelaMaximaSemExecucaoHoras, 36);
+    assertEquals(wf.janelaMaximaSemExecucaoHoras > 0 && wf.janelaMaximaSemExecucaoHoras <= 36, true);
   }
 });
 

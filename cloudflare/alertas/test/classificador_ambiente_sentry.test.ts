@@ -465,13 +465,14 @@ Deno.test("classificador_ambiente_sentry: resolve projeto em event_alert real vi
   assertEquals(eventoAlertEditor.origem, "dev");
   assertEquals(eventoAlertEditor.ehRoboCaotico, true);
 
-  // 2. Payload de event_alert contendo apenas ID numerico de projeto (sem evento.url) para todos os 5 projetos
+  // 2. Payload de event_alert contendo apenas ID numerico de projeto (sem evento.url) para todos os 6 projetos
   const casosIds: Array<[number, string, string]> = [
     [4512313345966080, "aresta-app", "aresta-climb/aresta_app"],
     [4511980560515072, "aresta-editor", "aresta-climb/aresta_db"],
     [4512313384239104, "aresta-backend", "aresta-climb/aresta_backend"],
     [4512313437913088, "arestaclimb-com", "aresta-climb/arestaclimb.com"],
     [4512399433269248, "fixalog", "aresta-climb/fixalog"],
+    [4512685630291968, "aresta_pipelines", "aresta-climb/aresta_pipelines"],
   ];
   for (const [idProjeto, slugEsperado, repoEsperado] of casosIds) {
     const cls = await classificarOcorrenciaSentry({
@@ -647,5 +648,17 @@ Deno.test("classificador_ambiente_sentry: roteia aresta-painel para aresta_paine
   assertEquals(
     resolverRepositorioPorServicoSentry("aresta-painel-api"),
     "aresta-climb/aresta_backend",
+  );
+  assertEquals(
+    resolverRepositorioPorServicoSentry("aresta_pipelines"),
+    "aresta-climb/aresta_pipelines",
+  );
+  assertEquals(
+    resolverRepositorioPorServicoSentry("aresta-pipelines"),
+    "aresta-climb/aresta_pipelines",
+  );
+  assertEquals(
+    resolverRepositorioPorServicoSentry("aresta-pipelines-datalake-30m"),
+    "aresta-climb/aresta_pipelines",
   );
 });
