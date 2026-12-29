@@ -3534,7 +3534,7 @@ export async function dispararWorkflowsAgendados30m(
     falhas += 1;
     await relatarErroSentry(
       new Error(
-        `Falha ao disparar workflow_dispatch ${wf.repositorio}/${wf.arquivoWorkflow} (${wf.ref}): ${res.erro ?? `HTTP ${res.statusHttp}`}`,
+        `Falha ao disparar workflow_dispatch ${wf.repositorio}/${wf.arquivoWorkflow} (${wf.ref}): HTTP ${res.statusHttp}`,
       ),
       {
         dsn: env.SENTRY_DSN,
