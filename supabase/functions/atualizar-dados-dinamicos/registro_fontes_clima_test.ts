@@ -24,7 +24,7 @@ Deno.test("registro_fontes_clima: declara exatamente as 13 fontes canônicas com
     "ALERTA_OFICIAL",
   ]));
   assertEquals(obterDefinicaoFonte("open_meteo_ecmwf_ifs")?.resolucaoNativaHoras, 3);
-  assertEquals(obterDefinicaoFonte("open_meteo_ecmwf_ifs")?.horizonteHoras, 360);
+  assertEquals(obterDefinicaoFonte("open_meteo_ecmwf_ifs")?.horizonteHoras, 120);
   assertEquals(obterDefinicaoFonte("open_meteo_ecmwf_ifs")?.modeloOpenMeteo, "ecmwf_ifs");
   assertEquals(obterDefinicaoFonte("open_meteo_ecmwf_ifs")?.nomeFonte, "ECMWF IFS 9 km");
   assertEquals(obterDefinicaoFonte("open_meteo_ecmwf_ifs")?.gradeDeduplicacaoGraus, 0.09);
@@ -36,14 +36,14 @@ Deno.test("registro_fontes_clima: declara exatamente as 13 fontes canônicas com
   assertEquals(obterDefinicaoFonte("open_meteo_gem")?.gradeDeduplicacaoGraus, 0.15);
   assertEquals(obterDefinicaoFonte("open_meteo_ecmwf_aifs")?.gradeDeduplicacaoGraus, 0.25);
   assertEquals(obterDefinicaoFonte("open_meteo_ecmwf_aifs")?.resolucaoNativaHoras, 6);
-  assertEquals(obterDefinicaoFonte("open_meteo_ecmwf_aifs")?.horizonteHoras, 360);
+  assertEquals(obterDefinicaoFonte("open_meteo_ecmwf_aifs")?.horizonteHoras, 120);
   assertEquals(obterDefinicaoFonte("open_meteo_gfs")?.resolucaoNativaHoras, 1);
-  assertEquals(obterDefinicaoFonte("open_meteo_gfs")?.horizonteHoras, 384);
-  assertEquals(obterDefinicaoFonte("open_meteo_icon")?.horizonteHoras, 180);
-  assertEquals(obterDefinicaoFonte("open_meteo_ukmo")?.horizonteHoras, 168);
+  assertEquals(obterDefinicaoFonte("open_meteo_gfs")?.horizonteHoras, 120);
+  assertEquals(obterDefinicaoFonte("open_meteo_icon")?.horizonteHoras, 120);
+  assertEquals(obterDefinicaoFonte("open_meteo_ukmo")?.horizonteHoras, 120);
   assertEquals(obterDefinicaoFonte("open_meteo_gem")?.cicloMinutos, 718);
   assertEquals(obterDefinicaoFonte("open_meteo_gem")?.slotPreferencial, 5);
-  assertEquals(obterDefinicaoFonte("open_meteo_gem")?.horizonteHoras, 240);
+  assertEquals(obterDefinicaoFonte("open_meteo_gem")?.horizonteHoras, 120);
   assertEquals(obterDefinicaoFonte("inmet_avisos")?.cicloMinutos, 28);
   assertEquals(obterDefinicaoFonte("nasa_firms_inpe")?.cicloMinutos, 58);
 

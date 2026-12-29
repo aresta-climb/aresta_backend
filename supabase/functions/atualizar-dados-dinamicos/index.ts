@@ -1620,9 +1620,12 @@ export function criarManipuladorAtualizarDadosDinamicos(
           continue;
         }
 
+        // Consulta exclusivamente células públicas em 120 h na API Open-Meteo (-96% de cota);
+        // células privadas de calibração e horizontes longos (168 h) são coletados sem cota via
+        // s3://openmeteo/data/ no repositório aresta_pipelines.
         const resOm = await coletarPrevisaoOpenMeteo({
           fonteId: fontePublicaId as IdFonteOpenMeteo,
-          celulas: dedup.celulasTodas,
+          celulas: dedup.celulasPublicas,
           agora,
           urlBase: opcoes.urlBaseOpenMeteo,
           urlProxy: urlProxyOpenMeteo,
