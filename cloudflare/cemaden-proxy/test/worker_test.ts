@@ -13,7 +13,7 @@ import {
   type AmbienteCemadenProxy,
   type ContextoExecucaoProxy,
   processarRequisicao,
-  TIMEOUT_UF_PADRAO_MS,
+  resolverConfiguracaoLoteCemaden,
 } from "../src/index.ts";
 
 function criarContextoTeste(): {
@@ -195,7 +195,9 @@ Deno.test("cemaden-proxy: coleta lote de UFs em servidor HTTP real com retentati
 });
 
 Deno.test("cemaden-proxy: retorna HTTP 502 com envelope de erros quando todas as UFs do lote falham sem duplicar alerta de upstream no Sentry (Issue #121)", async () => {
-  assertEquals(TIMEOUT_UF_PADRAO_MS, 8_000);
+  const configPadrao = resolverConfiguracaoLoteCemaden({});
+  assertEquals(configPadrao.timeoutMs, 8_000);
+  assertEquals(configPadrao.orcamentoLoteMs, 20_000);
   const servidor = Deno.serve({ port: 0, hostname: "127.0.0.1", onListen: () => {} }, () => {
     return new Response("indisponivel", { status: 503 });
   });

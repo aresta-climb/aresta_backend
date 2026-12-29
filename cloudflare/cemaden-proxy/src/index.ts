@@ -60,7 +60,7 @@ const URL_CEMADEN_CADASTRO_PADRAO =
 const USER_AGENT_UPSTREAM = "ArestaCemadenProxy/1.0 (+https://arestaclimb.com)";
 const CONCORRENCIA_MINILOTE_UFS = 3;
 const MAX_TENTATIVAS_UPSTREAM = 2;
-export const TIMEOUT_UF_PADRAO_MS = 8_000;
+const TIMEOUT_UF_PADRAO_MS = 8_000;
 const ORCAMENTO_TOTAL_LOTE_PADRAO_MS = 20_000;
 const MARGEM_MINIMA_ORCAMENTO_MS = 50;
 const TIMEOUT_CADASTRO_PADRAO_MS = 10_000;
@@ -173,6 +173,32 @@ async function buscarUfCemadenUmaTentativa(
   }
 }
 
+/** Resolve URL base e parâmetros de tempo padrão/sobrescritos para coleta em lote de UFs. */
+export function resolverConfiguracaoLoteCemaden(env: AmbienteCemadenProxy): {
+  urlBase: string;
+  timeoutMs: number;
+  orcamentoLoteMs: number;
+  atrasoMs: number;
+} {
+  return {
+    urlBase: (env.CEMADEN_URL_LEITURAS_UF_BASE ?? "").trim() ||
+      URL_CEMADEN_LEITURAS_UF_PADRAO,
+    timeoutMs: lerInteiroPositivo(
+      env.CEMADEN_TIMEOUT_UF_MS,
+      TIMEOUT_UF_PADRAO_MS,
+    ),
+    orcamentoLoteMs: lerInteiroPositivo(
+      env.CEMADEN_ORCAMENTO_LOTE_MS,
+      ORCAMENTO_TOTAL_LOTE_PADRAO_MS,
+    ),
+    atrasoMs: lerInteiroPositivo(
+      env.CEMADEN_ATRASO_RETENTATIVA_MS,
+      ATRASO_RETENTATIVA_PADRAO_MS,
+      true,
+    ),
+  };
+}
+
 async function processarLoteUfs(
   url: URL,
   env: AmbienteCemadenProxy,
@@ -182,21 +208,8 @@ async function processarLoteUfs(
     return respostaJson({ erro: analise.erro }, 400);
   }
 
-  const urlBase = (env.CEMADEN_URL_LEITURAS_UF_BASE ?? "").trim() ||
-    URL_CEMADEN_LEITURAS_UF_PADRAO;
-  const timeoutMs = lerInteiroPositivo(
-    env.CEMADEN_TIMEOUT_UF_MS,
-    TIMEOUT_UF_PADRAO_MS,
-  );
-  const orcamentoLoteMs = lerInteiroPositivo(
-    env.CEMADEN_ORCAMENTO_LOTE_MS,
-    ORCAMENTO_TOTAL_LOTE_PADRAO_MS,
-  );
-  const atrasoMs = lerInteiroPositivo(
-    env.CEMADEN_ATRASO_RETENTATIVA_MS,
-    ATRASO_RETENTATIVA_PADRAO_MS,
-    true,
-  );
+  const { urlBase, timeoutMs, orcamentoLoteMs, atrasoMs } =
+    resolverConfiguracaoLoteCemaden(env);
 
   const prazoLimiteMs = Date.now() + orcamentoLoteMs;
   const sucessos: SucessoUfBruto[] = [];
