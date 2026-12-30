@@ -882,6 +882,9 @@ test(
       assert.equal(r1.status, 200);
       const j1 = await r1.json();
       assert.equal(j1.sucesso, true);
+      assert.equal(j1.saude_fontes.nasa_firms_inpe?.status, "ok");
+      assert.equal(j1.saude_fontes.nasa_firms, undefined);
+      assert.equal(j1.saude_fontes.inpe_bdqueimadas, undefined);
 
       // 1. Paginação > 1.000 linhas em estado_celulas_clima, limpeza de órfãs e poda em cache_met_norway_por_pico!
       assert.deepEqual(rangesCelulasRecebidos, ["0-999", "1000-1999"]);

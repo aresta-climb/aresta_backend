@@ -4278,17 +4278,26 @@ Deno.test("Cron 30 min (7,37 * * * *): dispara workflow_dispatch determinístico
     ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID: "1",
   };
 
-  // Cron de 5 min NÃO dispara workflow_dispatch
+  // Cron de 5 min NÃO dispara workflow_dispatch e usa o slug base do monitor Sentry Crons
   await executarCronAlertas(env, { cron: "*/5 * * * *" });
   assertEquals(githubFake.disparosWorkflow.length, 0);
+  assertEquals(relatorCronsFake.checkIns[0].monitorSlug, "aresta-alertas-worker");
+  assertEquals(relatorCronsFake.checkIns[0].expressaoCron, "*/5 * * * *");
 
-  // Cron de 30 min dispara coletar-datalake-estendido.yml na main
+  // Cron de 30 min dispara coletar-datalake-estendido.yml na main e usa slug dedicado no Sentry Crons
   await executarCronAlertas(env, { cron: "7,37 * * * *" });
   assertEquals(githubFake.disparosWorkflow.length, 1);
   assertEquals(githubFake.disparosWorkflow[0].repositorio, "aresta-climb/aresta_pipelines");
   assertEquals(githubFake.disparosWorkflow[0].arquivoWorkflow, "coletar-datalake-estendido.yml");
   assertEquals(githubFake.disparosWorkflow[0].ref, "main");
   assertEquals(relatorSentryFake.eventos.length, 0);
+  const checkIn30m = relatorCronsFake.checkIns.find((c) => c.expressaoCron === "7,37 * * * *");
+  assertEquals(checkIn30m?.monitorSlug, "aresta-alertas-worker-disparo-datalake-30m");
+
+  // Cron diário do vigia usa slug dedicado sem sobrescrever o schedule */5 no Sentry Crons
+  await executarCronAlertas(env, { cron: "0 13 * * *" });
+  const checkInVigia = relatorCronsFake.checkIns.find((c) => c.expressaoCron === "0 13 * * *");
+  assertEquals(checkInVigia?.monitorSlug, "aresta-alertas-worker-vigia-workflows");
 
   // Em falha HTTP 403/500 do dispatch, reporta erro ao Sentry sem derrubar o cron
   githubFake.definirFalhaDisparoWorkflow("HTTP 403: Resource not accessible by integration", 403);
