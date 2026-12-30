@@ -3,6 +3,9 @@
 
 import { DadosUsuarioAutenticado } from "./tipos.ts";
 
+export const MENSAGEM_CONTA_BLOQUEADA_EDITOR =
+  "Acesso negado: esta conta não está habilitada para utilizar o Aresta Editor.";
+
 export interface ContextoValidacaoJwt {
   SUPABASE_URL?: string;
   SUPABASE_PUBLISHABLE_KEY?: string;
@@ -103,6 +106,12 @@ export async function validarTokenJwt(
       }
     }
 
+    const metadadosApp = userJson.app_metadata;
+    const editorBloqueado =
+      typeof metadadosApp === "object" &&
+      metadadosApp !== null &&
+      metadadosApp.editor_bloqueado === true;
+
     return {
       idUsuario: userJson.id,
       email: userJson.email,
@@ -111,6 +120,7 @@ export async function validarTokenJwt(
         userJson.user_metadata?.full_name ||
         userJson.user_metadata?.name ||
         userJson.email.split("@")[0],
+      editorBloqueado,
     };
   } catch (erro) {
     console.warn(`[Validador JWT] Erro ao validar JWT no Supabase Auth: ${erro}`);
