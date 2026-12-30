@@ -7,10 +7,36 @@ import {
 } from "./tipos.ts";
 
 /**
- * Expressão cron UTC dedicada à auditoria diária (*dead-man's switch*) dos 14 workflows recorrentes
+ * Expressão cron UTC dedicada à auditoria diária (*dead-man's switch*) dos 16 workflows recorrentes
  * (`13:00 UTC` / `10:00 BRT`, duas horas após o encerramento da janela matinal `05:00–11:00 UTC`).
  */
 export const CRON_VIGIA_WORKFLOWS_RECORRENTES = "0 13 * * *";
+
+/**
+ * Expressão cron UTC determinística (`:07` e `:37`) para acionar via `workflow_dispatch`
+ * os coletores contínuos de alta cadência que sofrem atraso/descarte no `on.schedule` do GitHub.
+ */
+export const CRON_DISPARO_DATALAKE_30M = "7,37 * * * *";
+
+/**
+ * Definição de um workflow disparado deterministicamente via `workflow_dispatch` a cada 30 min.
+ */
+export interface DefinicaoDisparoWorkflow {
+  repositorio: string;
+  arquivoWorkflow: string;
+  ref: string;
+}
+
+/**
+ * Catálogo de workflows disparados a cada 30 minutos pelo cron determinístico do Worker.
+ */
+export const CATALOGO_DISPAROS_WORKFLOWS_30M: readonly DefinicaoDisparoWorkflow[] = [
+  {
+    repositorio: "aresta-climb/aresta_pipelines",
+    arquivoWorkflow: "coletar-datalake-estendido.yml",
+    ref: "main",
+  },
+];
 
 /**
  * Mínimo de falhas/cancelamentos consecutivos exigidos em execuções `schedule` para que uma

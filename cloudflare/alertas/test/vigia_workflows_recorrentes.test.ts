@@ -5,7 +5,9 @@ import { assertEquals } from "@std/assert";
 import {
   atingiuMinimoFalhasConsecutivasCancelamento,
   avaliarSaudeWorkflowRecorrente,
+  CATALOGO_DISPAROS_WORKFLOWS_30M,
   CATALOGO_WORKFLOWS_RECORRENTES,
+  CRON_DISPARO_DATALAKE_30M,
   CRON_VIGIA_WORKFLOWS_RECORRENTES,
   extrairNomeArquivoWorkflow,
 } from "../src/vigia_workflows_recorrentes.ts";
@@ -13,6 +15,14 @@ import {
 Deno.test("CATALOGO_WORKFLOWS_RECORRENTES: cobre integralmente os 16 workflows recorrentes dos 6 repositórios", () => {
   assertEquals(CATALOGO_WORKFLOWS_RECORRENTES.length, 16);
   assertEquals(CRON_VIGIA_WORKFLOWS_RECORRENTES, "0 13 * * *");
+  assertEquals(CRON_DISPARO_DATALAKE_30M, "7,37 * * * *");
+  assertEquals(CATALOGO_DISPAROS_WORKFLOWS_30M, [
+    {
+      repositorio: "aresta-climb/aresta_pipelines",
+      arquivoWorkflow: "coletar-datalake-estendido.yml",
+      ref: "main",
+    },
+  ]);
 
   const repositorios = new Set(CATALOGO_WORKFLOWS_RECORRENTES.map((w) => w.repositorio));
   assertEquals(repositorios.size, 6);

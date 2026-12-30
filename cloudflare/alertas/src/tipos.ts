@@ -394,6 +394,27 @@ export interface ResultadoObterStatusWorkflowGithub {
 }
 
 /**
+ * Parâmetros para disparo determinístico (`workflow_dispatch`) de um workflow no GitHub Actions.
+ */
+export interface OpcoesDispararWorkflowGithub {
+  clientId: string;
+  privateKey: string;
+  installationId: string;
+  repositorio: string;
+  arquivoWorkflow: string;
+  ref: string;
+}
+
+/**
+ * Resultado do disparo (`workflow_dispatch`) de um workflow no GitHub Actions.
+ */
+export interface ResultadoDispararWorkflowGithub {
+  sucesso: boolean;
+  statusHttp: number;
+  erro?: string;
+}
+
+/**
  * Contrato de fronteira para o cliente do GitHub App (`Aresta Climb Bot`).
  */
 export interface InterfaceClienteGithubApp {
@@ -416,6 +437,9 @@ export interface InterfaceClienteGithubApp {
   obterStatusWorkflowRecorrente?(
     opcoes: OpcoesObterStatusWorkflowGithub,
   ): Promise<ResultadoObterStatusWorkflowGithub>;
+  dispararWorkflowDispatch?(
+    opcoes: OpcoesDispararWorkflowGithub,
+  ): Promise<ResultadoDispararWorkflowGithub>;
 }
 
 /**
