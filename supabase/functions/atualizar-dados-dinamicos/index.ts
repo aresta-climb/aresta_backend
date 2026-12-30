@@ -1180,11 +1180,15 @@ export function criarManipuladorAtualizarDadosDinamicos(
       let resumoIncendiosNoTick: ResumoBolhasIncendioR2 | null = null;
       if (executarSet.has("nasa_firms_inpe")) {
         try {
+          // Isola o diagnóstico das subfontes orbitais (nasa_firms / inpe_bdqueimadas)
+          // para consolidar sob a chave canônica `nasa_firms_inpe` sem duplicar alertas no Sentry
+          // nem perder o contador de falhas consecutivas entre ticks propagados.
+          const saudeIncendios = new RegistroSaudeFontes(() => agora);
           bolhasIncendio = await coletarIncendiosFlorestaisContornos(
             picos,
             chaveNasaFirms,
             bolhasChuva,
-            saude,
+            saudeIncendios,
             {
               urlBaseNasaFirms: opcoes.urlBaseNasaFirms,
               urlBaseInpe: opcoes.urlBaseInpe,
@@ -1194,7 +1198,7 @@ export function criarManipuladorAtualizarDadosDinamicos(
               },
             },
           );
-          const saudeInc = saude.paraJson();
+          const saudeInc = saudeIncendios.paraJson();
           const degradacaoIncendios = [
             saudeInc.nasa_firms && saudeInc.nasa_firms.status !== "ok"
               ? `nasa_firms: ${

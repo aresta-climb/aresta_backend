@@ -3560,6 +3560,24 @@ export async function dispararWorkflowsAgendados30m(
 }
 
 /**
+ * Resolve um slug dedicado do Sentry Crons para cada expressão cron do Worker,
+ * impedindo que agendamentos distintos (5 min, 30 min em `:07/:37` e diário `13:00 UTC`)
+ * sobrescrevam o `monitor_config.schedule` uns dos outros no mesmo monitor.
+ */
+export function resolverSlugMonitorSentryCron(
+  monitorSlugBase: string,
+  expressaoCron: string,
+): string {
+  if (expressaoCron === CRON_DISPARO_DATALAKE_30M) {
+    return `${monitorSlugBase}-disparo-datalake-30m`;
+  }
+  if (expressaoCron === CRON_VIGIA_WORKFLOWS_RECORRENTES) {
+    return `${monitorSlugBase}-vigia-workflows`;
+  }
+  return monitorSlugBase;
+}
+
+/**
  * Executa o gatilho agendado (`scheduled`) do Worker com monitoramento Sentry Crons
  * (`in_progress` -> `ok`/`error`) e reporte Fail-Fast de exceções não tratadas ao Sentry.
  */
@@ -3568,9 +3586,10 @@ export async function executarCronAlertas(
   controller?: { cron?: string },
 ): Promise<void> {
   const inicioMs = Date.now();
-  const monitorSlug = env.SENTRY_CRONS_MONITOR_SLUG?.trim() || "aresta-alertas-worker";
+  const monitorSlugBase = env.SENTRY_CRONS_MONITOR_SLUG?.trim() || "aresta-alertas-worker";
   const ambiente = env.SENTRY_ENVIRONMENT?.trim() || "producao";
   const expressaoCron = controller?.cron || "*/5 * * * *";
+  const monitorSlug = resolverSlugMonitorSentryCron(monitorSlugBase, expressaoCron);
   const checkInId = gerarIdCheckInSentry();
 
   await enviarCheckInSentryCrons(

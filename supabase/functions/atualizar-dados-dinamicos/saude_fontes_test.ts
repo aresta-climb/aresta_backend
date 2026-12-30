@@ -815,3 +815,92 @@ test(
     }
   },
 );
+
+test(
+  "reportarTransicoesSaudeSentry exige 2 ciclos consecutivos reais para queimadas, met_norway e rainviewer, mantendo alerta imediato em publicacao_r2_dinamico",
+  async () => {
+    const fontesDoisCiclos = [
+      "nasa_firms",
+      "nasa_firms_inpe",
+      "inpe_bdqueimadas",
+      "met_norway",
+      "rainviewer",
+    ] as const;
+
+    const sentryFake = new RelatorSentryFake();
+    const dsn = "https://chave@o1.ingest.sentry.io/999";
+    const t0 = new Date("2026-12-29T22:13:00.000Z");
+    const tPropagado = new Date("2026-12-29T22:23:00.000Z");
+    const t1 = new Date("2026-12-29T23:13:00.000Z");
+
+    const saudeAnteriorOk: Record<
+      string,
+      { status: "ok"; verificado_em: string; detalhe: string }
+    > = {};
+    const saude1 = new RegistroSaudeFontes(() => t0);
+    for (const fonte of fontesDoisCiclos) {
+      saudeAnteriorOk[fonte] = {
+        status: "ok",
+        verificado_em: "2026-12-29T21:13:00.000Z",
+        detalhe: "ok anterior",
+      };
+      saude1.registrarParcial(fonte, "Signal timed out.");
+    }
+
+    // 1ª falha/parcial isolada é absorvida sem abrir issue no Sentry
+    const enviados1 = await reportarTransicoesSaudeSentry({
+      saudeAtual: saude1,
+      saudeAnterior: saudeAnteriorOk,
+      relator: sentryFake,
+      dsn,
+      agora: t0,
+    });
+    assert.equal(enviados1, 0);
+    assert.equal(sentryFake.eventos.length, 0);
+    for (const fonte of fontesDoisCiclos) {
+      assert.match(
+        saude1.paraJson()[fonte].detalhe ?? "",
+        /\[falhas_consecutivas=1\]/,
+      );
+    }
+
+    // Tick intermediário propagado não infla falhas_consecutivas nem alerta
+    const saudeProp = new RegistroSaudeFontes(() => tPropagado);
+    saudeProp.propagarNaoExecutadas(saude1.paraJson(), [...fontesDoisCiclos]);
+    const enviadosProp = await reportarTransicoesSaudeSentry({
+      saudeAtual: saudeProp,
+      saudeAnterior: saude1.paraJson(),
+      relator: sentryFake,
+      dsn,
+      agora: tPropagado,
+    });
+    assert.equal(enviadosProp, 0);
+    assert.equal(sentryFake.eventos.length, 0);
+
+    // 2ª falha real consecutiva dispara alerta ao Sentry (e publicação R2 continua imediata no 1º ciclo)
+    const saude2 = new RegistroSaudeFontes(() => t1);
+    for (const fonte of fontesDoisCiclos) {
+      saude2.registrarParcial(fonte, "Signal timed out.");
+    }
+    saude2.registrarFalha("publicacao_r2_dinamico", new Error("HTTP 500 R2"));
+    const enviados2 = await reportarTransicoesSaudeSentry({
+      saudeAtual: saude2,
+      saudeAnterior: saudeProp.paraJson(),
+      relator: sentryFake,
+      dsn,
+      agora: t1,
+    });
+    assert.equal(enviados2, fontesDoisCiclos.length + 1);
+    const eventoR2 = sentryFake.eventos.find(
+      (ev) => ev.tags["fonte"] === "publicacao_r2_dinamico",
+    );
+    assert.ok(eventoR2);
+    assert.equal(eventoR2.extras["falhas_consecutivas"], 1);
+    for (const fonte of fontesDoisCiclos) {
+      const ev = sentryFake.eventos.find((e) => e.tags["fonte"] === fonte);
+      assert.ok(ev);
+      assert.equal(ev.tags["transicao"], "queda");
+      assert.equal(ev.extras["falhas_consecutivas"], 2);
+    }
+  },
+);
