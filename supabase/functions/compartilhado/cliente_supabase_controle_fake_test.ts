@@ -9,6 +9,7 @@ Deno.test("ClienteSupabaseControleFake: simula auth, perfis, sugestoes_branches 
   fake.registrarTokenUsuario("jwt-1", {
     id: "usr-1",
     email: "tonico@arestaclimb.com",
+    app_metadata: { editor_bloqueado: true },
   });
   fake.salvarPerfil({
     user_id: "usr-1",
@@ -21,6 +22,7 @@ Deno.test("ClienteSupabaseControleFake: simula auth, perfis, sugestoes_branches 
 
   const authOk = await client.auth.getUser("jwt-1");
   assertEquals(authOk.data.user.id, "usr-1");
+  assertEquals(authOk.data.user.app_metadata?.editor_bloqueado, true);
   const authInvalido = await client.auth.getUser("inexistente");
   assertEquals(authInvalido.data.user, null);
 

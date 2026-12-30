@@ -17,6 +17,7 @@ import {
   obterRegistroBranch,
   registrarNovaBranch,
   DadosUsuarioAutenticado,
+  MENSAGEM_CONTA_BLOQUEADA_EDITOR,
   RegistroBranchSugestao,
 } from "../compartilhado/cliente_supabase_controle.ts";
 import {
@@ -117,6 +118,13 @@ async function executarFluxoGitProxy(
         ...CABECALHOS_CORS,
         "WWW-Authenticate": 'Basic realm="git-proxy"',
       },
+    });
+  }
+
+  if (usuario.editorBloqueado) {
+    return new Response(MENSAGEM_CONTA_BLOQUEADA_EDITOR, {
+      status: 403,
+      headers: CABECALHOS_CORS,
     });
   }
 

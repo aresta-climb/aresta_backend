@@ -3,10 +3,25 @@
 
 import { createClient, SupabaseClient } from "@supabase/supabase-js";
 
+export const MENSAGEM_CONTA_BLOQUEADA_EDITOR =
+  "Acesso negado: esta conta não está habilitada para utilizar o Aresta Editor.";
+
 export interface DadosUsuarioAutenticado {
   idUsuario: string;
   email: string;
   nomeCompleto: string;
+  editorBloqueado?: boolean;
+}
+
+/**
+ * Verifica se os metadados administrativos (`app_metadata` / `raw_app_meta_data`)
+ * marcam explicitamente a conta como bloqueada para uso do Aresta Editor Desktop.
+ */
+export function possuiBloqueioEditor(appMetadata: unknown): boolean {
+  if (typeof appMetadata !== "object" || appMetadata === null) {
+    return false;
+  }
+  return (appMetadata as Record<string, unknown>).editor_bloqueado === true;
 }
 
 export interface RegistroBranchSugestao {
@@ -94,6 +109,15 @@ export async function validarTokenJwt(
 
   const usuario = data.user;
   const email = usuario.email ?? "";
+  if (possuiBloqueioEditor(usuario.app_metadata)) {
+    return {
+      idUsuario: usuario.id,
+      email,
+      nomeCompleto: email,
+      editorBloqueado: true,
+    };
+  }
+
   let nomePerfilPublico = "";
   const { data: perfilData, error: perfilErro } = await cliente
     .from("perfis")
@@ -116,6 +140,7 @@ export async function validarTokenJwt(
     idUsuario: usuario.id,
     email,
     nomeCompleto,
+    editorBloqueado: false,
   };
 }
 

@@ -96,6 +96,51 @@ Deno.test("previa-worker: POST /sessoes rejeita sem JWT ou token inválido e cri
   assertEquals(env.requisicoesAuditoria.length, 1);
 });
 
+Deno.test("previa-worker: POST /sessoes e GET /ws recusam com HTTP 403 conta com app_metadata.editor_bloqueado === true sem gravar auditoria nem reportar ao Sentry", async () => {
+  gerenciador.limparTodas();
+  const relatorFake = new RelatorSentryFake();
+  const jwtBloqueado = criarJwtSintaticoTeste("usr_moderado_403");
+  const env = criarAmbientePreviaFake(
+    {
+      [jwtBloqueado]: {
+        id: "usr_moderado_403",
+        email: "moderado@arestaclimb.com",
+        appMetadata: { editor_bloqueado: true },
+      },
+    },
+    {
+      SENTRY_DSN: "https://pub@o1.ingest.sentry.io/1",
+      relatorSentry: relatorFake,
+    },
+  );
+
+  const resSessao = await worker.fetch(
+    new Request("https://previa.arestaclimb.com/sessoes", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${jwtBloqueado}` },
+    }),
+    env,
+  );
+  assertEquals(resSessao.status, 403);
+  const corpoSessao = await resSessao.json();
+  assertStringIncludes(corpoSessao.erro, "não está habilitada para utilizar o Aresta Editor");
+
+  const resWs = await worker.fetch(
+    new Request("https://previa.arestaclimb.com/ws?sessao=abcd1234", {
+      headers: {
+        Upgrade: "websocket",
+        Authorization: `Bearer ${jwtBloqueado}`,
+      },
+    }),
+    env,
+  );
+  assertEquals(resWs.status, 403);
+  const corpoWs = await resWs.json();
+  assertStringIncludes(corpoWs.erro, "não está habilitada para utilizar o Aresta Editor");
+  assertEquals(env.requisicoesAuditoria.length, 0);
+  assertEquals(relatorFake.eventos.length, 0);
+});
+
 Deno.test("previa-worker: GET /ws valida posse, rejeita ?token= na query, aceita ticket de uso único e reconecta com Authorization Bearer", async () => {
   gerenciador.limparTodas();
   const jwtDono = criarJwtSintaticoTeste("usr_dono_123");

@@ -80,6 +80,53 @@ Deno.test("git-proxy: responde OPTIONS com CORS, rejeita métodos inválidos (40
   assertEquals(resPut.status, 405);
 });
 
+Deno.test("git-proxy: bloqueia com HTTP 403 conta com app_metadata.editor_bloqueado === true sem chamar GitHub nem reportar ao Sentry", async () => {
+  const { supabaseFake, relatorFake, contextoBase } = criarAmbienteGitProxy();
+  supabaseFake.registrarTokenUsuario("token-editor-bloqueado", {
+    id: "user-moderado",
+    email: "moderado@teste.com",
+    app_metadata: { editor_bloqueado: true },
+  });
+  let chamouGithub = false;
+
+  const resInfo = await processarRequisicaoGitProxy(
+    new Request("http://localhost/git-proxy/info/refs?service=git-receive-pack", {
+      method: "GET",
+      headers: { Authorization: "Bearer token-editor-bloqueado" },
+    }),
+    {
+      ...contextoBase,
+      executarFetchGithub: () => {
+        chamouGithub = true;
+        return Promise.resolve(new Response("ok", { status: 200 }));
+      },
+    },
+  );
+  assertEquals(resInfo.status, 403);
+  assertStringIncludes(await resInfo.text(), "não está habilitada para utilizar o Aresta Editor");
+
+  const payload = criarPayloadPktLine(
+    `${"0".repeat(40)} ${"a".repeat(40)} refs/heads/edicao-teste-123\0report-status\n`,
+  );
+  const resPush = await processarRequisicaoGitProxy(
+    new Request("http://localhost/git-proxy/git-receive-pack", {
+      method: "POST",
+      headers: { Authorization: "Bearer token-editor-bloqueado" },
+      body: payload as unknown as BodyInit,
+    }),
+    {
+      ...contextoBase,
+      executarFetchGithub: () => {
+        chamouGithub = true;
+        return Promise.resolve(new Response("ok", { status: 200 }));
+      },
+    },
+  );
+  assertEquals(resPush.status, 403);
+  assertEquals(chamouGithub, false);
+  assertEquals(relatorFake.eventos.length, 0);
+});
+
 Deno.test("git-proxy: GET /info/refs encaminha para GitHub com AbortSignal e reporta 502 ao Sentry", async () => {
   const { relatorFake, contextoBase } = criarAmbienteGitProxy();
   let urlEncaminhada = "";

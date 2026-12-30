@@ -5,8 +5,8 @@ Este repositório contém a infraestrutura de backend e as Edge Functions do **A
 ## 🎯 Funcionalidades Principais
 
 1. **Sistema de Colaboração e Publicação do Aresta Editor**:
-   - `git-proxy`: Proxy transparente para Git Smart HTTP com firewall de branch (`sugestao-*`), verificação de colisão e controle de autoria.
-   - `create-pr`: API REST para validação de escopo de pastas (`database/` restrito) e abertura de Pull Requests automatizados via Bot no GitHub (`aresta-climb/aresta_db`).
+   - `git-proxy`: Proxy transparente para Git Smart HTTP com firewall de branch (`sugestao-*`), verificação de colisão, controle de autoria e bloqueio granular de moderação (`app_metadata.editor_bloqueado`, HTTP `403`).
+   - `create-pr`: API REST para validação de escopo de pastas (`database/` restrito), verificação de `app_metadata.editor_bloqueado` (HTTP `403`) e abertura de Pull Requests automatizados via Bot no GitHub (`aresta-climb/aresta_db`).
 2. **Sistema de Feedback In-App**:
    - `app-feedback`: Processamento seguro de relatórios, capturas de tela e diagnósticos do app móvel (com validação via Firebase App Check) para abertura de Issues no GitHub e persistência restrita no Supabase.
 3. **Clima Regional, Incêndios, Altimetria SRTM, Malha Viária e Contas/Comunidade**:
