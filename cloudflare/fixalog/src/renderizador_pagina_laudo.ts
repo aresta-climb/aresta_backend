@@ -2,10 +2,19 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import {
+  CATALOGO_IDIOMAS_OFICIAIS_ARESTA,
+  type IdiomaOficialAresta,
+} from "../../../aresta_api/openapi/generated/ts/idiomas_oficiais.ts";
+import {
   LinhaChavesUsuarioFixalog,
   LinhaLaudosFixalog,
   LinhaVersoesLaudoFixalog,
 } from "../../../aresta_api/sql/generated/ts/fixalog_d1_sql.ts";
+import {
+  extrairIdiomaEDirecaoXhtml,
+  obterDicionarioLaudo,
+  obterMetadadosIdiomaLaudo,
+} from "./i18n_laudo.ts";
 
 /**
  * Representa o conteúdo XHTML de um material anexo embutido dentro do `.epub` principal
@@ -16,6 +25,12 @@ export interface MaterialAnexoXhtml {
   xhtml: string;
   prefixoInternoOebps?: string;
 }
+
+export type TipoErroPaginaLaudo =
+  | "parametro_invalido"
+  | "laudo_nao_encontrado"
+  | "versao_nao_encontrada"
+  | "laudo_bloqueado";
 
 export const SCRIPT_LAUDO_PUBLICO =
   '(function(){var b=document.getElementById("btn-exportar-pdf");if(b){b.addEventListener("click",function(){window.print();});}if(window.location.search.indexOf("print=1")!==-1){window.addEventListener("load",function(){window.print();});}})();';
@@ -28,6 +43,66 @@ export const CABECALHO_CSP_LAUDO_PUBLICO =
 
 export const CABECALHO_CSP_EM_ANALISE =
   "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; style-src 'self' 'unsafe-inline'; script-src 'sha256-5sse67SQQvw8tflvE9cdeMpZXkIK/xA6dtSLIMPNTR8='";
+
+export const CABECALHO_CSP_PAGINA_ERRO =
+  "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; style-src 'self' 'unsafe-inline'; script-src 'none'";
+
+const ESTILOS_SELETOR_IDIOMA = `
+    .seletor-idioma-fixalog {
+      position: relative;
+      display: inline-block;
+    }
+    .seletor-idioma-fixalog summary {
+      list-style: none;
+      cursor: pointer;
+      padding: 3px 10px;
+      border-radius: 999px;
+      border: 1px solid #2e7d32;
+      background: rgba(46, 125, 50, 0.22);
+      color: #e8f5e9;
+      font-size: 12px;
+      font-weight: 700;
+      user-select: none;
+    }
+    .seletor-idioma-fixalog summary::-webkit-details-marker {
+      display: none;
+    }
+    .seletor-idioma-fixalog nav {
+      position: absolute;
+      inset-inline-end: 0;
+      top: calc(100% + 6px);
+      min-width: 170px;
+      background: #1c1f22;
+      border: 1px solid #2e343b;
+      border-radius: 10px;
+      padding: 6px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+      z-index: 40;
+    }
+    .seletor-idioma-fixalog ul {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .seletor-idioma-fixalog a {
+      display: block;
+      padding: 6px 10px;
+      border-radius: 6px;
+      color: #e5e7eb;
+      text-decoration: none;
+      font-size: 12.5px;
+      text-align: start;
+    }
+    .seletor-idioma-fixalog a:hover,
+    .seletor-idioma-fixalog a[aria-current="true"] {
+      background: #2e7d32;
+      color: #ffffff;
+      font-weight: 700;
+    }
+`;
 
 function escaparHtml(texto: string): string {
   return texto
@@ -65,7 +140,6 @@ function ehUrlSeguraParaAtributo(valorBruto: string): boolean {
   if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[a-z0-9+/=]+$/i.test(limpo)) {
     return true;
   }
-  // Caminhos relativos sem esquema (sem ":" antes de "/")
   const idxDoisPontos = lower.indexOf(":");
   const idxBarra = lower.indexOf("/");
   return idxDoisPontos === -1 || (idxBarra !== -1 && idxBarra < idxDoisPontos);
@@ -79,10 +153,8 @@ function ehUrlSeguraParaAtributo(valorBruto: string): boolean {
 export function sanitizarHtmlLaudo(html: string): string {
   let limpo = html;
 
-  // 1. Remove comentários HTML (evita diferenciais de parser)
   limpo = limpo.replace(/<!--[\s\S]*?-->/g, "");
 
-  // 2. Remove blocos completos de tags perigosas ou interativas ativas (múltiplas passadas contra aninhamento)
   const regexTagsComCorpo =
     /<\s*(script|style|iframe|object|embed|svg|math|template|noscript|form|textarea|select|button|option|applet|frameset|frame)\b[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi;
   let anterior = "";
@@ -91,19 +163,16 @@ export function sanitizarHtmlLaudo(html: string): string {
     limpo = limpo.replace(regexTagsComCorpo, "");
   }
 
-  // 3. Remove tags soltas / self-closing perigosas remanescentes
   limpo = limpo.replace(
     /<\s*\/?\s*(script|style|iframe|object|embed|svg|math|template|noscript|form|input|textarea|select|button|option|link|meta|base|applet|frameset|frame)\b[^>]*>/gi,
     "",
   );
 
-  // 4. Remove atributos de evento inline (on*) e atributos perigosos (srcdoc, formaction, action, xlink:href)
   limpo = limpo.replace(
     /\s+(?:on[a-z0-9_-]+|srcdoc|formaction|action|xlink:href)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi,
     "",
   );
 
-  // 5. Sanitiza URLs em href, src, poster e data
   limpo = limpo.replace(
     /\b(href|src|poster)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi,
     (_m, attr: string, v1?: string, v2?: string, v3?: string) => {
@@ -151,14 +220,16 @@ export function serializarJsonLdSeguro(dados: unknown): string {
 function obterNomeProtocoloAmigavel(
   idProtocolo: string,
   categoria: string,
+  idioma: IdiomaOficialAresta,
 ): string {
+  const dic = obterDicionarioLaudo(idioma);
   if (
     idProtocolo === "material_registration" ||
     categoria.toUpperCase() === "MATERIAL"
   ) {
-    return "Cadastro Técnico de Material";
+    return dic.protocoloMaterial;
   }
-  return "Laudo de Manutenção de Ferragens";
+  return dic.protocoloManutencao;
 }
 
 function extrairResumoMidiasDoIndice(indicesZipJson: string): {
@@ -214,6 +285,34 @@ function extrairResumoMidiasDoIndice(indicesZipJson: string): {
   };
 }
 
+function renderizarSeletorIdiomaLaudo(params: {
+  idiomaAtivo: IdiomaOficialAresta;
+  caminhoBase: string;
+  versaoQueryExplicita?: number | null;
+}): string {
+  const dic = obterDicionarioLaudo(params.idiomaAtivo);
+  const metaAtivo = obterMetadadosIdiomaLaudo(params.idiomaAtivo);
+  const rotuloAtivo = `${metaAtivo.codigo_base.toUpperCase()} · ${metaAtivo.nome_autonimo}`;
+
+  const itens = CATALOGO_IDIOMAS_OFICIAIS_ARESTA.map((item) => {
+    const query = params.versaoQueryExplicita
+      ? `?v=${params.versaoQueryExplicita}&lang=${item.codigo_base}`
+      : `?lang=${item.codigo_base}`;
+    const href = `${params.caminhoBase}${query}`;
+    const atualAttr = item.codigo_base === params.idiomaAtivo ? ' aria-current="true"' : "";
+    const rotulo = `${item.codigo_base.toUpperCase()} · ${item.nome_autonimo}`;
+    const dirItem = item.eh_rtl ? "rtl" : "ltr";
+    return `<li><a href="${escaparHtml(href)}" hreflang="${item.codigo_bcp47}" lang="${item.codigo_bcp47}" dir="${dirItem}"${atualAttr}>${escaparHtml(rotulo)}</a></li>`;
+  }).join("");
+
+  return `<details class="seletor-idioma-fixalog">
+        <summary aria-label="${escaparHtml(`${dic.rotuloSeletorIdioma}: ${rotuloAtivo}`)}">${escaparHtml(rotuloAtivo)}</summary>
+        <nav aria-label="${escaparHtml(dic.rotuloListaIdiomas)}">
+          <ul>${itens}</ul>
+        </nav>
+      </details>`;
+}
+
 /**
  * Reescreve os caminhos internos de mídia (`midia/...` ou `midias/...`) e links de materiais (`materiais/<uuid>/relatorio.xhtml`)
  * do `OEBPS/relatorio.xhtml` para apontarem para as rotas Byte-Range e páginas públicas do Worker.
@@ -227,14 +326,12 @@ export function reescreverCaminhosMidiaXhtml(params: {
   const { xhtml, idSessao, versao, prefixoInternoOebps = "OEBPS" } = params;
   const idSeguro = encodeURIComponent(idSessao);
 
-  // Reescreve src="midia(s)/...", poster="midia(s)/..." e href="midia(s)/..."
   let transformado = xhtml.replace(
     /\b(src|poster|href)="(midias?)\/([^"]+)"/g,
     (_m, attr, pastaMidia, arquivo) =>
       `${attr}="/v/${idSeguro}/midias/${prefixoInternoOebps}/${pastaMidia}/${arquivo}?v=${versao}"`,
   );
 
-  // Reescreve links de materiais aninhados href="materiais/<uuid>/(OEBPS/)?relatorio.xhtml" -> href="/v/<uuid>"
   transformado = transformado.replace(
     /\bhref="materiais\/([^/"]+)\/(?:OEBPS\/)?relatorio\.xhtml"/g,
     (_m, uuidMat) => `href="/v/${encodeURIComponent(uuidMat)}"`,
@@ -244,14 +341,11 @@ export function reescreverCaminhosMidiaXhtml(params: {
 }
 
 /**
- * Renderiza a página pública HTML5 de visualização do laudo (`GET /v/:id`) com:
+ * Renderiza a página pública HTML5 de visualização do laudo (`GET /v/:id`) nos 9 idiomas oficiais:
  * - Sanitização estrita de XHTML, CSS e JSON-LD contra Stored XSS
- * - Meta tags OpenGraph (`og:title`, `og:description`, `og:image`, `og:url`) para preview rico no WhatsApp
- * - Barra superior de verificação criptográfica (XML-DSig ECDSA P-256 + OpenPubkey OIDC +
- *   histórico da chave pública e contagem em tempo real de laudos assinados no D1)
- * - Seletor de versões imutáveis (`v1`, `v2`...)
- * - Botão principal de download do `.epub` assinado e opção discreta de exportar/imprimir PDF pelo navegador
- * - Seção anexa de fichas de materiais referenciados para impressão unificada (`@media print`)
+ * - Meta tags OpenGraph (`og:title`, `og:description`, `og:image`, `og:url`, `og:locale`)
+ * - Seletor de idioma zero-JS `SIGLA · Autônimo` preservando os hashes SHA-256 de CSP
+ * - Isolamento bidirecional (`lang`/`dir`) do miolo XHTML assinado e anexos sem alterar o conteúdo pericial
  */
 export function renderizarPaginaPublicaLaudo(params: {
   laudo: LinhaLaudosFixalog;
@@ -262,6 +356,10 @@ export function renderizarPaginaPublicaLaudo(params: {
   xhtmlOriginal: string;
   cssOriginal: string;
   materiaisAnexosXhtml?: MaterialAnexoXhtml[];
+  idiomaCasca?: IdiomaOficialAresta;
+  idiomaExplicitoQuery?: IdiomaOficialAresta | null;
+  versaoQueryExplicita?: number | null;
+  contentOpfXml?: string | null;
 }): string {
   const {
     laudo,
@@ -272,7 +370,16 @@ export function renderizarPaginaPublicaLaudo(params: {
     xhtmlOriginal,
     cssOriginal,
     materiaisAnexosXhtml = [],
+    idiomaCasca = "pt",
+    idiomaExplicitoQuery = null,
+    versaoQueryExplicita = null,
+    contentOpfXml = null,
   } = params;
+
+  const metaCasca = obterMetadadosIdiomaLaudo(idiomaCasca);
+  const dic = obterDicionarioLaudo(idiomaCasca);
+  const dirCasca = metaCasca.eh_rtl ? "rtl" : "ltr";
+  const mioloMeta = extrairIdiomaEDirecaoXhtml(xhtmlOriginal, contentOpfXml);
 
   const xhtmlReescrito = reescreverCaminhosMidiaXhtml({
     xhtml: xhtmlOriginal,
@@ -280,7 +387,6 @@ export function renderizarPaginaPublicaLaudo(params: {
     versao: versaoExibida.versao,
   });
 
-  // Extrai o conteúdo interno de <body>...</body> se presente e sanitiza contra Stored XSS
   const matchBody = xhtmlReescrito.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
   const corpoRelatorio = sanitizarHtmlLaudo(
     matchBody ? matchBody[1] : xhtmlReescrito,
@@ -297,6 +403,7 @@ export function renderizarPaginaPublicaLaudo(params: {
   const nomeProtocolo = obterNomeProtocoloAmigavel(
     laudo.id_protocolo,
     laudo.categoria,
+    idiomaCasca,
   );
   const resumoMidias = extrairResumoMidiasDoIndice(
     versaoExibida.indices_zip_json,
@@ -304,24 +411,46 @@ export function renderizarPaginaPublicaLaudo(params: {
   const idSessaoUrl = encodeURIComponent(laudo.id_sessao);
   const urlCanonica = `https://fixalog.app/v/${idSessaoUrl}`;
   const ogTitle = `${escaparHtml(laudo.titulo)} — ${escaparHtml(nomeProtocolo)} (Fixalog v${versaoExibida.versao})`;
-  const ogDescription = `Autor: ${escaparHtml(versaoExibida.nome_mantenedor)}${clubeTexto} • ${resumoMidias.totalFotos} foto(s), ${resumoMidias.totalVideos} vídeo(s) • Assinado digitalmente ECDSA P-256 (Fixalog v${versaoExibida.versao})`;
-  const metaOgImage = resumoMidias.primeiraFotoCaminho
-    ? `\n  <meta property="og:image" content="https://fixalog.app/v/${idSessaoUrl}/midias/${resumoMidias.primeiraFotoCaminho}?v=${versaoExibida.versao}" />`
+  const ogDescription = `${escaparHtml(dic.rotuloAutor)}: ${escaparHtml(versaoExibida.nome_mantenedor)}${clubeTexto} • ${escaparHtml(dic.formatarResumoMidias(resumoMidias.totalFotos, resumoMidias.totalVideos))} • ${escaparHtml(dic.descricaoOgAssinado(versaoExibida.versao))}`;
+  const caminhoPrimeiraFotoSeguro = resumoMidias.primeiraFotoCaminho
+    ? resumoMidias.primeiraFotoCaminho
+        .split("/")
+        .map((segmento) => encodeURIComponent(segmento))
+        .join("/")
+    : null;
+  const metaOgImage = caminhoPrimeiraFotoSeguro
+    ? `\n  <meta property="og:image" content="${escaparHtml(`https://fixalog.app/v/${idSessaoUrl}/midias/${caminhoPrimeiraFotoSeguro}?v=${versaoExibida.versao}`)}" />`
     : "";
 
   const linksVersoes = todasVersoes
     .map((v) => {
       const ativa = v.versao === versaoExibida.versao;
       const classe = ativa ? "pilula-versao ativa" : "pilula-versao";
-      return `<a class="${classe}" href="/v/${idSessaoUrl}?v=${v.versao}">v${v.versao}</a>`;
+      const sufixoLang = idiomaExplicitoQuery
+        ? `&amp;lang=${idiomaExplicitoQuery}`
+        : "";
+      return `<a class="${classe}" href="/v/${idSessaoUrl}?v=${v.versao}${sufixoLang}">v${v.versao}</a>`;
     })
     .join(" ");
+
+  const seletorIdiomaHtml = renderizarSeletorIdiomaLaudo({
+    idiomaAtivo: idiomaCasca,
+    caminhoBase: `/v/${idSessaoUrl}`,
+    versaoQueryExplicita,
+  });
 
   const secaoMateriaisAnexos =
     materiaisAnexosXhtml.length > 0
       ? `<section class="anexo-materiais-impressao">
     ${materiaisAnexosXhtml
       .map((mat) => {
+        const metaMat = extrairIdiomaEDirecaoXhtml(mat.xhtml);
+        const langMat = metaMat.possuiLangNoXhtml
+          ? metaMat.mioloLang
+          : mioloMeta.mioloLang;
+        const dirMat = metaMat.possuiLangNoXhtml
+          ? metaMat.mioloDir
+          : mioloMeta.mioloDir;
         const reescritoMat = reescreverCaminhosMidiaXhtml({
           xhtml: mat.xhtml,
           idSessao: laudo.id_sessao,
@@ -336,7 +465,7 @@ export function renderizarPaginaPublicaLaudo(params: {
         const corpoMat = sanitizarHtmlLaudo(
           matchBodyMat ? matchBodyMat[1] : reescritoMat,
         );
-        return `<article class="ficha-material-anexo" data-material-id="${escaparHtml(mat.idMaterial)}">${corpoMat}</article>`;
+        return `<article class="ficha-material-anexo" data-material-id="${escaparHtml(mat.idMaterial)}" lang="${escaparHtml(langMat)}" dir="${dirMat}">${corpoMat}</article>`;
       })
       .join("\n    ")}
   </section>`
@@ -356,8 +485,10 @@ export function renderizarPaginaPublicaLaudo(params: {
     mainEntityOfPage: urlCanonica,
   });
 
+  const dataChaveHtml = `<span dir="ltr">${escaparHtml(dataChave)}</span>`;
+
   return `<!DOCTYPE html>
-<html lang="pt-BR">
+<html lang="${metaCasca.codigo_bcp47}" dir="${dirCasca}">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -366,6 +497,7 @@ export function renderizarPaginaPublicaLaudo(params: {
   <link rel="canonical" href="${urlCanonica}" />
   <title>${escaparHtml(laudo.titulo)} — Fixalog v${versaoExibida.versao}</title>
   <meta property="og:type" content="article" />
+  <meta property="og:locale" content="${metaCasca.og_locale}" />
   <meta property="og:title" content="${ogTitle}" />
   <meta property="og:description" content="${ogDescription}" />
   <meta property="og:url" content="${urlCanonica}" />
@@ -387,6 +519,12 @@ export function renderizarPaginaPublicaLaudo(params: {
       justify-content: space-between;
       align-items: center;
       gap: 12px;
+    }
+    .barra-verificacao-fixalog .controles-topo {
+      display: inline-flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
     }
     .selo-integro {
       display: inline-flex;
@@ -442,6 +580,7 @@ export function renderizarPaginaPublicaLaudo(params: {
       border-top: 2px dashed #ccc;
       padding-top: 24px;
     }
+    ${ESTILOS_SELETOR_IDIOMA}
     @media print {
       .barra-verificacao-fixalog {
         display: none !important;
@@ -458,22 +597,25 @@ export function renderizarPaginaPublicaLaudo(params: {
   <header id="barra-verificacao-criptografica" class="barra-verificacao-fixalog">
     <div class="linha-topo">
       <div>
-        <span class="selo-integro">✓ Assinatura XML-DSig ECDSA P-256 Íntegra</span>
-        <span> • Atestado OIDC (${escaparHtml(provedorOidc)}) Verificado</span>
-        <span> • Autor: <strong>${escaparHtml(versaoExibida.nome_mantenedor)}</strong>${clubeTexto}</span>
+        <span class="selo-integro">${escaparHtml(dic.seloIntegro)}</span>
+        <span> • ${escaparHtml(dic.atestadoOidc(provedorOidc))}</span>
+        <span> • ${escaparHtml(dic.rotuloAutor)}: <strong>${escaparHtml(versaoExibida.nome_mantenedor)}</strong>${clubeTexto}</span>
       </div>
-      <div id="seletor-versoes-laudo" class="seletor-versoes">
-        <span>Versões:</span>
-        ${linksVersoes}
+      <div class="controles-topo">
+        <div id="seletor-versoes-laudo" class="seletor-versoes">
+          <span>${escaparHtml(dic.rotuloVersoes)}</span>
+          ${linksVersoes}
+        </div>
+        ${seletorIdiomaHtml}
       </div>
     </div>
     <div class="acoes-laudo">
-      <span>Chave ECDSA: <code>${escaparHtml(fpCurto)}…</code> (desde ${escaparHtml(dataChave)}) • <strong>${totalLaudosAssinadosPelaChave} laudo(s) assinado(s) por esta chave</strong></span>
-      <a href="/v/${idSessaoUrl}/epub?v=${versaoExibida.versao}">Baixar .epub Assinado</a>
-      <button type="button" id="btn-exportar-pdf" class="acao-secundaria-pdf">Exportar PDF / Imprimir</button>
+      <span>${escaparHtml(dic.rotuloChaveEcdsa)} <code dir="ltr">${escaparHtml(fpCurto)}…</code> (${dic.desdeData(dataChaveHtml)}) • <strong>${escaparHtml(dic.formatarContagemLaudos(totalLaudosAssinadosPelaChave))}</strong></span>
+      <a href="/v/${idSessaoUrl}/epub?v=${versaoExibida.versao}">${escaparHtml(dic.baixarEpub)}</a>
+      <button type="button" id="btn-exportar-pdf" class="acao-secundaria-pdf">${escaparHtml(dic.exportarPdf)}</button>
     </div>
   </header>
-  ${corpoRelatorio}
+  <div class="conteudo-laudo-epub" lang="${escaparHtml(mioloMeta.mioloLang)}" dir="${mioloMeta.mioloDir}">${corpoRelatorio}</div>
   ${secaoMateriaisAnexos}
   <script>${SCRIPT_LAUDO_PUBLICO}</script>
 </body>
@@ -481,27 +623,42 @@ export function renderizarPaginaPublicaLaudo(params: {
 }
 
 /**
- * Renderiza a página de espera (`202 Accepted`) exibida enquanto a versão do laudo
- * está em análise assíncrona de segurança (`status_moderacao === 'em_analise'`),
- * com atualização automática assim que o processamento é concluído.
+ * Renderiza a página de espera (`202 Accepted`) nos 9 idiomas exibida enquanto a versão do
+ * laudo está em análise assíncrona de segurança (`status_moderacao === 'em_analise'`).
  */
 export function renderizarPaginaEmAnaliseLaudo(params: {
   laudo: LinhaLaudosFixalog;
   versaoExibida: LinhaVersoesLaudoFixalog;
+  idiomaCasca?: IdiomaOficialAresta;
+  versaoQueryExplicita?: number | null;
 }): string {
-  const { laudo, versaoExibida } = params;
+  const {
+    laudo,
+    versaoExibida,
+    idiomaCasca = "pt",
+    versaoQueryExplicita = null,
+  } = params;
+  const metaCasca = obterMetadadosIdiomaLaudo(idiomaCasca);
+  const dic = obterDicionarioLaudo(idiomaCasca);
+  const dirCasca = metaCasca.eh_rtl ? "rtl" : "ltr";
   const clubeTexto = versaoExibida.clube_mantenedor
     ? ` (${escaparHtml(versaoExibida.clube_mantenedor)})`
     : "";
+  const idSessaoUrl = encodeURIComponent(laudo.id_sessao);
+  const seletorIdiomaHtml = renderizarSeletorIdiomaLaudo({
+    idiomaAtivo: idiomaCasca,
+    caminhoBase: `/v/${idSessaoUrl}`,
+    versaoQueryExplicita,
+  });
 
   return `<!DOCTYPE html>
-<html lang="pt-BR">
+<html lang="${metaCasca.codigo_bcp47}" dir="${dirCasca}">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="robots" content="noindex, nofollow" />
   <meta http-equiv="refresh" content="3" />
-  <title>Em análise: ${escaparHtml(laudo.titulo)} — Fixalog v${versaoExibida.versao}</title>
+  <title>${escaparHtml(dic.emAnaliseTituloAba(laudo.titulo, versaoExibida.versao))}</title>
   <style>
     body {
       margin: 0;
@@ -524,6 +681,11 @@ export function renderizarPaginaEmAnaliseLaudo(params: {
       padding: 32px 26px;
       text-align: center;
       box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45);
+    }
+    .topo-seletor {
+      display: flex;
+      justify-content: flex-end;
+      margin-bottom: 12px;
     }
     .spinner {
       width: 42px;
@@ -549,6 +711,10 @@ export function renderizarPaginaEmAnaliseLaudo(params: {
       text-transform: uppercase;
       letter-spacing: 0.06em;
     }
+    html[dir="rtl"] .selo {
+      letter-spacing: 0;
+      text-transform: none;
+    }
     h1 {
       font-size: 21px;
       margin: 0 0 10px;
@@ -567,20 +733,132 @@ export function renderizarPaginaEmAnaliseLaudo(params: {
       padding-top: 14px;
       margin-top: 16px;
     }
+    ${ESTILOS_SELETOR_IDIOMA}
   </style>
 </head>
 <body>
   <main class="cartao-analise">
+    <div class="topo-seletor">${seletorIdiomaHtml}</div>
     <div class="spinner" aria-hidden="true"></div>
-    <span class="selo">Processando Laudo v${versaoExibida.versao}</span>
-    <h1>Laudo em verificação automática de segurança</h1>
-    <p>O pacote pericial <strong>${escaparHtml(laudo.titulo)}</strong> já teve sua assinatura digital ECDSA P-256 validada e está passando pela verificação automática de mídias.</p>
-    <p>Esta página será atualizada automaticamente assim que o laudo estiver disponível (geralmente em poucos segundos).</p>
+    <span class="selo">${escaparHtml(dic.emAnaliseSelo(versaoExibida.versao))}</span>
+    <h1>${escaparHtml(dic.emAnaliseTitulo)}</h1>
+    <p>${dic.emAnaliseParagrafo1(escaparHtml(laudo.titulo))}</p>
+    <p>${escaparHtml(dic.emAnaliseParagrafo2)}</p>
     <div class="meta-autor">
-      Autor verificado: <strong>${escaparHtml(versaoExibida.nome_mantenedor)}</strong>${clubeTexto}
+      ${escaparHtml(dic.emAnaliseAutorVerificado)}: <strong>${escaparHtml(versaoExibida.nome_mantenedor)}</strong>${clubeTexto}
     </div>
   </main>
   <script>${SCRIPT_EM_ANALISE_LAUDO}</script>
+</body>
+</html>`;
+}
+
+/**
+ * Renderiza páginas HTML de erro (`400`, `404` e `451`) nos 9 idiomas oficiais,
+ * sem JavaScript inline (`script-src 'none'`) e com `noindex, nofollow`.
+ */
+export function renderizarPaginaErroLaudo(params: {
+  tipoErro: TipoErroPaginaLaudo;
+  idiomaCasca?: IdiomaOficialAresta;
+  caminhoBaseSeletor?: string;
+}): string {
+  const {
+    tipoErro,
+    idiomaCasca = "pt",
+    caminhoBaseSeletor = "",
+  } = params;
+  const metaCasca = obterMetadadosIdiomaLaudo(idiomaCasca);
+  const dic = obterDicionarioLaudo(idiomaCasca);
+  const dirCasca = metaCasca.eh_rtl ? "rtl" : "ltr";
+
+  let status = 404;
+  let titulo = dic.erro404LaudoTitulo;
+  let descricao = dic.erro404LaudoDescricao;
+  if (tipoErro === "parametro_invalido") {
+    status = 400;
+    titulo = dic.erro400Titulo;
+    descricao = dic.erro400Descricao;
+  } else if (tipoErro === "versao_nao_encontrada") {
+    status = 404;
+    titulo = dic.erro404VersaoTitulo;
+    descricao = dic.erro404VersaoDescricao;
+  } else if (tipoErro === "laudo_bloqueado") {
+    status = 451;
+    titulo = dic.erro451Titulo;
+    descricao = dic.erro451Descricao;
+  }
+
+  const seletorIdiomaHtml = renderizarSeletorIdiomaLaudo({
+    idiomaAtivo: idiomaCasca,
+    caminhoBase: caminhoBaseSeletor,
+  });
+
+  return `<!DOCTYPE html>
+<html lang="${metaCasca.codigo_bcp47}" dir="${dirCasca}">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>${escaparHtml(titulo)} — Fixalog</title>
+  <style>
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #121416;
+      color: #f3f0e8;
+      font-family: system-ui, -apple-system, sans-serif;
+      padding: 20px;
+    }
+    .cartao-erro {
+      max-width: 520px;
+      width: 100%;
+      background: #1c1f22;
+      border: 1px solid #2e343b;
+      border-top: 3px solid #cf563d;
+      border-radius: 16px;
+      padding: 32px 26px;
+      text-align: center;
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45);
+    }
+    .topo-seletor {
+      display: flex;
+      justify-content: flex-end;
+      margin-bottom: 12px;
+    }
+    .selo {
+      display: inline-block;
+      background: rgba(207, 86, 61, 0.16);
+      color: #ffab91;
+      font-size: 12px;
+      font-weight: 700;
+      padding: 4px 12px;
+      border-radius: 999px;
+      margin-bottom: 12px;
+    }
+    h1 {
+      font-size: 21px;
+      margin: 0 0 10px;
+      color: #ffffff;
+    }
+    p {
+      font-size: 14.5px;
+      line-height: 1.55;
+      color: #b0b8c1;
+      margin: 0;
+    }
+    ${ESTILOS_SELETOR_IDIOMA}
+  </style>
+</head>
+<body>
+  <main class="cartao-erro">
+    <div class="topo-seletor">${seletorIdiomaHtml}</div>
+    <span class="selo" dir="ltr">${escaparHtml(dic.rotuloCodigoErro(status))}</span>
+    <h1>${escaparHtml(titulo)}</h1>
+    <p>${escaparHtml(descricao)}</p>
+  </main>
 </body>
 </html>`;
 }
