@@ -173,7 +173,7 @@ Deno.test("validador_cabecalhos_spdx: escopo compartilhado em supabase/functions
   assertEquals(semSpdx, []);
 });
 
-for (const nomeFuncao of ["app-feedback", "git-proxy", "create-pr", "atualizar-dados-dinamicos", "processar-exclusoes-agendadas"]) {
+for (const nomeFuncao of ["app-feedback", "git-proxy", "create-pr", "atualizar-dados-dinamicos", "processar-exclusoes-agendadas", "enviar-email-auth"]) {
   Deno.test(`validador_cabecalhos_spdx: escopo function ${nomeFuncao} possui cabecalho SPDX MPL-2.0`, async () => {
     const semSpdx = await validarCabecalhosSpdxRepositorio(
       `${RAIZ_REPOSITORIO}/supabase/functions/${nomeFuncao}`,
@@ -263,6 +263,8 @@ Deno.test("validador_cabecalhos_spdx: workflow deploy-gcp.yml valida testes, smo
   );
   assertStringIncludes(conteudoWorkflow, "--tunnel-through-iap");
   assertStringIncludes(conteudoWorkflow, "docker compose up -d --build --remove-orphans --wait --wait-timeout 90");
+  assertStringIncludes(conteudoWorkflow, "docker compose up -d --force-recreate --no-deps --wait --wait-timeout 90 open-meteo-proxy");
+  assertStringIncludes(conteudoWorkflow, ".github/workflows/deploy-gcp.yml");
   assertStringIncludes(conteudoWorkflow, "docker-socket-proxy");
   assertStringIncludes(conteudoWorkflow, "cliente_ingestao_painel.ts");
   assertStringIncludes(conteudoWorkflow, "{{.State.Status}}");
@@ -325,11 +327,14 @@ Deno.test("validador_cabecalhos_spdx: workflow deploy-functions.yml testa migrac
   assertStringIncludes(conteudoWorkflow, 'cloudflare/${{ matrix.worker }}/test/');
   assertStringIncludes(conteudoWorkflow, "- atualizar-dados-dinamicos");
   assertStringIncludes(conteudoWorkflow, "- processar-exclusoes-agendadas");
+  assertStringIncludes(conteudoWorkflow, "- enviar-email-auth");
   assertStringIncludes(
     conteudoWorkflow,
     'supabase functions delete sincronizar-clima-picos --remote="$PROJECT_ID" --yes',
   );
   assertStringIncludes(conteudoWorkflow, "smoke-pos-deploy-exclusao:");
+  assertStringIncludes(conteudoWorkflow, "smoke-pos-deploy-enviar-email-auth:");
+  assertStringIncludes(conteudoWorkflow, "enviar-email-auth");
   assertStringIncludes(conteudoWorkflow, '{"dry_run":true}');
   assert(
     !conteudoWorkflow.includes("secrets.SUPABASE_SERVICE_ROLE_KEY"),
@@ -376,12 +381,20 @@ Deno.test("validador_cabecalhos_spdx: workflow deploy-functions.yml testa migrac
   );
   assertStringIncludes(conteudoPrValidator, 'SUPABASE_PUBLISHABLE_KEY="$PUBLISHABLE_KEY"');
   assertStringIncludes(conteudoPrValidator, 'SUPABASE_SECRET_KEY="$SECRET_KEY"');
+  assertStringIncludes(conteudoPrValidator, "- enviar-email-auth");
+  assertStringIncludes(conteudoPrValidator, "--critico verificador_webhook_auth.ts:100");
+
+  const conteudoSmokeBorda = await Deno.readTextFile(
+    `${RAIZ_REPOSITORIO}/.github/workflows/smoke-pos-deploy-borda.yml`,
+  );
+  assertStringIncludes(conteudoSmokeBorda, "/functions/v1/enviar-email-auth");
 
   // Deve manter supabase/config.toml sem chaves depreciadas no Supabase CLI v3+ e com atualizar-dados-dinamicos
   const conteudoConfigToml = await Deno.readTextFile(
     `${RAIZ_REPOSITORIO}/supabase/config.toml`,
   );
   assertStringIncludes(conteudoConfigToml, "[functions.atualizar-dados-dinamicos]");
+  assertStringIncludes(conteudoConfigToml, "[functions.enviar-email-auth]");
   assert(
     !conteudoConfigToml.includes("[functions.sincronizar-clima-picos]"),
     "supabase/config.toml não deve manter a função legada sincronizar-clima-picos.",

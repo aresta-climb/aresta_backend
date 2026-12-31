@@ -12,15 +12,15 @@ Todo evento operacional é classificado e entregue em um de três tópicos indep
 
 | Tópico no `ntfy` | Canal no Discord | O que chega neste canal | Ícone |
 |---|---|---|---|
-| **`incidentes-prod`** | `#🚨-incidentes-prod` | Crashes fatais (`P0`) e erros (`P1`) em **Produção**, picos de erro (*spikes*) e falhas de deploy/CI nas branches principais (`main`, `master`, tags `v*`). | `PRODUÇÃO` (Vermelho) |
-| **`bugs-pre-prod`** | `#🧪-bugs-pre-prod` | Crashes e erros em faixas de **Teste / Beta** (Google Play Internal/Closed/Open, TestFlight, Editor Beta, simuladores e robôs de revisão das lojas) e em builds locais **`-dev` / Robô Caótico**. | `PRÉ-PROD` (Âmbar) |
+| **`incidentes-prod`** | `#🚨-incidentes-prod` | Crashes fatais (`P0`) e erros (`P1`) em **Produção**, picos de erro (*spikes*) e falhas na allowlist crítica de produção (`aresta_db/deploy.yml`, `aresta_db/monitor-release-editor.yml`, `aresta_backend/smoke-pos-deploy-borda.yml` na `main`/`v*` e erros internos em `pr-db-validator.yml`/`pr-integrator.yml`). | `PRODUÇÃO` (Vermelho) |
+| **`bugs-pre-prod`** | `#🧪-bugs-pre-prod` | Crashes e erros em faixas de **Teste / Beta** (Google Play Internal/Closed/Open, TestFlight, Editor Beta, simuladores e robôs de revisão das lojas), builds **`-dev` / Robô Caótico** e demais falhas de CI/CD, releases e deploys externos em `main`/`v*`. | `PRÉ-PROD` (Âmbar) |
 | **`comunidade-e-prs`** | `#💬-comunidade-e-prs` | **Feedbacks enviados pelo app** (`[Croqui]`, `[App]`, `[Fixalog]`), novos **Pull Requests** (sugestões de croquis e código) e Issues abertas manualmente. | `COMUNIDADE` (Azul-petróleo) |
 
 ```mermaid
 flowchart TD
     S["Sentry & GitHub Webhooks"] --> W["aresta-alertas-worker"]
-    W -->|"Produção & Deploys"| C1["incidentes-prod (Prio 5 e 4)"]
-    W -->|"Teste, Beta, Simuladores & -dev"| C2["bugs-pre-prod (Prio 3 e 2)"]
+    W -->|"Produção & Allowlist Crítica"| C1["incidentes-prod (Prio 5 e 4)"]
+    W -->|"Teste, Beta, -dev & CI/CD Geral"| C2["bugs-pre-prod (Prio 3 e 2)"]
     W -->|"Feedbacks In-App, PRs & Issues"| C3["comunidade-e-prs (Prio 3)"]
 ```
 
@@ -61,10 +61,10 @@ Cada notificação enviada pelo `aresta-alertas-worker` já calibra automaticame
 
 | Prioridade `ntfy` | Comportamento no Celular | Quando é usada |
 |---|---|---|
-| **5 (Máxima / Urgente)** | Alarme forte, vibração longa e destaque persistente | `🚨 [PROD • FATAL]`, spikes de erro e falha crítica no `deploy.yml`, `monitor-release-editor.yml` (`Monitor de Release do Editor` na `main`) ou erro interno em validadores de PR |
-| **4 (Alta)** | Som destacado e pop-up na tela | `🔴 [PROD • ERRO]` e demais falhas de CI/Deploy em `main` ou tags |
+| **5 (Máxima / Urgente)** | Alarme forte, vibração longa e destaque persistente | `🚨 [PROD • FATAL]`, spikes de erro e falhas na allowlist crítica (`aresta_db/deploy.yml`, `monitor-release-editor.yml`, `smoke-pos-deploy-borda.yml` na `main`/`v*`, ou erro interno em `pr-db-validator.yml`/`pr-integrator.yml`) |
+| **4 (Alta)** | Som destacado e pop-up na tela | `🔴 [PROD • ERRO]` (erros não-fatais em produção no Sentry) |
 | **3 (Padrão)** | Bip padrão de notificação | `🟠 [TESTE • FATAL]`, `🟡 [TESTE • ERRO]`, feedbacks de usuários e novos PRs |
-| **2 (Baixa / Silenciosa)** | **Apenas push visual** na barra de notificações (sem som nem vibração) | `⚪ [DEV • FATAL]`, `⚪ [DEV • ERRO]` e `🤖 [CAOS • ...]` |
+| **2 (Baixa / Silenciosa)** | **Apenas push visual** na barra de notificações (sem som nem vibração) | `⚪ [DEV • FATAL]`, `⚪ [DEV • ERRO]`, `🤖 [CAOS • ...]` e falhas gerais de CI/CD, releases ou deploys externos em `main`/`v*` (`🧪 [FALHA DE CI PRÉ-PROD]` / `🧪 [FALHA DE DEPLOY PRÉ-PROD]`) |
 
 > **Dica para finais de semana ou escalada na rocha:** Se quiser pausar notificações de desenvolvimento e QA sem perder problemas reais de usuários, toque e segure apenas o tópico **`bugs-pre-prod`** no app do `ntfy` e ative *Silenciar notificações* (*Mute notifications*), mantendo **`incidentes-prod`** ativo.
 

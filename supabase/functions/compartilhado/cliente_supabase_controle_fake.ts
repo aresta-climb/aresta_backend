@@ -8,6 +8,7 @@ export interface UsuarioAuthFake {
   id: string;
   email?: string;
   user_metadata?: Record<string, unknown>;
+  app_metadata?: Record<string, unknown>;
 }
 
 export interface PerfilPublicoFake {

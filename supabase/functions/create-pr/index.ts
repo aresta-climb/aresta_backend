@@ -14,6 +14,7 @@ import {
   atualizarMetadadosPr,
   obterRegistroBranch,
   DadosUsuarioAutenticado,
+  MENSAGEM_CONTA_BLOQUEADA_EDITOR,
   RegistroBranchSugestao,
 } from "../compartilhado/cliente_supabase_controle.ts";
 import {
@@ -136,6 +137,19 @@ async function executarFluxoCreatePr(
           ...CABECALHOS_CORS,
           "Content-Type": "application/json",
           "WWW-Authenticate": 'Bearer realm="create-pr"',
+        },
+      },
+    );
+  }
+
+  if (usuario.editorBloqueado) {
+    return new Response(
+      JSON.stringify({ erro: MENSAGEM_CONTA_BLOQUEADA_EDITOR }),
+      {
+        status: 403,
+        headers: {
+          ...CABECALHOS_CORS,
+          "Content-Type": "application/json",
         },
       },
     );

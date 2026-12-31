@@ -26,6 +26,7 @@ import {
   type TokenOAuthGoogleEmCache,
 } from "./autenticacao_google_jwt.ts";
 import {
+  ErroConsultaBigQueryRest,
   executarConsultaBigQueryRest,
   parsearInteiroNaoNegativoBigQuery,
   parsearNumeroBigQuery,
@@ -880,6 +881,14 @@ export async function coletarPrevisaoWeatherNext(
       houveErroFatal: false,
     };
   } catch (erro) {
+    if (
+      erro instanceof ErroConsultaBigQueryRest &&
+      !erro.cacheHit &&
+      erro.totalBytesBilled !== null &&
+      erro.totalBytesBilled > 0
+    ) {
+      bytesCobrados += erro.totalBytesBilled;
+    }
     const detalheGenerico = sanitizarErroWeatherNext(erro);
     opcoes.saude?.registrarFalha("weathernext_3", detalheGenerico);
     return {

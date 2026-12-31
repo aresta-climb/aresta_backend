@@ -63,6 +63,7 @@ jobs:
           - create-pr
           - atualizar-dados-dinamicos
           - processar-exclusoes-agendadas
+          - enviar-email-auth
 
     env:
       SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
@@ -218,6 +219,53 @@ jobs:
           echo ""
           if [ "$HTTP_STATUS" -ne 200 ] || ! grep -q '"modo":"saude"' "$CORPO"; then
             echo "::error::Smoke test pós-deploy de processar-exclusoes-agendadas falhou."
+            exit 1
+          fi
+
+  smoke-pos-deploy-enviar-email-auth:
+    name: Smoke Test Pós-Deploy Send Email Hook (Somente Leitura)
+    needs:
+      - migrate-database
+      - deploy
+    if: github.event_name != 'pull_request' && needs.migrate-database.result == 'success' && needs.deploy.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      PROJECT_ID: ${{ secrets.SUPABASE_PROJECT_ID }}
+    steps:
+      - name: Auditar saúde de enviar-email-auth (GET Read-Only)
+        run: |
+          set -euo pipefail
+          if [ -z "$PROJECT_ID" ] || [ -z "$SUPABASE_ACCESS_TOKEN" ]; then
+            echo "::error::Secrets SUPABASE_PROJECT_ID ou SUPABASE_ACCESS_TOKEN ausentes."
+            exit 1
+          fi
+          CHAVES_ARQ=$(mktemp)
+          CORPO=$(mktemp)
+          trap 'rm -f "$CHAVES_ARQ" "$CORPO"' EXIT
+          API_KEYS_STATUS=$(curl -sS -o "$CHAVES_ARQ" -w "%{http_code}" \
+            -H "Authorization: Bearer ${SUPABASE_ACCESS_TOKEN}" \
+            "https://api.supabase.com/v1/projects/${PROJECT_ID}/api-keys?reveal=true")
+          if [ "$API_KEYS_STATUS" -ne 200 ]; then
+            echo "::error::Falha ao consultar api-keys no Supabase Management API (HTTP ${API_KEYS_STATUS})."
+            exit 1
+          fi
+          CHAVE_SECRETA=$(jq -r '.[] | select(.type == "secret" and .name == "default") | .api_key' "$CHAVES_ARQ" | head -n 1)
+          rm -f "$CHAVES_ARQ"
+          if [ -z "$CHAVE_SECRETA" ] || [ "$CHAVE_SECRETA" = "null" ] || [[ "$CHAVE_SECRETA" != sb_secret_* ]]; then
+            echo "::error::Chave secreta default (type=secret, prefixo sb_secret_*) ausente na resposta do Supabase Management API."
+            exit 1
+          fi
+          echo "::add-mask::${CHAVE_SECRETA}"
+          HTTP_STATUS=$(curl -sS -o "$CORPO" -w "%{http_code}" \
+            -X GET "https://${PROJECT_ID}.supabase.co/functions/v1/enviar-email-auth" \
+            -H "Authorization: Bearer ${CHAVE_SECRETA}")
+          echo "HTTP $HTTP_STATUS"
+          cat "$CORPO"
+          echo ""
+          if [ "$HTTP_STATUS" -ne 200 ] || ! jq -e '.modo == "saude" and .resend_configurado == true and .hook_secret_configurado == true' "$CORPO" >/dev/null; then
+            echo "::error::Smoke test pós-deploy de enviar-email-auth falhou."
             exit 1
           fi
 

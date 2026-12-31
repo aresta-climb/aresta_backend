@@ -444,10 +444,52 @@ describe("Integração Real em Workerd/Miniflare — 8 Cloudflare Workers", () =
         );
         assert.equal(resPagina.status, 200);
         assert.equal(resPagina.headers.get("x-frame-options"), "DENY");
+        assert.equal(resPagina.headers.get("vary"), "Accept-Language");
         assert.ok(resPagina.headers.get("content-security-policy"));
         const html = await resPagina.text();
         assert.match(html, /Inspeção Chapeleta Workerd/);
         assert.match(html, /Chapeleta Inox 316L inspecionada/);
+
+        // Negociação multilíngue real no workerd: Accept-Language: ja vs ?lang=ja (sem colisão nem mutação de headers) e ?lang=ar RTL
+        const resAlJa = await instancia.mf.dispatchFetch(
+          `https://fixalog.app/v/${idSessao}`,
+          { headers: { "Accept-Language": "ja-JP,ja;q=0.9" } },
+        );
+        assert.equal(resAlJa.status, 200);
+        assert.equal(resAlJa.headers.get("vary"), "Accept-Language");
+        assert.match(await resAlJa.text(), /<html lang="ja" dir="ltr">/);
+
+        const resQJa = await instancia.mf.dispatchFetch(
+          `https://fixalog.app/v/${idSessao}?lang=ja`,
+        );
+        assert.equal(resQJa.status, 200);
+        assert.equal(resQJa.headers.get("vary"), null);
+        const htmlQJa = await resQJa.text();
+        assert.match(htmlQJa, /<html lang="ja" dir="ltr">/);
+        assert.match(htmlQJa, /v=1&amp;lang=ja/);
+
+        // Hit real do cacheBorda no workerd (sem TypeError de Headers imutáveis)
+        const resQJaHit = await instancia.mf.dispatchFetch(
+          `https://fixalog.app/v/${idSessao}?lang=ja`,
+        );
+        assert.equal(resQJaHit.status, 200);
+        assert.equal(resQJaHit.headers.get("vary"), null);
+
+        const resAr = await instancia.mf.dispatchFetch(
+          `https://fixalog.app/v/${idSessao}?lang=ar`,
+        );
+        assert.equal(resAr.status, 200);
+        const htmlAr = await resAr.text();
+        assert.match(htmlAr, /<html lang="ar" dir="rtl">/);
+        assert.match(htmlAr, /<div class="conteudo-laudo-epub" lang="pt-BR" dir="ltr">/);
+
+        // ?v= inválido retorna 400 HTML localizado (sem D1_TYPE_ERROR no workerd)
+        const resVersaoInvalida = await instancia.mf.dispatchFetch(
+          `https://fixalog.app/v/${idSessao}?v=abc&lang=en`,
+        );
+        assert.equal(resVersaoInvalida.status, 400);
+        assert.equal(resVersaoInvalida.headers.get("cache-control"), "no-store");
+        assert.match(await resVersaoInvalida.text(), /<html lang="en" dir="ltr">/);
 
         const resEpub = await instancia.mf.dispatchFetch(
           `https://fixalog.app/v/${idSessao}/epub`,

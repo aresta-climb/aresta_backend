@@ -39,6 +39,7 @@ const CABECALHOS_SENSIVEIS = new Set([
   "x-api-key",
   "cf-access-client-secret",
   "x-supabase-auth",
+  "webhook-signature",
 ]);
 
 /**
@@ -135,12 +136,33 @@ export function extrairConfiguracaoDsn(
   }
 }
 
-const REGEX_FRAME_COM_FUNCAO = /^\s*at\s+(.+?)\s+\((.+):(\d+):(\d+)\)\s*$/;
-const REGEX_FRAME_DIRETO = /^\s*at\s+(.+):(\d+):(\d+)\s*$/;
+function ehInteiroAscii(texto: string): boolean {
+  if (texto.length === 0) return false;
+  for (let i = 0; i < texto.length; i++) {
+    const code = texto.charCodeAt(i);
+    if (code < 48 || code > 57) return false;
+  }
+  return true;
+}
+
+function parsearLocalizacaoFrame(
+  trecho: string,
+): { filename: string; lineno: number; colno: number } | null {
+  const ultDoisPontos = trecho.lastIndexOf(":");
+  if (ultDoisPontos <= 0) return null;
+  const penultDoisPontos = trecho.lastIndexOf(":", ultDoisPontos - 1);
+  if (penultDoisPontos <= 0) return null;
+  const colStr = trecho.slice(ultDoisPontos + 1);
+  const linStr = trecho.slice(penultDoisPontos + 1, ultDoisPontos);
+  if (!ehInteiroAscii(linStr) || !ehInteiroAscii(colStr)) return null;
+  const filename = trecho.slice(0, penultDoisPontos).trim();
+  if (!filename) return null;
+  return { filename, lineno: Number(linStr), colno: Number(colStr) };
+}
 
 /**
  * Converte a string `Error.stack` do V8/Deno em uma lista de frames do Sentry
- * ordenada do frame mais antigo para o frame mais recente.
+ * ordenada do frame mais antigo para o frame mais recente (parsing linear O(N), livre de ReDoS).
  */
 export function extrairFramesPilha(stack?: string): FramePilhaSentry[] {
   if (!stack) return [];
@@ -149,26 +171,36 @@ export function extrairFramesPilha(stack?: string): FramePilhaSentry[] {
   const linhas = stack.split("\n");
 
   for (const linha of linhas) {
-    const matchComFuncao = REGEX_FRAME_COM_FUNCAO.exec(linha);
-    if (matchComFuncao) {
-      frames.push({
-        function: matchComFuncao[1].trim(),
-        filename: matchComFuncao[2].trim(),
-        lineno: Number(matchComFuncao[3]),
-        colno: Number(matchComFuncao[4]),
-        in_app: !matchComFuncao[2].includes("node_modules"),
-      });
-      continue;
+    const limpa = linha.trim();
+    if (!limpa.startsWith("at ")) continue;
+    const corpo = limpa.slice(3).trim();
+
+    if (corpo.endsWith(")")) {
+      const idxAbre = corpo.lastIndexOf("(");
+      if (idxAbre > 0) {
+        const funcao = corpo.slice(0, idxAbre).trim();
+        const loc = parsearLocalizacaoFrame(corpo.slice(idxAbre + 1, -1).trim());
+        if (funcao && loc) {
+          frames.push({
+            function: funcao,
+            filename: loc.filename,
+            lineno: loc.lineno,
+            colno: loc.colno,
+            in_app: !loc.filename.includes("node_modules"),
+          });
+          continue;
+        }
+      }
     }
 
-    const matchDireto = REGEX_FRAME_DIRETO.exec(linha);
-    if (matchDireto) {
+    const locDireta = parsearLocalizacaoFrame(corpo);
+    if (locDireta) {
       frames.push({
         function: "<anonymous>",
-        filename: matchDireto[1].trim(),
-        lineno: Number(matchDireto[2]),
-        colno: Number(matchDireto[3]),
-        in_app: !matchDireto[1].includes("node_modules"),
+        filename: locDireta.filename,
+        lineno: locDireta.lineno,
+        colno: locDireta.colno,
+        in_app: !locDireta.filename.includes("node_modules"),
       });
     }
   }

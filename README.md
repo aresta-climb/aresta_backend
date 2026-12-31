@@ -5,18 +5,20 @@ Este repositório contém a infraestrutura de backend e as Edge Functions do **A
 ## 🎯 Funcionalidades Principais
 
 1. **Sistema de Colaboração e Publicação do Aresta Editor**:
-   - `git-proxy`: Proxy transparente para Git Smart HTTP com firewall de branch (`sugestao-*`), verificação de colisão e controle de autoria.
-   - `create-pr`: API REST para validação de escopo de pastas (`database/` restrito) e abertura de Pull Requests automatizados via Bot no GitHub (`aresta-climb/aresta_db`).
+   - `git-proxy`: Proxy transparente para Git Smart HTTP com firewall de branch (`sugestao-*`), verificação de colisão, controle de autoria e bloqueio granular de moderação (`app_metadata.editor_bloqueado`, HTTP `403`).
+   - `create-pr`: API REST para validação de escopo de pastas (`database/` restrito), verificação de `app_metadata.editor_bloqueado` (HTTP `403`) e abertura de Pull Requests automatizados via Bot no GitHub (`aresta-climb/aresta_db`).
 2. **Sistema de Feedback In-App**:
    - `app-feedback`: Processamento seguro de relatórios, capturas de tela e diagnósticos do app móvel (com validação via Firebase App Check) para abertura de Issues no GitHub e persistência restrita no Supabase.
 3. **Clima Regional, Incêndios, Altimetria SRTM, Malha Viária e Contas/Comunidade**:
    - `atualizar-dados-dinamicos`: Orquestrador unificado acionado a cada 10 minutos (`3-59/10 * * * *` via `pg_cron` + `pg_net`) que consolida e publica no Cloudflare R2 (`dinamico.arestaclimb.com`, contratos em `aresta_api/openapi/{clima,clima_dinamico,interacoes_comunidade}.yaml`): (a) a camada comunitária aberta sob ODbL 1.0 (`LICENCA.txt` e `v1/picos/{pico_id}/comunidade.{binarypb,yaml}`, drenando `picos_comunidade_pendentes` a partir de `public.interacoes_comunidade` sem expor autores em carência); e (b) clima, observações físicas (`RainViewer`, `CEMADEN`, `NASA FIRMS`/`INPE`, `Open-Meteo` via proxy GCP + `Met Norway`, `INMET`, `PARDIG-NRT`, `WeatherNext 3` privado, altimetria SRTM e rodovias OSM), publicando `v1/indice.{binarypb,yaml}` e `v1/picos/{pico_id}/previsao.{binarypb,yaml}`.
    - `processar-exclusoes-agendadas`: Orquestrador diário (`15 4 * * *` via `pg_cron` + `pg_net` + Vault) que processa contas com carência de exclusão de 7 dias vencida (PEA-0036): limpa mídia no Cloudflare R2 diretamente via API S3 privada assinada com AWS SigV4 (sem rotas `/admin` expostas em Workers), executa `purgar_conta_agendada` transacionalmente (removendo contribuições, marcando `picos_comunidade_pendentes` e preservando encerramentos de alertas alheios sob o sentinela neutro `Sistema`), e envia e-mail transacional localizado (9 idiomas oficiais de `aresta_api/idiomas_oficiais`) via Resend (`conta@arestaclimb.com`). Suporta `{"dry_run": true}` para auditoria de saúde pós-deploy somente-leitura.
+   - `enviar-email-auth`: Supabase *Send Email Auth Hook* assinado por HMAC-SHA256 Standard Webhooks (`SEND_EMAIL_HOOK_SECRET`, `PMA-0055`) que resolve o idioma do escalador em cascata fechada (`public.perfis.idioma_preferido` → `user_metadata.idioma_preferido` → `pt-BR`), renderiza e-mails de autenticação nos 9 idiomas oficiais (com suporte RTL em Árabe compatível com Gmail Web, separação estrita somente-OTP vs ações com link e suporte a *Secure Email Change* duplo concorrente) e entrega via Resend (`conta@arestaclimb.com`) dentro do orçamento de 5 s do GoTrue. Expõe `GET /functions/v1/enviar-email-auth` autenticada por `SUPABASE_SERVICE_ROLE_KEY` para smoke test pós-deploy e diário somente-leitura.
    - Esquemas PostgreSQL/RLS e PowerSync (`supabase/migrations/` e `supabase/powersync_sync_rules.yaml`): tabelas `perfis` (com `exclusao_agendada_em` e `idioma_preferido`), `cadenas`, `interacoes_comunidade` (com `pico_id` obrigatório e RLS restrita ao titular + *"Meus Alertas"*, sem leitura `anon`), `picos_comunidade_pendentes` (fila privada `service_role` alimentada por triggers), helpers privados em `interno.*` e RPCs `agendar_exclusao_minha_conta`, `cancelar_exclusao_minha_conta` e `purgar_conta_agendada` (contratos em `aresta_api/openapi/{perfil,perfil_admin,caderneta,interacoes_comunidade}.yaml`).
 4. **Cloudflare Workers em Borda (`cloudflare/`)**:
    - `catalogo` (`catalogo.arestaclimb.com`): Sincronização incremental (Delta Squash) do catálogo SQLite (`catalogo.db`) via Cloudflare D1.
    - `cemaden-proxy` (`cemaden-proxy.arestaclimb.com`): Proxy autenticado com batching em 3 lotes de 9 UFs (sem `JSON.parse` na borda) e streaming de `311_24.json` para coleta nacional do CEMADEN via DNS resiliente da Cloudflare (`1.1.1.1`).
    - `feedback` (`feedback.arestaclimb.com`): Proxy com cache imutável para anexos de feedback e redirecionamento para diagnóstico no Supabase.
+   - `fixalog` (`fixalog.app`): Portal público de verificação de laudos técnicos EPUB 3 assinados por XML-DSig ECDSA P-256 + OpenPubkey OIDC nos 9 idiomas oficiais (`?lang=` → `Accept-Language` → idioma do EPUB → `pt-BR`, com isolamento bidirecional do miolo assinado, CSP SHA-256 estrita, moderação assíncrona de mídias e streaming Byte-Range do R2, `PMA-0055`).
    - `app-links` (`aresta.cc`, `arestaclimb.com[/<lang>]/croquis*` e `serving.arestaclimb.com/api/v1/perfil/midia*`): Verificação de Android App Links / iOS Universal Links (`.well-known`), negociação de idioma (`?lang=` → `Accept-Language` → `pt-BR`) nos encurtadores `aresta.cc`/`app.arestaclimb.com`, vitrine web SSR indexável nos 9 idiomas oficiais (`CATALOGO_IDIOMAS_OFICIAIS_ARESTA`) com suporte RTL, sobreposição de `PacoteTraducaoCroqui`, `<sitemapindex>` + sub-sitemaps particionados por idioma e API de mídia de perfil autenticada do titular no R2 (bloqueio `403 CONTA_EXCLUSAO_AGENDADA` em carência; zero rotas `/admin` públicas).
    - `previa` (`previa.arestaclimb.com`): Proxy de artefatos de prévia de Pull Requests e túnel WebSocket do Editor Desktop.
    - `painel-api` (`aresta-painel-api`, via Service Binding `PAINEL_API` em `painel.arestaclimb.com`): BFF privado do Painel Unificado de Observabilidade, Métricas de Croquis e Explorador de Dados (`PEA-0044`), responsável por autenticação/RBAC no Supabase, gestão auditável de contas, cron de uptime de 5 min com logs diários `.ndjson`/`.ndjson.gz` no R2 Privado, ingestão da VM GCP e proxy live Sentry Business.
@@ -34,6 +36,7 @@ cloudflare/
 ├── catalogo/             # Worker de Delta Sync do catálogo SQLite (catalogo.arestaclimb.com)
 ├── cemaden-proxy/        # Worker proxy autenticado com batching do CEMADEN via DNS 1.1.1.1 (cemaden-proxy.arestaclimb.com)
 ├── feedback/             # Worker de proxy de anexos de feedback (feedback.arestaclimb.com)
+├── fixalog/              # Worker de verificação pública de laudos EPUB 3 em 9 idiomas (fixalog.app, PMA-0055)
 ├── painel-api/           # Worker privado BFF do Painel de Observabilidade (Service Binding em painel.arestaclimb.com, PEA-0044)
 └── previa/               # Worker de prévia de Pull Requests (previa.arestaclimb.com)
 gcp/
@@ -52,6 +55,7 @@ supabase/
     ├── git-proxy/               # Função de proxy Git Smart HTTP
     ├── create-pr/               # Função de criação de Pull Requests
     ├── app-feedback/                  # Função de recebimento de feedbacks In-App
+    ├── enviar-email-auth/             # Send Email Auth Hook em 9 idiomas via Resend (PMA-0055)
     ├── processar-exclusoes-agendadas/ # Job diário de purga pós-carência de 7 dias e e-mail localizado (PEA-0036)
     └── atualizar-dados-dinamicos/     # Orquestrador periódico (10 min) de comunidade ODbL 1.0, clima, fogo, altimetria SRTM e malha viária
 └── tests/                             # Smoke tests presubmit em Supabase Docker real (`smoke_exclusao_conta_docker_test.ts`)
@@ -59,30 +63,22 @@ supabase/
 
 ---
 
-## 📧 Configuração do Supabase Auth com Resend
+## 📧 Configuração do Supabase Auth com Resend (Send Email Hook — 9 Idiomas)
 
-Para o envio de códigos de autenticação (OTP de 6 dígitos) do Aresta Editor:
+O envio de e-mails de autenticação (OTP de 6 dígitos no Aresta Climb e no Aresta Editor, confirmação de cadastro, recuperação, reautenticação e alteração de e-mail) nos **9 idiomas oficiais** é realizado pela Edge Function `enviar-email-auth` via API do Resend (`Aresta Climb <conta@arestaclimb.com>`):
 
-1. **Domínio no Resend:**
-   - Domínio verificado: `login.arestaclimb.com`
-   - Obtenha a API Key em [resend.com](https://resend.com).
-2. **SMTP no Supabase:**
-   - Em **Project Settings → Authentication → SMTP Settings**:
-     - **Enable Custom SMTP**: Habilitado
-     - **Sender Email**: `nao-responda@login.arestaclimb.com`
-     - **Sender Name**: `Aresta Editor`
-     - **Host**: `smtp.resend.com`
-     - **Port**: `465` (SSL) ou `587` (TLS)
-     - **User**: `resend`
-     - **Password**: `<SUA_RESEND_API_KEY>`
-3. **Template de Email (OTP):**
-   - Em **Authentication → Email Templates → Magic Link / OTP**:
-     ```html
-     <h2>Seu código de acesso ao Aresta Editor</h2>
-     <p>Insira o código abaixo no aplicativo para continuar:</p>
-     <h1 style="letter-spacing: 5px; font-size: 32px; color: #2b8a3e;">{{ .Token }}</h1>
-     <p>Este código expira em 1 hora.</p>
+1. **Pré-provisionamento do secret (antes do primeiro deploy em produção):**
+   - Gere um segredo Standard Webhooks no formato `v1,whsec_<base64-32-bytes>` (também fornecido pelo Dashboard do Supabase ao configurar o *Send Email Hook*).
+   - Cadastre-o via CLI antes do deploy para que o smoke pós-deploy somente-leitura (`GET /functions/v1/enviar-email-auth`) valide imediatamente:
+     ```bash
+     supabase secrets set SEND_EMAIL_HOOK_SECRET="v1,whsec_<base64>"
      ```
+2. **Ativação do Hook no Dashboard do Supabase (após o smoke pós-deploy verde):**
+   - Em **Authentication → Hooks → Send Email Hook**:
+     - **Type**: HTTPS
+     - **URI**: `https://<PROJECT_ID>.supabase.co/functions/v1/enviar-email-auth`
+     - **Secret**: o mesmo valor configurado em `SEND_EMAIL_HOOK_SECRET`
+   - Para rollback imediato, basta desabilitar o *Send Email Hook* no Dashboard.
 
 ---
 
@@ -96,7 +92,8 @@ As Edge Functions utilizam as seguintes variáveis de ambiente:
 * `CEMADEN_PROXY_URL` / `CEMADEN_PROXY_TOKEN` / `CEMADEN_PROXY_CF_ACCESS_CLIENT_ID` / `CEMADEN_PROXY_CF_ACCESS_CLIENT_SECRET`: **(Opcionais — `atualizar-dados-dinamicos` e Worker `aresta-cemaden-proxy`)** URL base (`https://cemaden-proxy.arestaclimb.com`), segredo Bearer e Service Token Cloudflare Access Zero Trust do proxy em borda do CEMADEN (3 lotes de 9 UFs + streaming de `311_24.json`, com fallback direto explícito reportado ao Sentry caso o proxy falhe).
 * `R2_SERVING_ACCOUNT_ID` / `R2_SERVING_ACCESS_KEY_ID` / `R2_SERVING_SECRET_ACCESS_KEY`: **(Obrigatórios — `processar-exclusoes-agendadas`)** Credenciais S3 (AWS SigV4) do token R2 dedicado para remoção privada de mídias em `perfil/{autor_id_publico}/` no bucket `aresta-serving` (`R2_BUCKET_SERVING`, opcional).
 * `R2_SERVING_ENDPOINT_URL` / `RESEND_API_URL`: **(Opcionais — somente testes/smoke locais)** Sobrescrevem o endpoint S3 do R2 e da API Resend na Edge Function `processar-exclusoes-agendadas`.
-* `RESEND_API_KEY`: **(Obrigatório — `processar-exclusoes-agendadas`)** Chave dedicada do Resend (*Sending access* em `arestaclimb.com`) para envio dos e-mails transacionais de confirmação de exclusão de conta (`conta@arestaclimb.com`).
+* `RESEND_API_KEY`: **(Obrigatório — `processar-exclusoes-agendadas` e `enviar-email-auth`)** Chave dedicada do Resend (*Sending access* em `arestaclimb.com`) para envio dos e-mails transacionais de exclusão de conta e autenticação (`conta@arestaclimb.com`).
+* `SEND_EMAIL_HOOK_SECRET`: **(Obrigatório — `enviar-email-auth`, `PMA-0055`)** Segredo Standard Webhooks no formato `v1,whsec_<base64>` (ou `whsec_<base64>`, mínimo 16 bytes decodificados) usado para validar a assinatura HMAC-SHA256 das chamadas do Supabase *Send Email Auth Hook*.
 * `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY`: **(Automáticos)** Injetadas automaticamente pelo runtime do Supabase nas Edge Functions (em projetos com chaves modernas, o runtime injeta a chave `default` do tipo `secret`, prefixo `sb_secret_*`). Também devem ser configuradas no **Supabase Vault** como `supabase_url` e `service_role_key` (usando o mesmo valor `sb_secret_*`, **não** o JWT legado `eyJ...`) para os disparos `pg_cron` (`atualizar-dados-dinamicos-10m` e `processar-exclusoes-agendadas-diario`). No GitHub Actions, o smoke pós-deploy resolve dinamicamente a chave `default` (`type: "secret"`) via Supabase Management API usando `SUPABASE_ACCESS_TOKEN` e `SUPABASE_PROJECT_ID`.
 * `R2_DINAMICO_ACCOUNT_ID` / `R2_DINAMICO_ACCESS_KEY_ID` / `R2_DINAMICO_SECRET_ACCESS_KEY` / `R2_BUCKET_HISTORICO` *(opcional, padrão `aresta-clima-historico`)* + `GOOGLE_DRIVE_CLIENT_ID` / `GOOGLE_DRIVE_CLIENT_SECRET` / `GOOGLE_DRIVE_REFRESH_TOKEN` / `GOOGLE_DRIVE_PASTA_RAIZ_ID` + `SENTRY_DSN`: **(Obrigatórios nos GitHub Actions do Data Lake Frio — `PEA-0040`)** Utilizados pelos workflows `.github/workflows/arquivar-datalake-google-drive.yml` (`06:00 UTC`) e `.github/workflows/sincronizar-inmet-historico.yml` (`07:00 UTC`) e pelos utilitários em `scripts/datalake/` (veja [`scripts/datalake/README.md`](scripts/datalake/README.md)).
 * `PAINEL_INGESTAO_CLIMA_TOKEN` / `PAINEL_INGESTAO_URL` *(opcional, padrão `https://painel.arestaclimb.com`)*: **(Opcional — `atualizar-dados-dinamicos`, `PEA-0044`)** Segredo Bearer de máquina e URL base para enviar o snapshot histórico das 13 fontes climáticas ao endpoint `POST /api/v1/painel/ingestao/saude-clima` do Worker `aresta-painel-api`.

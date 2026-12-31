@@ -31,12 +31,15 @@ async function criarEpubAssinadoTeste(params: {
   comprimirXhtmlComDeflate?: boolean;
   quantidadeFotosExtras?: number;
   xhtmlExtra?: string;
+  htmlAtributos?: string;
+  contentOpfXml?: string;
 }): Promise<Uint8Array> {
   const encoder = new TextEncoder();
   const linkMaterial = params.incluirMaterialAnexo
     ? '<a href="materiais/mat_anexo_1/OEBPS/relatorio.xhtml">Material Anexo 1</a>'
     : "";
-  const xhtml = `<html><head><title>${params.titulo}</title></head><body><h1>${params.titulo}</h1><img src="midias/foto_1.webp" /><video id="video-v1" src="midias/video_1.mp4" poster="midias/video_1_poster.jpg"></video>${linkMaterial}${params.xhtmlExtra ?? ""}</body></html>`;
+  const attrHtml = params.htmlAtributos ? ` ${params.htmlAtributos}` : "";
+  const xhtml = `<html${attrHtml}><head><title>${params.titulo}</title></head><body><h1>${params.titulo}</h1><img src="midias/foto_1.webp" /><video id="video-v1" src="midias/video_1.mp4" poster="midias/video_1_poster.jpg"></video>${linkMaterial}${params.xhtmlExtra ?? ""}</body></html>`;
   const css = "body { font-family: sans-serif; }";
   const foto = new Uint8Array([10, 20, 30, 40]);
   const video = construirMp4ComAtomosStssTeste([1, 301]);
@@ -129,6 +132,14 @@ async function criarEpubAssinadoTeste(params: {
           {
             nome: "OEBPS/materiais/mat_anexo_1/OEBPS/relatorio.xhtml",
             dados: xhtmlMatAnexo,
+          },
+        ]
+      : []),
+    ...(params.contentOpfXml
+      ? [
+          {
+            nome: "OEBPS/content.opf",
+            dados: encoder.encode(params.contentOpfXml),
           },
         ]
       : []),
@@ -1194,4 +1205,262 @@ Deno.test("fixalog-worker: bloqueia idSessao com path traversal, JWT forjado, Ap
   const corpoHtml = await resHtml.text();
   assertEquals(corpoHtml.includes('alert("xss")'), false);
   assertEquals(corpoHtml.includes("onerror"), false);
+});
+
+Deno.test("fixalog-worker: negociacao de idioma (?lang=, Accept-Language, idioma do EPUB), cache segregado por modo/idioma, validacao de ?v= e erros HTML localizados", async () => {
+  const env = new AmbienteFixalogFake();
+  const tokens = await construirTokensAssinadosTeste({
+    userId: "usr_i18n",
+    nome: "Escalada Global",
+    env,
+  });
+
+  const epub = await criarEpubAssinadoTeste({
+    titulo: "Via Multilingue",
+    tokens,
+  });
+  const resUp = await workerDefault.fetch(
+    new Request("https://fixalog.app/api/v1/laudos/sessao_multi", {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/epub+zip",
+        "X-Firebase-AppCheck": tokens.tokenAppCheck,
+        Authorization: `Bearer ${tokens.jwtSupabase}`,
+      },
+      body: epub as unknown as BodyInit,
+    }),
+    env,
+    env.contexto,
+  );
+  assertEquals(resUp.status, 201);
+
+  // Enquanto em_analise (202): respeita Accept-Language e inclui Vary: Accept-Language
+  const resAnaliseFr = await workerDefault.fetch(
+    new Request("https://fixalog.app/v/sessao_multi", {
+      headers: { "Accept-Language": "fr-FR,fr;q=0.9" },
+    }),
+    env,
+  );
+  assertEquals(resAnaliseFr.status, 202);
+  assertEquals(resAnaliseFr.headers.get("Vary"), "Accept-Language");
+  assertEquals((await resAnaliseFr.text()).includes('<html lang="fr" dir="ltr">'), true);
+
+  await env.aguardarTarefasBackground();
+
+  // 1. Accept-Language: ja -> HTML em japonês COM Vary: Accept-Language e link de versão sem &lang=
+  const resAlJa = await workerDefault.fetch(
+    new Request("https://fixalog.app/v/sessao_multi", {
+      headers: { "Accept-Language": "ja-JP,ja;q=0.9" },
+    }),
+    env,
+  );
+  assertEquals(resAlJa.status, 200);
+  assertEquals(resAlJa.headers.get("Vary"), "Accept-Language");
+  const htmlAlJa = await resAlJa.text();
+  assertEquals(htmlAlJa.includes('<html lang="ja" dir="ltr">'), true);
+  assertEquals(htmlAlJa.includes('href="/v/sessao_multi?v=1"'), true);
+
+  // 2. ?lang=ja explícito NÃO colide no cache com Accept-Language: ja: omite Vary e preserva &lang=ja nos links de versão
+  const resQJa = await workerDefault.fetch(
+    new Request("https://fixalog.app/v/sessao_multi?lang=ja"),
+    env,
+  );
+  assertEquals(resQJa.status, 200);
+  assertEquals(resQJa.headers.get("Vary"), null);
+  const htmlQJa = await resQJa.text();
+  assertEquals(htmlQJa.includes('<html lang="ja" dir="ltr">'), true);
+  assertEquals(htmlQJa.includes('href="/v/sessao_multi?v=1&amp;lang=ja"'), true);
+
+  // 3. ?lang=ar renderiza casca RTL Árabe preservando miolo LTR pt-BR
+  const resAr = await workerDefault.fetch(
+    new Request("https://fixalog.app/v/sessao_multi?lang=ar"),
+    env,
+  );
+  assertEquals(resAr.status, 200);
+  const htmlAr = await resAr.text();
+  assertEquals(htmlAr.includes('<html lang="ar" dir="rtl">'), true);
+  assertEquals(htmlAr.includes('<div class="conteudo-laudo-epub" lang="pt-BR" dir="ltr">'), true);
+
+  // 4. GET /v/:id/pdf propaga ?lang=ar no redirect 302 e rejeita ?v= inválido com 400
+  const resPdfAr = await workerDefault.fetch(
+    new Request("https://fixalog.app/v/sessao_multi/pdf?v=1&lang=ar"),
+    env,
+  );
+  assertEquals(resPdfAr.status, 302);
+  assertEquals(
+    resPdfAr.headers.get("Location"),
+    "/v/sessao_multi?v=1&print=1&lang=ar",
+  );
+  const resPdfVersaoRuim = await workerDefault.fetch(
+    new Request("https://fixalog.app/v/sessao_multi/pdf?v=abc"),
+    env,
+  );
+  assertEquals(resPdfVersaoRuim.status, 400);
+
+  // 4b. GET /v/:id/midias/* valida ?v= estrito e % malformado, e aquece cache de mídia e /epub com query extra
+  const resMidiaVersaoRuim = await workerDefault.fetch(
+    new Request("https://fixalog.app/v/sessao_multi/midias/OEBPS/midias/foto_1.webp?v=abc"),
+    env,
+  );
+  assertEquals(resMidiaVersaoRuim.status, 400);
+  const resMidiaPctRuim = await workerDefault.fetch(
+    new Request("https://fixalog.app/v/%E0%A4%A/midias/OEBPS/midias/foto_1.webp"),
+    env,
+  );
+  assertEquals(resMidiaPctRuim.status, 400);
+  const resCsamPctRuim = await workerDefault.fetch(
+    new Request("https://fixalog.app/__csam_scan/%E0%A4%A/v1/foto.webp"),
+    env,
+  );
+  assertEquals(resCsamPctRuim.status, 400);
+
+  const resMidiaOk = await workerDefault.fetch(
+    new Request("https://fixalog.app/v/sessao_multi/midias/OEBPS/midias/foto_1.webp?v=1"),
+    env,
+  );
+  assertEquals(resMidiaOk.status, 200);
+  const resEpubOkComLang = await workerDefault.fetch(
+    new Request("https://fixalog.app/v/sessao_multi/epub?v=1&lang=ar"),
+    env,
+  );
+  assertEquals(resEpubOkComLang.status, 200);
+
+  // 4c. Etapa 3 da cascata (modo === "auto"): idioma do XHTML assinado e fallback preguiçoso para OEBPS/content.opf no R2
+  const epubXhtmlEn = await criarEpubAssinadoTeste({
+    titulo: "English Anchor Report",
+    tokens,
+    htmlAtributos: 'lang="en"',
+  });
+  const resUpEn = await workerDefault.fetch(
+    new Request("https://fixalog.app/api/v1/laudos/sessao_auto_en", {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/epub+zip",
+        "X-Firebase-AppCheck": tokens.tokenAppCheck,
+        Authorization: `Bearer ${tokens.jwtSupabase}`,
+      },
+      body: epubXhtmlEn as unknown as BodyInit,
+    }),
+    env,
+    env.contexto,
+  );
+  assertEquals(resUpEn.status, 201);
+  await env.aguardarTarefasBackground();
+
+  const resAutoEn = await workerDefault.fetch(
+    new Request("https://fixalog.app/v/sessao_auto_en", {
+      headers: { "Accept-Language": "ko-KR,zh-CN;q=0.8" },
+    }),
+    env,
+  );
+  assertEquals(resAutoEn.status, 200);
+  assertEquals(resAutoEn.headers.get("Vary"), "Accept-Language");
+  const htmlAutoEn = await resAutoEn.text();
+  assertEquals(htmlAutoEn.includes('<html lang="en" dir="ltr">'), true);
+  assertEquals(htmlAutoEn.includes('<div class="conteudo-laudo-epub" lang="en" dir="ltr">'), true);
+
+  const epubOpfDe = await criarEpubAssinadoTeste({
+    titulo: "Deutscher Bericht",
+    tokens,
+    contentOpfXml:
+      '<?xml version="1.0" encoding="UTF-8"?><package><metadata><dc:language>de</dc:language></metadata></package>',
+  });
+  const resUpDe = await workerDefault.fetch(
+    new Request("https://fixalog.app/api/v1/laudos/sessao_auto_de", {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/epub+zip",
+        "X-Firebase-AppCheck": tokens.tokenAppCheck,
+        Authorization: `Bearer ${tokens.jwtSupabase}`,
+      },
+      body: epubOpfDe as unknown as BodyInit,
+    }),
+    env,
+    env.contexto,
+  );
+  assertEquals(resUpDe.status, 201);
+  await env.aguardarTarefasBackground();
+
+  const resAutoDe = await workerDefault.fetch(
+    new Request("https://fixalog.app/v/sessao_auto_de"),
+    env,
+  );
+  assertEquals(resAutoDe.status, 200);
+  assertEquals(resAutoDe.headers.get("Vary"), "Accept-Language");
+  const htmlAutoDe = await resAutoDe.text();
+  assertEquals(htmlAutoDe.includes('<html lang="de" dir="ltr">'), true);
+  assertEquals(htmlAutoDe.includes('<div class="conteudo-laudo-epub" lang="de" dir="ltr">'), true);
+
+  // 5. ?v= inválido (abc, 01, 1foo) e segmento com % malformado retornam 400 HTML localizado no-store
+  for (const urlInvalida of [
+    "https://fixalog.app/v/sessao_multi?v=abc&lang=en",
+    "https://fixalog.app/v/sessao_multi?v=01&lang=en",
+    "https://fixalog.app/v/%E0%A4%A?lang=en",
+  ]) {
+    const res400 = await workerDefault.fetch(new Request(urlInvalida), env);
+    assertEquals(res400.status, 400);
+    assertEquals(res400.headers.get("Cache-Control"), "no-store");
+    assertEquals(res400.headers.get("Content-Type"), "text/html; charset=utf-8");
+    const html400 = await res400.text();
+    assertEquals(html400.includes('<html lang="en" dir="ltr">'), true);
+  }
+
+  // 6. 404 (laudo inexistente e versão inexistente) retornam HTML localizado no-store
+  const res404 = await workerDefault.fetch(
+    new Request("https://fixalog.app/v/laudo_inexistente_999?lang=de"),
+    env,
+  );
+  assertEquals(res404.status, 404);
+  assertEquals(res404.headers.get("Cache-Control"), "no-store");
+  assertEquals((await res404.text()).includes('<html lang="de" dir="ltr">'), true);
+
+  const res404Ver = await workerDefault.fetch(
+    new Request("https://fixalog.app/v/sessao_multi?v=99", {
+      headers: { "Accept-Language": "it-IT" },
+    }),
+    env,
+  );
+  assertEquals(res404Ver.status, 404);
+  assertEquals(res404Ver.headers.get("Vary"), "Accept-Language");
+  assertEquals((await res404Ver.text()).includes('<html lang="it" dir="ltr">'), true);
+
+  // 7. Denúncia derruba imediatamente qualquer idioma para 451 HTML localizado sem depender de cache.delete por idioma
+  const tokensOutro = await construirTokensAssinadosTeste({
+    userId: "usr_denunciante_i18n",
+    nome: "Fiscal",
+    env,
+  });
+  const resDen = await workerDefault.fetch(
+    new Request("https://fixalog.app/api/v1/laudos/sessao_multi/denunciar", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Firebase-AppCheck": tokensOutro.tokenAppCheck,
+        Authorization: `Bearer ${tokensOutro.jwtSupabase}`,
+      },
+      body: JSON.stringify({ motivo: "Conteúdo inadequado" }),
+    }),
+    env,
+  );
+  assertEquals(resDen.status, 200);
+
+  const res451Ar = await workerDefault.fetch(
+    new Request("https://fixalog.app/v/sessao_multi?lang=ar"),
+    env,
+  );
+  assertEquals(res451Ar.status, 451);
+  assertEquals(res451Ar.headers.get("Cache-Control"), "no-store");
+  assertEquals((await res451Ar.text()).includes('<html lang="ar" dir="rtl">'), true);
+
+  // Após denúncia, mídia e /epub anteriormente cacheados NÃO podem ser servidos com 200 do cacheBorda
+  const resMidiaPosDenuncia = await workerDefault.fetch(
+    new Request("https://fixalog.app/v/sessao_multi/midias/OEBPS/midias/foto_1.webp?v=1"),
+    env,
+  );
+  assertEquals(resMidiaPosDenuncia.status, 451);
+  const resEpubPosDenuncia = await workerDefault.fetch(
+    new Request("https://fixalog.app/v/sessao_multi/epub?v=1&lang=ar"),
+    env,
+  );
+  assertEquals(resEpubPosDenuncia.status, 451);
 });
