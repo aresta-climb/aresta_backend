@@ -1,15 +1,18 @@
 {
-  "name": "aresta-fixalog-worker",
-  "version": "1.0.0",
-  "description": "Worker de hospedagem soberana, verificação criptográfica OpenPubkey/XML-DSig, moderação CSAM/NSFW e streaming Byte-Range de pacotes EPUB 3 periciais do Fixalog",
-  "main": "src/index.ts",
-  "scripts": {
-    "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
-    "test": "deno test -A --config ../../supabase/functions/deno.json test/"
-  },
-  "license": "MPL-2.0",
-  "devDependencies": {
-    "wrangler": "^4.177.0"
-  }
+    "name":  "aresta-fixalog-worker",
+    "version":  "1.0.0",
+    "description":  "Worker de hospedagem soberana, verificação criptográfica OpenPubkey/XML-DSig, moderação CSAM/NSFW e streaming Byte-Range de pacotes EPUB 3 periciais do Fixalog",
+    "main":  "src/index.ts",
+    "scripts":  {
+                    "dev":  "wrangler dev",
+                    "deploy":  "wrangler deploy",
+                    "test":  "deno test -A --config ../../supabase/functions/deno.json test/"
+                },
+    "license":  "MPL-2.0",
+    "devDependencies":  {
+                            "wrangler":  "^4.177.0"
+                        },
+    "overrides":  {
+                      "ws":  "8.23.4"
+                  }
 }
