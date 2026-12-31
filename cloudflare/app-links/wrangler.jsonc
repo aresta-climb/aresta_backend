@@ -43,6 +43,38 @@
       "zone_name": "arestaclimb.com"
     },
     {
+      "pattern": "arestaclimb.com/en/croquis*",
+      "zone_name": "arestaclimb.com"
+    },
+    {
+      "pattern": "arestaclimb.com/es/croquis*",
+      "zone_name": "arestaclimb.com"
+    },
+    {
+      "pattern": "arestaclimb.com/fr/croquis*",
+      "zone_name": "arestaclimb.com"
+    },
+    {
+      "pattern": "arestaclimb.com/de/croquis*",
+      "zone_name": "arestaclimb.com"
+    },
+    {
+      "pattern": "arestaclimb.com/it/croquis*",
+      "zone_name": "arestaclimb.com"
+    },
+    {
+      "pattern": "arestaclimb.com/nl/croquis*",
+      "zone_name": "arestaclimb.com"
+    },
+    {
+      "pattern": "arestaclimb.com/ja/croquis*",
+      "zone_name": "arestaclimb.com"
+    },
+    {
+      "pattern": "arestaclimb.com/ar/croquis*",
+      "zone_name": "arestaclimb.com"
+    },
+    {
       "pattern": "www.arestaclimb.com/*",
       "zone_name": "arestaclimb.com"
     },

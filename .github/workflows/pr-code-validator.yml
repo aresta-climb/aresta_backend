@@ -160,6 +160,7 @@ jobs:
             --lcov "$LCOV_FILE" \
             --min-linhas 88 \
             --min-branches 82 \
+            --critico i18n_vitrine.ts:100 \
             --critico extrator_indice_epub.ts:97 \
             --critico verificador_assinatura_laudo.ts:86 \
             --critico i18n_laudo.ts:100 \

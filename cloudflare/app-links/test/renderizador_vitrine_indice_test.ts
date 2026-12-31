@@ -7,13 +7,14 @@ import {
 } from "@std/assert";
 import {
   renderizarPaginaIndiceVitrine,
-  renderizarSitemapVitrine,
+  renderizarSitemapIndiceVitrine,
+  renderizarSubsitemapIdiomaVitrine,
 } from "../src/renderizador_vitrine_indice.ts";
 import {
   ResumoCroquiVitrine,
 } from "../../../aresta_api/openapi/generated/ts/app_links.ts";
 
-Deno.test("renderizador_vitrine_indice: gera sitemap XML com /croquis, lastmod por croqui_uid, sem changefreq/priority e excluindo vias placeholder", () => {
+Deno.test("renderizador_vitrine_indice: gera sitemapindex nos 9 idiomas e sub-sitemaps particionados com xhtml:link reciprocos e x-default -> pt-BR", () => {
   const itens = [
     {
       uid: "CROQUI12345678",
@@ -54,24 +55,42 @@ Deno.test("renderizador_vitrine_indice: gera sitemap XML com /croquis, lastmod p
     ["CROQUI12345678", "2026-11-20"],
   ]);
 
-  const xml = renderizarSitemapVitrine(itens, mapaLastmod);
-  assertStringIncludes(xml, '<?xml version="1.0" encoding="UTF-8"?>');
-  assertStringIncludes(xml, "<loc>https://arestaclimb.com/croquis</loc>");
-  assertStringIncludes(xml, "<lastmod>2026-11-20</lastmod>");
-  assertStringIncludes(
-    xml,
-    "<loc>https://arestaclimb.com/croquis/CROQUI12345678/mg-sabara-pedra-rachada</loc>"
-  );
-  assertStringIncludes(
-    xml,
-    "<loc>https://arestaclimb.com/croquis/ESCALA12345678/mg-pedra-rachada-feijao-linguica</loc>"
-  );
-  assertEquals(xml.includes("ESC_PLACEHOLDR"), false);
-  assertEquals(xml.includes("<changefreq>"), false);
-  assertEquals(xml.includes("<priority>"), false);
+  const xmlIndice = renderizarSitemapIndiceVitrine(itens, mapaLastmod);
+  assertStringIncludes(xmlIndice, '<?xml version="1.0" encoding="UTF-8"?>');
+  assertStringIncludes(xmlIndice, '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">');
+  assertStringIncludes(xmlIndice, "<loc>https://arestaclimb.com/croquis/sitemap-pt.xml</loc>");
+  assertStringIncludes(xmlIndice, "<loc>https://arestaclimb.com/croquis/sitemap-ja.xml</loc>");
+  assertStringIncludes(xmlIndice, "<loc>https://arestaclimb.com/croquis/sitemap-ar.xml</loc>");
+  assertStringIncludes(xmlIndice, "<lastmod>2026-11-20</lastmod>");
 
-  const xmlSemLastmod = renderizarSitemapVitrine(itens);
-  assertEquals(xmlSemLastmod.includes("<lastmod>"), false);
+  const xmlSubJa = renderizarSubsitemapIdiomaVitrine("ja", itens, mapaLastmod);
+  assertEquals(xmlSubJa !== null, true);
+  assertStringIncludes(xmlSubJa!, 'xmlns:xhtml="http://www.w3.org/1999/xhtml"');
+  assertStringIncludes(xmlSubJa!, "<loc>https://arestaclimb.com/ja/croquis</loc>");
+  assertStringIncludes(
+    xmlSubJa!,
+    "<loc>https://arestaclimb.com/ja/croquis/ESCALA12345678/mg-pedra-rachada-feijao-linguica</loc>"
+  );
+  assertStringIncludes(
+    xmlSubJa!,
+    '<xhtml:link rel="alternate" hreflang="ar" href="https://arestaclimb.com/ar/croquis/ESCALA12345678/mg-pedra-rachada-feijao-linguica"/>'
+  );
+  assertStringIncludes(
+    xmlSubJa!,
+    '<xhtml:link rel="alternate" hreflang="x-default" href="https://arestaclimb.com/croquis/ESCALA12345678/mg-pedra-rachada-feijao-linguica"/>'
+  );
+  assertEquals(xmlSubJa!.includes("ESC_PLACEHOLDR"), false);
+  assertEquals(xmlSubJa!.includes("<changefreq>"), false);
+  assertEquals(xmlSubJa!.includes("<priority>"), false);
+
+  // Paginação determinística quando limite < total de URLs (3 URLs elegíveis com limite 2 -> 2 páginas)
+  const xmlIndicePaginado = renderizarSitemapIndiceVitrine(itens, undefined, 2);
+  assertStringIncludes(xmlIndicePaginado, "sitemap-pt-p2.xml");
+  assertEquals(xmlIndicePaginado.includes("<lastmod>"), false);
+  const xmlPag2 = renderizarSubsitemapIdiomaVitrine("pt", itens, undefined, 2, 2);
+  assertStringIncludes(xmlPag2!, "ESCALA12345678");
+  assertEquals(xmlPag2!.includes("<lastmod>"), false);
+  assertEquals(renderizarSubsitemapIdiomaVitrine("pt", itens, undefined, 3, 2), null);
 });
 
 Deno.test("renderizador_vitrine_indice: renderiza pagina /croquis com Mapao MapLibre + OpenFreeMap (sem API key), busca lazy busca.json e agrupamento por estado", () => {
@@ -144,8 +163,36 @@ Deno.test("renderizador_vitrine_indice: renderiza pagina /croquis com Mapao MapL
   assertStringIncludes(html, "Outros");
 });
 
-Deno.test("renderizador_vitrine_indice: exibe estado vazio amigavel quando nao ha croquis cadastrados", () => {
+Deno.test("renderizador_vitrine_indice: exibe estado vazio amigavel e renderiza indice RTL em arabe com hreflang e seletor zero-JS", () => {
   const htmlVazio = renderizarPaginaIndiceVitrine([]);
   assertStringIncludes(htmlVazio, "Nenhum croqui publicado no momento");
   assertEquals(htmlVazio.includes('id="mapaVitrineCroquis"'), false);
+
+  const htmlAr = renderizarPaginaIndiceVitrine(
+    [
+      {
+        croqui_uid: "CROQUI_AR_1234",
+        id_slug: "br_mg_cipo",
+        nome: "Serra do Cipó",
+        cidade: null,
+        estado: null,
+        latitude_e7: -193456780,
+        longitude_e7: -436123450,
+        url_google_maps: null,
+        total_setores: 2,
+        total_escaladas: 15,
+      },
+    ],
+    undefined,
+    "ar"
+  );
+  assertStringIncludes(htmlAr, '<html lang="ar" dir="rtl" data-theme="dark">');
+  assertStringIncludes(htmlAr, '<meta property="og:locale" content="ar_AR">');
+  assertStringIncludes(htmlAr, '<link rel="canonical" href="https://arestaclimb.com/ar/croquis">');
+  assertStringIncludes(htmlAr, '<link rel="alternate" hreflang="x-default" href="https://arestaclimb.com/croquis">');
+  assertStringIncludes(htmlAr, "/fonts/NotoSansArabic-Regular.ttf");
+  assertStringIncludes(htmlAr, "AR · العربية");
+  assertStringIncludes(htmlAr, 'href="/ar/croquis/CROQUI_AR_1234/serra-do-cipo"');
+  assertStringIncludes(htmlAr, "أخرى");
+  assertStringIncludes(htmlAr, "البرازيل");
 });

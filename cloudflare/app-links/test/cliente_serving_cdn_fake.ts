@@ -9,7 +9,9 @@ import {
   RespostaThumbnailOg,
   ResultadoPacoteCroquiServing,
   SnapshotIndiceServing,
+  validarPacoteTraducaoDecodificado,
 } from "../src/cliente_serving_cdn.ts";
+import { PacoteTraducaoCroqui } from "../../../aresta_api/proto/generated/ts/traducao_croqui.ts";
 
 const CODIFICADOR_UTF8 = new TextEncoder();
 
@@ -102,11 +104,14 @@ export function construirBytesCroquiTeste(opcoes: {
   idSlug: string;
   croquiUid: string;
   nomeCroqui: string;
+  idiomaOriginal?: string;
+  resumo?: string;
   descricaoCroqui?: string;
   descricaoPico?: string;
   creditos?: string[];
   nomeAssociacao?: string;
   urlFiliacaoAssociacao?: string;
+  idiomasTraducaoDisponiveis?: string[];
   arquivosExternos?: Array<{
     caminho: string;
     checksumSha256: string;
@@ -151,8 +156,23 @@ export function construirBytesCroquiTeste(opcoes: {
     campoWireString(17, opcoes.croquiUid),
     campoWireString(2, opcoes.nomeCroqui),
   ];
+  if (opcoes.idiomaOriginal) {
+    partesCroqui.push(campoWireString(34, opcoes.idiomaOriginal));
+  }
+  if (opcoes.resumo) {
+    partesCroqui.push(campoWireString(21, opcoes.resumo));
+  }
   if (opcoes.descricaoCroqui) {
     partesCroqui.push(campoWireString(3, opcoes.descricaoCroqui));
+  }
+  if (
+    opcoes.idiomasTraducaoDisponiveis &&
+    opcoes.idiomasTraducaoDisponiveis.length > 0
+  ) {
+    const precompBytes = concatenarBytes(
+      ...opcoes.idiomasTraducaoDisponiveis.map((loc) => campoWireString(9, loc))
+    );
+    partesCroqui.push(campoWireBytes(31, precompBytes));
   }
   for (const credito of opcoes.creditos ?? []) {
     partesCroqui.push(campoWireString(4, credito));
@@ -268,12 +288,23 @@ export function construirBytesCroquiTeste(opcoes: {
 export class ClienteServingCdnFake implements ClienteServingCdn {
   private bytesIndice: Uint8Array | null = null;
   private readonly pacotesCroquis = new Map<string, Uint8Array>();
+  private readonly pacotesTraducao = new Map<string, Uint8Array>();
   private readonly thumbnails = new Map<string, Uint8Array>();
   private mensagemFalhaAtiva: string | null = null;
+  private mensagemFalhaTraducaoAtiva: string | null = null;
   public readonly requisicoesThumbnail: Array<{ idSlug: string; metodo: string }> = [];
+  public readonly requisicoesTraducao: Array<{
+    idSlug: string;
+    locale: string;
+    checksumSha256: string;
+  }> = [];
 
   configurarFalha(mensagemErro: string | null): void {
     this.mensagemFalhaAtiva = mensagemErro;
+  }
+
+  configurarFalhaTraducao(mensagemErro: string | null): void {
+    this.mensagemFalhaTraducaoAtiva = mensagemErro;
   }
 
   definirIndiceBytes(conteudo: Uint8Array | null): void {
@@ -282,6 +313,17 @@ export class ClienteServingCdnFake implements ClienteServingCdn {
 
   inserirPacoteCroqui(idSlug: string, conteudo: Uint8Array): void {
     this.pacotesCroquis.set(idSlug, new Uint8Array(conteudo));
+  }
+
+  inserirPacoteTraducao(
+    idSlug: string,
+    locale: string,
+    conteudo: Uint8Array
+  ): void {
+    this.pacotesTraducao.set(
+      `${idSlug.trim()}::${locale.trim()}`,
+      new Uint8Array(conteudo)
+    );
   }
 
   inserirThumbnail(idSlug: string, conteudo: Uint8Array): void {
@@ -334,6 +376,34 @@ export class ClienteServingCdnFake implements ClienteServingCdn {
       croqui: bytes ? decodificarCroqui(bytes) : null,
       checksumThumbnailCurto,
     });
+  }
+
+  obterPacoteTraducaoCroqui(
+    idSlug: string,
+    locale: string,
+    checksumSha256: string,
+    croquiUidEsperado?: string
+  ): Promise<PacoteTraducaoCroqui> {
+    this.requisicoesTraducao.push({ idSlug, locale, checksumSha256 });
+    if (this.mensagemFalhaAtiva !== null) {
+      return Promise.reject(new Error(this.mensagemFalhaAtiva));
+    }
+    if (this.mensagemFalhaTraducaoAtiva !== null) {
+      return Promise.reject(new Error(this.mensagemFalhaTraducaoAtiva));
+    }
+    const bytes = this.pacotesTraducao.get(`${idSlug.trim()}::${locale.trim()}`);
+    if (!bytes) {
+      return Promise.reject(
+        new Error(`Falha HTTP 404 ao buscar traducoes/${locale}.binarypb de ${idSlug} na CDN`)
+      );
+    }
+    try {
+      return Promise.resolve(
+        validarPacoteTraducaoDecodificado(bytes, locale, croquiUidEsperado)
+      );
+    } catch (erro: unknown) {
+      return Promise.reject(erro);
+    }
   }
 
   obterThumbnail(
