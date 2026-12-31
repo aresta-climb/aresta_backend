@@ -60,7 +60,7 @@ const URL_CEMADEN_CADASTRO_PADRAO =
 const USER_AGENT_UPSTREAM = "ArestaCemadenProxy/1.0 (+https://arestaclimb.com)";
 const CONCORRENCIA_MINILOTE_UFS = 3;
 const MAX_TENTATIVAS_UPSTREAM = 2;
-const TIMEOUT_UF_PADRAO_MS = 6_000;
+const TIMEOUT_UF_PADRAO_MS = 8_000;
 const ORCAMENTO_TOTAL_LOTE_PADRAO_MS = 20_000;
 const MARGEM_MINIMA_ORCAMENTO_MS = 50;
 const TIMEOUT_CADASTRO_PADRAO_MS = 10_000;
@@ -173,32 +173,43 @@ async function buscarUfCemadenUmaTentativa(
   }
 }
 
+/** Resolve URL base e parâmetros de tempo padrão/sobrescritos para coleta em lote de UFs. */
+export function resolverConfiguracaoLoteCemaden(env: AmbienteCemadenProxy): {
+  urlBase: string;
+  timeoutMs: number;
+  orcamentoLoteMs: number;
+  atrasoMs: number;
+} {
+  return {
+    urlBase: (env.CEMADEN_URL_LEITURAS_UF_BASE ?? "").trim() ||
+      URL_CEMADEN_LEITURAS_UF_PADRAO,
+    timeoutMs: lerInteiroPositivo(
+      env.CEMADEN_TIMEOUT_UF_MS,
+      TIMEOUT_UF_PADRAO_MS,
+    ),
+    orcamentoLoteMs: lerInteiroPositivo(
+      env.CEMADEN_ORCAMENTO_LOTE_MS,
+      ORCAMENTO_TOTAL_LOTE_PADRAO_MS,
+    ),
+    atrasoMs: lerInteiroPositivo(
+      env.CEMADEN_ATRASO_RETENTATIVA_MS,
+      ATRASO_RETENTATIVA_PADRAO_MS,
+      true,
+    ),
+  };
+}
+
 async function processarLoteUfs(
-  req: Request,
   url: URL,
   env: AmbienteCemadenProxy,
-  ctx?: ContextoExecucaoProxy,
 ): Promise<Response> {
   const analise = analisarListaUfs(url.searchParams.get("ufs"));
   if (!analise.ok) {
     return respostaJson({ erro: analise.erro }, 400);
   }
 
-  const urlBase = (env.CEMADEN_URL_LEITURAS_UF_BASE ?? "").trim() ||
-    URL_CEMADEN_LEITURAS_UF_PADRAO;
-  const timeoutMs = lerInteiroPositivo(
-    env.CEMADEN_TIMEOUT_UF_MS,
-    TIMEOUT_UF_PADRAO_MS,
-  );
-  const orcamentoLoteMs = lerInteiroPositivo(
-    env.CEMADEN_ORCAMENTO_LOTE_MS,
-    ORCAMENTO_TOTAL_LOTE_PADRAO_MS,
-  );
-  const atrasoMs = lerInteiroPositivo(
-    env.CEMADEN_ATRASO_RETENTATIVA_MS,
-    ATRASO_RETENTATIVA_PADRAO_MS,
-    true,
-  );
+  const { urlBase, timeoutMs, orcamentoLoteMs, atrasoMs } =
+    resolverConfiguracaoLoteCemaden(env);
 
   const prazoLimiteMs = Date.now() + orcamentoLoteMs;
   const sucessos: SucessoUfBruto[] = [];
@@ -316,25 +327,8 @@ async function processarLoteUfs(
   const corpoEnvelope = montarEnvelopeLoteBytes(sucessos, erros);
 
   if (sucessos.length === 0) {
-    const resumoErros = erros.map((e) => `${e.uf} (${e.motivo})`).join(", ");
-    const promessaSentry = relatarErroSentry(
-      new Error(
-        `Todas as ${analise.ufs.length} UFs falharam no proxy CEMADEN: ${resumoErros}`,
-      ),
-      {
-        dsn: env.SENTRY_DSN,
-        servico: NOME_SERVICO_SENTRY,
-        ambiente: env.SENTRY_ENVIRONMENT ?? "producao",
-        nivel: "warning",
-        fingerprint: ["cemaden-proxy-lote-falha-total"],
-        tags: { origem: "cemaden_upstream", rota: "lote" },
-        extras: { ufs_solicitadas: analise.ufs, resumo_erros: resumoErros },
-        requisicao: req,
-      },
-      env.relatorSentry,
-    );
-    await despacharRelatoSentry(promessaSentry, ctx);
-
+    // Falhas transitórias do upstream gov.br devolvem HTTP 502 com o envelope completo para que
+    // a Edge Function consolide sob o limiar de 3 ciclos em `saude_fontes.ts` (evitando ruído P1).
     return new Response(corpoEnvelope, {
       status: 502,
       headers: {
@@ -354,9 +348,7 @@ async function processarLoteUfs(
 }
 
 async function processarCadastro(
-  req: Request,
   env: AmbienteCemadenProxy,
-  ctx?: ContextoExecucaoProxy,
 ): Promise<Response> {
   const urlCadastro = (env.CEMADEN_URL_CADASTRO_JSONP ?? "").trim() ||
     URL_CEMADEN_CADASTRO_PADRAO;
@@ -404,24 +396,6 @@ async function processarCadastro(
       break;
     }
   }
-
-  const promessaSentry = relatarErroSentry(
-    new Error(
-      `Falha ao obter cadastro 311_24.json do CEMADEN via proxy: ${ultimoMotivo}`,
-    ),
-    {
-      dsn: env.SENTRY_DSN,
-      servico: NOME_SERVICO_SENTRY,
-      ambiente: env.SENTRY_ENVIRONMENT ?? "producao",
-      nivel: "warning",
-      fingerprint: ["cemaden-proxy-cadastro-falha"],
-      tags: { origem: "cemaden_upstream", rota: "cadastro" },
-      extras: { motivo: ultimoMotivo },
-      requisicao: req,
-    },
-    env.relatorSentry,
-  );
-  await despacharRelatoSentry(promessaSentry, ctx);
 
   return respostaJson(
     { erro: `Falha ao consultar cadastro CEMADEN: ${ultimoMotivo}` },
@@ -482,10 +456,10 @@ export async function processarRequisicao(
   }
 
   if (caminho === ROTA_COLETAR_LOTE_UFS_CEMADEN) {
-    return await processarLoteUfs(req, url, env, ctx);
+    return await processarLoteUfs(url, env);
   }
 
-  return await processarCadastro(req, env, ctx);
+  return await processarCadastro(env);
 }
 
 export default Sentry.withSentry(

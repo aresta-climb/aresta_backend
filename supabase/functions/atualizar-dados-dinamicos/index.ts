@@ -1180,11 +1180,15 @@ export function criarManipuladorAtualizarDadosDinamicos(
       let resumoIncendiosNoTick: ResumoBolhasIncendioR2 | null = null;
       if (executarSet.has("nasa_firms_inpe")) {
         try {
+          // Isola o diagnóstico das subfontes orbitais (nasa_firms / inpe_bdqueimadas)
+          // para consolidar sob a chave canônica `nasa_firms_inpe` sem duplicar alertas no Sentry
+          // nem perder o contador de falhas consecutivas entre ticks propagados.
+          const saudeIncendios = new RegistroSaudeFontes(() => agora);
           bolhasIncendio = await coletarIncendiosFlorestaisContornos(
             picos,
             chaveNasaFirms,
             bolhasChuva,
-            saude,
+            saudeIncendios,
             {
               urlBaseNasaFirms: opcoes.urlBaseNasaFirms,
               urlBaseInpe: opcoes.urlBaseInpe,
@@ -1194,7 +1198,7 @@ export function criarManipuladorAtualizarDadosDinamicos(
               },
             },
           );
-          const saudeInc = saude.paraJson();
+          const saudeInc = saudeIncendios.paraJson();
           const degradacaoIncendios = [
             saudeInc.nasa_firms && saudeInc.nasa_firms.status !== "ok"
               ? `nasa_firms: ${
@@ -1620,9 +1624,12 @@ export function criarManipuladorAtualizarDadosDinamicos(
           continue;
         }
 
+        // Consulta exclusivamente células públicas em 120 h na API Open-Meteo (-96% de cota);
+        // células privadas de calibração e horizontes longos (168 h) são coletados sem cota via
+        // s3://openmeteo/data/ no repositório aresta_pipelines.
         const resOm = await coletarPrevisaoOpenMeteo({
           fonteId: fontePublicaId as IdFonteOpenMeteo,
-          celulas: dedup.celulasTodas,
+          celulas: dedup.celulasPublicas,
           agora,
           urlBase: opcoes.urlBaseOpenMeteo,
           urlProxy: urlProxyOpenMeteo,

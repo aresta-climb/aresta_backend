@@ -76,6 +76,43 @@ Deno.test("create-pr: responde OPTIONS com CORS, rejeita métodos não-POST (405
   assertEquals(resInvalido.status, 401);
 });
 
+Deno.test("create-pr: bloqueia com HTTP 403 conta com app_metadata.editor_bloqueado === true sem acessar GitHub nem reportar ao Sentry", async () => {
+  const { supabaseFake, relatorFake, contexto } = criarAmbienteColaboracao();
+  supabaseFake.registrarTokenUsuario("token-editor-bloqueado", {
+    id: "user-moderado",
+    email: "moderado@teste.com",
+    app_metadata: { editor_bloqueado: true },
+  });
+  let consultouBranch = false;
+
+  const res = await processarRequisicaoCreatePr(
+    new Request("http://localhost/create-pr", {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer token-editor-bloqueado",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        branch: "edicao-pico-1234",
+        title: "Tentativa bloqueada",
+        description: "Descrição",
+      }),
+    }),
+    {
+      ...contexto,
+      obterRegistroBranch: () => {
+        consultouBranch = true;
+        return Promise.resolve(null);
+      },
+    },
+  );
+  assertEquals(res.status, 403);
+  const corpo = await res.json();
+  assertStringIncludes(corpo.erro, "não está habilitada para utilizar o Aresta Editor");
+  assertEquals(consultouBranch, false);
+  assertEquals(relatorFake.eventos.length, 0);
+});
+
 Deno.test("create-pr: valida JSON, campos obrigatórios e nomenclatura da branch com 400", async () => {
   const { contexto } = criarAmbienteColaboracao();
 

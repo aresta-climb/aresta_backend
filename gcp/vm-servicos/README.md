@@ -27,7 +27,7 @@ flowchart TD
 | `waha` | `devlikeapro/waha:noweb-2026.11.1` | `384 MiB` | Ponte opcional WhatsApp (protegida por Cloudflare Access Email OTP + Service Token) |
 | `ntfy` | `binwiederhier/ntfy:v2.39.0` | `128 MiB` | Servidor próprio de push mobile (`ntfy.arestaclimb.com`, `read-only` aberto para leitura pública e escrita autenticada) |
 | `monitor-saude` | `Dockerfile.monitor` (`denoland/deno:alpine-2.1.4`) | `96 MiB` | Monitor de RAM, disco, carga sustentada (`load 5m > 2.0`), contêineres (via `docker-socket-proxy` HTTP na rede interna) e sentinela externo do índice dinâmico (`HEAD dinamico.arestaclimb.com/v1/indice.binarypb`) com Sentry Crons (`vm-servicos-saude`) |
-| `open-meteo-proxy` | `caddy:2.11.9-alpine` | `64 MiB` | Proxy reverso autenticado (`/v1/forecast`) com compressão Zstd (`zstd`), fallback `gzip` e `healthcheck` em `/health` |
+| `open-meteo-proxy` | `caddy:2.11.9-alpine` | `64 MiB` | Proxy reverso autenticado (`/v1/forecast` → `api.open-meteo.com` e `/v1/ensemble` → `ensemble-api.open-meteo.com`) com compressão Zstd (`zstd`), fallback `gzip` e `healthcheck` em `/health` |
 | `cloudflared` | `cloudflare/cloudflared:2026.12.2` | `64 MiB` | Túnel Cloudflare Zero Trust (sem portas públicas na VM) |
 | `docker-socket-proxy` | `tecnativa/docker-socket-proxy:v0.5.0` | `32 MiB` | Proxy HTTP dual-stack IPv4/IPv6 somente leitura (`CONTAINERS=1`, `PING=1`, `POST=0`) sob `read_only: true` com `tmpfs` em `/run` e `/tmp`, `healthcheck` em `/_ping` e isolado na rede `docker-socket-interno` (`internal: true`) |
 

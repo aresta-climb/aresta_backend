@@ -42,6 +42,11 @@ Deno.test("extrairFramesPilha: converte linhas V8/Deno de stack trace em frames 
     "    at consultarBanco (file:///app/src/banco.ts:42:15)",
     "    at file:///app/src/index.ts:108:3",
     "    at linhaSemFormatoPadrao",
+    "    at fnInvalida (sem_coluna:10)",
+    "    at fnNaoNumerica (file:///a.ts:x:y)",
+    "    at fnSemArquivo (:10:2)",
+    "    at fnEspaco ( :10:2)",
+    "    at fnVazia (:10:)",
   ].join("\n");
 
   const frames = extrairFramesPilha(stack);

@@ -28,6 +28,23 @@
 		}
 	}
 
+	handle /v1/ensemble {
+		@nao_autorizado_ensemble {
+			not header Authorization "Bearer {$OPEN_METEO_PROXY_TOKEN}"
+		}
+		respond @nao_autorizado_ensemble "Nao autorizado" 401
+
+		encode zstd gzip
+		reverse_proxy https://ensemble-api.open-meteo.com {
+			header_up Host {upstream_hostport}
+			header_up Accept-Encoding identity
+			header_up -Authorization
+			header_up -X-Forwarded-For
+			header_up -X-Forwarded-Host
+			header_up -X-Forwarded-Proto
+		}
+	}
+
 	handle {
 		respond "Nao encontrado" 404
 	}

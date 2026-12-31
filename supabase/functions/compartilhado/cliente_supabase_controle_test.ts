@@ -5,12 +5,50 @@ import { assertEquals, assertThrows } from "@std/assert";
 import {
   atualizarMetadadosPr,
   extrairChaveSecretaSupabase,
+  MENSAGEM_CONTA_BLOQUEADA_EDITOR,
   obterClienteSupabaseAdmin,
   obterRegistroBranch,
+  possuiBloqueioEditor,
   registrarNovaBranch,
   validarTokenJwt,
 } from "./cliente_supabase_controle.ts";
 import { ClienteSupabaseControleFake } from "./cliente_supabase_controle_fake.ts";
+
+Deno.test("cliente_supabase_controle: sinaliza editorBloqueado apenas quando app_metadata.editor_bloqueado === true sem consultar public.perfis", async () => {
+  const fake = new ClienteSupabaseControleFake();
+  fake.forcarErroBanco = true;
+  fake.registrarTokenUsuario("token-editor-bloqueado", {
+    id: "user-bloq",
+    email: "moderado@teste.com",
+    app_metadata: { editor_bloqueado: true },
+  });
+  fake.registrarTokenUsuario("token-editor-falso", {
+    id: "user-ok",
+    email: "ativo@teste.com",
+    app_metadata: { editor_bloqueado: false },
+  });
+  const cliente = fake.comoSupabaseClient();
+
+  assertEquals(possuiBloqueioEditor({ editor_bloqueado: true }), true);
+  assertEquals(possuiBloqueioEditor({ editor_bloqueado: false }), false);
+  assertEquals(possuiBloqueioEditor({ editor_bloqueado: "true" }), false);
+  assertEquals(possuiBloqueioEditor(null), false);
+  assertEquals(possuiBloqueioEditor(undefined), false);
+  assertEquals(
+    MENSAGEM_CONTA_BLOQUEADA_EDITOR,
+    "Acesso negado: esta conta não está habilitada para utilizar o Aresta Editor.",
+  );
+
+  const bloqueado = await validarTokenJwt("Bearer token-editor-bloqueado", cliente);
+  assertEquals(bloqueado?.idUsuario, "user-bloq");
+  assertEquals(bloqueado?.email, "moderado@teste.com");
+  assertEquals(bloqueado?.editorBloqueado, true);
+
+  fake.forcarErroBanco = false;
+  const permitido = await validarTokenJwt("Bearer token-editor-falso", cliente);
+  assertEquals(permitido?.idUsuario, "user-ok");
+  assertEquals(permitido?.editorBloqueado, false);
+});
 
 Deno.test("cliente_supabase_controle: validarTokenJwt prioriza autor_nome_publico de public.perfis e aceita formatos Bearer/Basic", async () => {
   const fake = new ClienteSupabaseControleFake();

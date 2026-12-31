@@ -7,6 +7,7 @@ export interface DadosUsuarioAutenticado {
   idUsuario: string;
   email: string;
   nomeCompleto?: string;
+  editorBloqueado?: boolean;
 }
 
 export interface DadosInicioSessao {
