@@ -1,17 +1,20 @@
 {
-  "name": "aresta-feedback-gateway",
-  "version": "1.0.0",
-  "description": "Gateway e proxy reverso para anexos e diagnósticos de feedback do Aresta Climb",
-  "main": "src/index.ts",
-  "scripts": {
-    "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
-    "test": "deno test -A --config ../../supabase/functions/deno.json test/"
-  },
-  "devDependencies": {
-    "wrangler": "^4.177.0"
-  },
-  "dependencies": {
-    "@sentry/cloudflare": "^11.29.0"
-  }
+    "name":  "aresta-feedback-gateway",
+    "version":  "1.0.0",
+    "description":  "Gateway e proxy reverso para anexos e diagnósticos de feedback do Aresta Climb",
+    "main":  "src/index.ts",
+    "scripts":  {
+                    "dev":  "wrangler dev",
+                    "deploy":  "wrangler deploy",
+                    "test":  "deno test -A --config ../../supabase/functions/deno.json test/"
+                },
+    "devDependencies":  {
+                            "wrangler":  "^4.177.0"
+                        },
+    "dependencies":  {
+                         "@sentry/cloudflare":  "^11.29.0"
+                     },
+    "overrides":  {
+                      "ws":  "8.23.4"
+                  }
 }

@@ -81,3 +81,16 @@ jobs:
             echo "::error::Smoke test read-only de processar-exclusoes-agendadas falhou."
             exit 1
           fi
+
+          CORPO_AUTH=$(mktemp)
+          trap 'rm -f "$CHAVES_ARQ" "$CORPO" "$CORPO_AUTH"' EXIT
+          HTTP_STATUS_AUTH=$(curl -sS -o "$CORPO_AUTH" -w "%{http_code}" \
+            -X GET "https://${PROJECT_ID}.supabase.co/functions/v1/enviar-email-auth" \
+            -H "Authorization: Bearer ${CHAVE_SECRETA}")
+          echo "enviar-email-auth HTTP $HTTP_STATUS_AUTH"
+          cat "$CORPO_AUTH"
+          echo ""
+          if [ "$HTTP_STATUS_AUTH" -ne 200 ] || ! jq -e '.modo == "saude" and .resend_configurado == true and .hook_secret_configurado == true' "$CORPO_AUTH" >/dev/null; then
+            echo "::error::Smoke test read-only de enviar-email-auth falhou."
+            exit 1
+          fi
