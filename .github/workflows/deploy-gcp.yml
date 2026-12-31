@@ -9,6 +9,7 @@ on:
       - main
     paths:
       - "gcp/vm-servicos/**"
+      - ".github/workflows/deploy-gcp.yml"
   workflow_dispatch:
 
 permissions:
@@ -133,6 +134,11 @@ jobs:
                 echo '::error::docker compose up --wait falhou ao subir os serviços na VM.' >&2
                 sudo docker compose ps -a >&2 || true
                 sudo docker compose logs --tail 50 >&2 || true
+                exit 1
+              fi
+              if ! sudo docker compose up -d --force-recreate --no-deps --wait --wait-timeout 90 open-meteo-proxy; then
+                echo '::error::Falha ao recriar open-meteo-proxy para aplicar o novo Caddyfile.' >&2
+                sudo docker compose logs --tail 50 open-meteo-proxy >&2 || true
                 exit 1
               fi
               sleep 5

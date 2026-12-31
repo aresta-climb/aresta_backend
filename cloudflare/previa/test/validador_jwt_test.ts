@@ -39,6 +39,7 @@ Deno.test("validador_jwt: falha fechado se Supabase não estiver configurado no 
 
 Deno.test("validador_jwt: valida usuário contra /auth/v1/user real com Deno.serve, rejeita banido/401/rede/corpo incompleto e anexa AbortSignal", async () => {
   const jwtAtivo = criarJwtSintaticoTeste("usr_ativo");
+  const jwtBloqueadoEditor = criarJwtSintaticoTeste("usr_bloq_editor");
   const jwtBanido = criarJwtSintaticoTeste("usr_banido");
   const jwtDesbanido = criarJwtSintaticoTeste("usr_desbanido");
   const jwtIncompleto = criarJwtSintaticoTeste("usr_incompleto");
@@ -59,6 +60,16 @@ Deno.test("validador_jwt: valida usuário contra /auth/v1/user real com Deno.ser
             id: "usr_ativo",
             email: "renato@arestaclimb.com",
             user_metadata: { nome_completo: "Renato Silva" },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (auth === `Bearer ${jwtBloqueadoEditor}`) {
+        return new Response(
+          JSON.stringify({
+            id: "usr_bloq_editor",
+            email: "moderado@arestaclimb.com",
+            app_metadata: { editor_bloqueado: true },
           }),
           { status: 200, headers: { "Content-Type": "application/json" } },
         );
@@ -111,6 +122,12 @@ Deno.test("validador_jwt: valida usuário contra /auth/v1/user real com Deno.ser
     assertEquals(usuario.idUsuario, "usr_ativo");
     assertEquals(usuario.email, "renato@arestaclimb.com");
     assertEquals(usuario.nomeCompleto, "Renato Silva");
+    assertEquals(usuario.editorBloqueado, false);
+
+    const usuarioBloqueado = await validarTokenJwt(`Bearer ${jwtBloqueadoEditor}`, env);
+    assertExists(usuarioBloqueado);
+    assertEquals(usuarioBloqueado.idUsuario, "usr_bloq_editor");
+    assertEquals(usuarioBloqueado.editorBloqueado, true);
 
     assertEquals(await validarTokenJwt(`Bearer ${jwtBanido}`, env), null);
 
@@ -121,7 +138,7 @@ Deno.test("validador_jwt: valida usuário contra /auth/v1/user real com Deno.ser
     assertEquals(await validarTokenJwt(`Bearer ${jwtIncompleto}`, env), null);
     assertEquals(await validarTokenJwt(`Bearer ${jwtInvalido}`, env), null);
 
-    assertEquals(sinais.length, 5);
+    assertEquals(sinais.length, 6);
     assertEquals(sinais.every((s) => s instanceof AbortSignal), true);
 
     const erroRede = await validarTokenJwt(jwtAtivo, {

@@ -700,7 +700,7 @@ Deno.test("alertas-worker: roteia feedbacks do app, issues manuais e PRs para o 
   assertEquals(sentryFake.atualizacoesStatus.length, 5);
 });
 
-Deno.test("alertas-worker: roteia falhas de deploy.yml, erro interno de pr-*.yml, workflows gerais em main/master/v*, check_run Cloudflare e status Vercel para Canal 1 (incidentes-prod)", async () => {
+Deno.test("alertas-worker: roteia allowlist critica de CI/deploy para incidentes-prod (prio 5) e demais falhas de CI/check_run/status em main/master/v* para bugs-pre-prod silencioso (prio 2)", async () => {
   const discordFake = new ClienteDiscordFake();
   const ntfyFake = new ClienteNtfyFake();
   const githubFake = new ClienteGithubAppFake();
@@ -790,9 +790,10 @@ Deno.test("alertas-worker: roteia falhas de deploy.yml, erro interno de pr-*.yml
     }),
     env,
   );
+  assertEquals(ntfyFake.notificacoesEnviadas[1].topico, "incidentes-prod");
   assertEquals(ntfyFake.notificacoesEnviadas[1].prioridade, 5);
 
-  // 4. Workflow geral em main/v*, check_run Cloudflare e status Vercel -> prio 4 em incidentes-prod
+  // 4. Workflow geral em main/v*, check_run Cloudflare e status Vercel -> prio 2 silencioso em bugs-pre-prod
   const corpoWfGeral = JSON.stringify({
     action: "completed",
     repository: { full_name: "aresta-climb/aresta_db" },
@@ -814,8 +815,14 @@ Deno.test("alertas-worker: roteia falhas de deploy.yml, erro interno de pr-*.yml
     }),
     env,
   );
-  assertEquals(discordFake.mensagensEnviadas[2].urlWebhook, env.DISCORD_WEBHOOK_EMERGENCIAS_URL);
-  assertEquals(ntfyFake.notificacoesEnviadas[2].prioridade, 4);
+  assertEquals(discordFake.mensagensEnviadas[2].urlWebhook, env.DISCORD_WEBHOOK_BUGS_URL);
+  assertEquals(ntfyFake.notificacoesEnviadas[2].topico, "bugs-pre-prod");
+  assertEquals(ntfyFake.notificacoesEnviadas[2].prioridade, 2);
+  assertEquals(
+    githubFake.issuesCriadas[2].titulo,
+    "🧪 [FALHA DE CI PRÉ-PROD] Build Editor Linux (v1.0.0)",
+  );
+  assertEquals(githubFake.issuesCriadas[2].labels, ["origem:teste", "bug", "prioridade:p2-media"]);
 
   const corpoCheckCf = JSON.stringify({
     action: "completed",
@@ -837,8 +844,14 @@ Deno.test("alertas-worker: roteia falhas de deploy.yml, erro interno de pr-*.yml
     }),
     env,
   );
-  assertEquals(discordFake.mensagensEnviadas[3].urlWebhook, env.DISCORD_WEBHOOK_EMERGENCIAS_URL);
-  assertEquals(ntfyFake.notificacoesEnviadas[3].prioridade, 4);
+  assertEquals(discordFake.mensagensEnviadas[3].urlWebhook, env.DISCORD_WEBHOOK_BUGS_URL);
+  assertEquals(ntfyFake.notificacoesEnviadas[3].topico, "bugs-pre-prod");
+  assertEquals(ntfyFake.notificacoesEnviadas[3].prioridade, 2);
+  assertEquals(
+    githubFake.issuesCriadas[3].titulo,
+    "🧪 [FALHA DE DEPLOY PRÉ-PROD] Workers Builds: aresta-previa (main)",
+  );
+  assertEquals(githubFake.issuesCriadas[3].labels, ["origem:teste", "bug", "prioridade:p2-media"]);
 
   const corpoVercel = JSON.stringify({
     state: "failure",
@@ -858,13 +871,49 @@ Deno.test("alertas-worker: roteia falhas de deploy.yml, erro interno de pr-*.yml
     }),
     env,
   );
-  assertEquals(discordFake.mensagensEnviadas[4].urlWebhook, env.DISCORD_WEBHOOK_EMERGENCIAS_URL);
-  assertEquals(ntfyFake.notificacoesEnviadas[4].prioridade, 4);
+  assertEquals(discordFake.mensagensEnviadas[4].urlWebhook, env.DISCORD_WEBHOOK_BUGS_URL);
+  assertEquals(ntfyFake.notificacoesEnviadas[4].topico, "bugs-pre-prod");
+  assertEquals(ntfyFake.notificacoesEnviadas[4].prioridade, 2);
+  assertEquals(
+    githubFake.issuesCriadas[4].titulo,
+    "🧪 [FALHA DE DEPLOY PRÉ-PROD] Vercel (master)",
+  );
+  assertEquals(githubFake.issuesCriadas[4].labels, ["origem:teste", "bug", "prioridade:p2-media"]);
 
-  // Ignora workflow com sucesso, branch feature, check_run github-actions, status canceled e ping
+  // Ignora workflow com sucesso, branch feature, Dependabot dinamico na main, check_run github-actions, status canceled e ping
   for (const [evento, payload] of [
     ["workflow_run", { action: "completed", workflow_run: { conclusion: "success", head_branch: "main" } }],
     ["workflow_run", { action: "completed", workflow_run: { conclusion: "failure", head_branch: "feat-x" } }],
+    [
+      "workflow_run",
+      {
+        action: "completed",
+        repository: { full_name: "aresta-climb/arestaclimb.com" },
+        workflow_run: {
+          name: "npm_and_yarn in /. for qs - Update #1827258989",
+          path: "dynamic/dependabot/dependabot-updates",
+          event: "dynamic",
+          conclusion: "failure",
+          head_branch: "main",
+        },
+      },
+    ],
+    [
+      "workflow_run",
+      {
+        action: "completed",
+        repository: { full_name: "aresta-climb/arestaclimb.com" },
+        sender: { login: "dependabot[bot]" },
+        workflow_run: {
+          name: "Dependabot Updates",
+          path: "",
+          event: "dynamic",
+          actor: { login: "dependabot[bot]" },
+          conclusion: "failure",
+          head_branch: "main",
+        },
+      },
+    ],
     ["check_run", { action: "completed", check_run: { conclusion: "failure", app: { slug: "github-actions" }, check_suite: { head_branch: "main" } } }],
     ["status", { state: "failure", description: "Canceled", branches: [{ name: "main" }] }],
     ["ping", { zen: "ok" }],
@@ -1583,7 +1632,9 @@ Deno.test("alertas-worker: ignora recusa legitima de governanca PEA em PR do are
 
   const env: AmbienteAlertas = {
     DISCORD_WEBHOOK_EMERGENCIAS_URL: "https://discord.com/api/webhooks/1/emerg",
+    DISCORD_WEBHOOK_BUGS_URL: "https://discord.com/api/webhooks/2/bugs",
     NTFY_TOPICO_INCIDENTES_PROD: "aresta-prod",
+    NTFY_TOPICO_BUGS_PRE_PROD: "bugs-pre-prod",
     SENTRY_WEBHOOK_SECRET: "seg-sentry",
     GITHUB_WEBHOOK_SECRET: "seg-github",
     RESEND_API_KEY: "re_key",
@@ -2570,10 +2621,9 @@ Deno.test("alertas-worker (PEA-0043): filtra recusas legitimas de PR estritament
     return await resp.json();
   };
 
-  // 1. 100% steps [VALIDACAO_PR] nos 3 workflows de PR -> ignorado
+  // 1. 100% steps [VALIDACAO_PR] nos 2 workflows criticos de PR do aresta_db -> ignorado
   for (const [idx, wf] of [
     { name: "Validador do Database (PR)", path: ".github/workflows/pr-db-validator.yml" },
-    { name: "Validador de Código (Unit Tests)", path: ".github/workflows/pr-code-validator.yml" },
     { name: "Integrador de Pull Requests", path: ".github/workflows/pr-integrator.yml" },
   ].entries()) {
     const runId = 5000 + idx;
@@ -2590,6 +2640,17 @@ Deno.test("alertas-worker (PEA-0043): filtra recusas legitimas de PR estritament
     });
     assertEquals(res.ignorado, true);
   }
+  // pr-code-validator.yml em branch de PR (mesmo com erro interno/Dependabot) e sempre ignorado
+  githubFake.definirStepsFalhosWorkflowRun(5009, ["[ERRO_INTERNO_CI] Erro Interno no Pytest"]);
+  const resCodeValidator = await enviarWorkflowRun({
+    id: 5009,
+    name: "Validador de Código (Unit Tests)",
+    path: ".github/workflows/pr-code-validator.yml",
+    head_branch: "dependabot/uv/setuptools-84.1.0",
+    conclusion: "failure",
+    html_url: "https://github.com/aresta-climb/aresta_db/actions/runs/5009",
+  });
+  assertEquals(resCodeValidator.ignorado, true);
   assertEquals(githubFake.issuesCriadas.length, 0);
 
   // 2. Step legado sem prefixo ("Run Validator") -> P0 (corte limpo, sem fallback legado)
@@ -3667,7 +3728,7 @@ Deno.test("alertas-worker: processarFilaRetentativas falha explicitamente quando
   assertEquals((await filaFake.listarPendentes()).length, 1);
 });
 
-Deno.test("alertas-worker: workflows recorrentes de validacao pre-producao e falhas pre-publicacao de release roteiam para bugs_pre_prod e fecham no verde", async () => {
+Deno.test("alertas-worker: allowlist de producao inclui smoke-pos-deploy-borda e demais workflows/releases roteiam para bugs_pre_prod silencioso (prio 2) com auto-fechamento", async () => {
   const discordFake = new ClienteDiscordFake();
   const ntfyFake = new ClienteNtfyFake();
   const githubFake = new ClienteGithubAppFake();
@@ -3680,7 +3741,7 @@ Deno.test("alertas-worker: workflows recorrentes de validacao pre-producao e fal
     ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID: "1",
   };
 
-  // 1. Timeout em workflow recorrente de Robô Caótico na main -> bugs_pre_prod
+  // 1. Timeout em workflow recorrente de Robô Caótico na main -> bugs_pre_prod silencioso (prio 2)
   const corpoCaosTimeout = JSON.stringify({
     action: "completed",
     repository: { full_name: "aresta-climb/aresta_app" },
@@ -3707,7 +3768,7 @@ Deno.test("alertas-worker: workflows recorrentes de validacao pre-producao e fal
   assertEquals(res1.status, 200);
   assertEquals(discordFake.mensagensEnviadas[0].urlWebhook, env.DISCORD_WEBHOOK_BUGS_URL);
   assertEquals(ntfyFake.notificacoesEnviadas[0].topico, "bugs-pre-prod");
-  assertEquals(ntfyFake.notificacoesEnviadas[0].prioridade, 3);
+  assertEquals(ntfyFake.notificacoesEnviadas[0].prioridade, 2);
   assertEquals(
     githubFake.issuesCriadas[0].titulo,
     "🧪 [FALHA DE CI PRÉ-PROD] Robô Caótico Diário (15 min) (main)",
@@ -3739,41 +3800,8 @@ Deno.test("alertas-worker: workflows recorrentes de validacao pre-producao e fal
   assertEquals(res2.status, 200);
   assertEquals(githubFake.issuesCriadas[0].estado, "closed");
 
-  // 3. Falha exclusiva na etapa pré-publicação de release_new_app_version.yml -> bugs_pre_prod
-  githubFake.definirStepsFalhosWorkflowRun(90103, ["Executar Campanha do Robô Caótico (5 min)"]);
-  githubFake.definirJobsFalhosWorkflowRun(90103, ["Validar Testes e Preparar Versão Candidata"]);
-  const corpoReleasePre = JSON.stringify({
-    action: "completed",
-    repository: { full_name: "aresta-climb/aresta_app" },
-    workflow_run: {
-      id: 90103,
-      name: "Unified App Release",
-      path: ".github/workflows/release_new_app_version.yml",
-      conclusion: "failure",
-      head_branch: "main",
-      html_url: "https://github.com/aresta-climb/aresta_app/actions/runs/90103",
-      head_commit: { message: "feat: ajuste", author: { name: "Renato" } },
-    },
-  });
-  const sig3 = await assinarHmacSha256Hex(env.GITHUB_WEBHOOK_SECRET, corpoReleasePre);
-  const res3 = await worker.fetch(
-    new Request("https://alertas.arestaclimb.com/webhook/github", {
-      method: "POST",
-      headers: { "x-github-event": "workflow_run", "x-hub-signature-256": `sha256=${sig3}` },
-      body: corpoReleasePre,
-    }),
-    env,
-  );
-  assertEquals(res3.status, 200);
-  assertEquals(discordFake.mensagensEnviadas[1].urlWebhook, env.DISCORD_WEBHOOK_BUGS_URL);
-  assertEquals(
-    githubFake.issuesCriadas[1].titulo,
-    "🧪 [FALHA DE CI PRÉ-PROD] Unified App Release (main)",
-  );
-
-  // 4. Falha em etapa pós-corte/publicação de release_new_app_version.yml -> mantém incidentes_prod
+  // 3. Falha em qualquer etapa de release_new_app_version.yml (inclusive publicação Android) -> bugs_pre_prod silencioso (prio 2)
   githubFake.definirStepsFalhosWorkflowRun(90104, ["Upload para Google Play Console"]);
-  githubFake.definirJobsFalhosWorkflowRun(90104, ["Publicar Android (Sentry, Crashlytics e Google Play)"]);
   const corpoReleasePub = JSON.stringify({
     action: "completed",
     repository: { full_name: "aresta-climb/aresta_app" },
@@ -3797,6 +3825,551 @@ Deno.test("alertas-worker: workflows recorrentes de validacao pre-producao e fal
     env,
   );
   assertEquals(res4.status, 200);
+  assertEquals(discordFake.mensagensEnviadas[1].urlWebhook, env.DISCORD_WEBHOOK_BUGS_URL);
+  assertEquals(ntfyFake.notificacoesEnviadas[1].topico, "bugs-pre-prod");
+  assertEquals(ntfyFake.notificacoesEnviadas[1].prioridade, 2);
+  assertEquals(
+    githubFake.issuesCriadas[1].titulo,
+    "🧪 [FALHA DE CI PRÉ-PROD] Unified App Release (main)",
+  );
+  assertEquals(githubFake.issuesCriadas[1].labels, ["origem:teste", "bug", "prioridade:p2-media"]);
+
+  // 4. smoke-pos-deploy-borda.yml na main (inclusive timed_out) -> incidentes_prod P0 (prio 5) e auto-fecha no verde
+  githubFake.definirStepsFalhosWorkflowRun(90105, ["Executar Smoke Sintético Read-Only"]);
+  const corpoSmokeBorda = JSON.stringify({
+    action: "completed",
+    repository: { full_name: "aresta-climb/aresta_backend" },
+    workflow_run: {
+      id: 90105,
+      name: "Smoke Sintético Pós-Deploy na Borda (Read-Only)",
+      path: ".github/workflows/smoke-pos-deploy-borda.yml",
+      conclusion: "timed_out",
+      head_branch: "main",
+      event: "schedule",
+      html_url: "https://github.com/aresta-climb/aresta_backend/actions/runs/90105",
+      head_commit: { message: "chore: smoke", author: { name: "Renato" } },
+    },
+  });
+  const sig5 = await assinarHmacSha256Hex(env.GITHUB_WEBHOOK_SECRET, corpoSmokeBorda);
+  const res5 = await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/github", {
+      method: "POST",
+      headers: { "x-github-event": "workflow_run", "x-hub-signature-256": `sha256=${sig5}` },
+      body: corpoSmokeBorda,
+    }),
+    env,
+  );
+  assertEquals(res5.status, 200);
   assertEquals(discordFake.mensagensEnviadas[2].urlWebhook, env.DISCORD_WEBHOOK_EMERGENCIAS_URL);
-  assertEquals(githubFake.issuesCriadas[2].titulo, "🔴 [FALHA DE CI/CD] Unified App Release (main)");
+  assertEquals(ntfyFake.notificacoesEnviadas[2].topico, "incidentes-prod");
+  assertEquals(ntfyFake.notificacoesEnviadas[2].prioridade, 5);
+  assertEquals(
+    githubFake.issuesCriadas[2].titulo,
+    "🚨 [FALHA DE DEPLOY/CI] Smoke Sintético Pós-Deploy na Borda (Read-Only) (main)",
+  );
+  assertEquals(githubFake.issuesCriadas[2].labels, [
+    "origem:producao",
+    "emergencia",
+    "prioridade:p0-critica",
+  ]);
+
+  const corpoSmokeBordaVerde = JSON.stringify({
+    action: "completed",
+    repository: { full_name: "aresta-climb/aresta_backend" },
+    workflow_run: {
+      id: 90106,
+      name: "Smoke Sintético Pós-Deploy na Borda (Read-Only)",
+      path: ".github/workflows/smoke-pos-deploy-borda.yml",
+      conclusion: "success",
+      head_branch: "main",
+      html_url: "https://github.com/aresta-climb/aresta_backend/actions/runs/90106",
+    },
+  });
+  const sig6 = await assinarHmacSha256Hex(env.GITHUB_WEBHOOK_SECRET, corpoSmokeBordaVerde);
+  const res6 = await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/github", {
+      method: "POST",
+      headers: { "x-github-event": "workflow_run", "x-hub-signature-256": `sha256=${sig6}` },
+      body: corpoSmokeBordaVerde,
+    }),
+    env,
+  );
+  assertEquals(res6.status, 200);
+  assertEquals(githubFake.issuesCriadas[2].estado, "closed");
+
+  // 5. smoke-pos-deploy-borda.yml em branch de feature -> ignorado
+  const corpoSmokeBordaFeat = JSON.stringify({
+    action: "completed",
+    repository: { full_name: "aresta-climb/aresta_backend" },
+    workflow_run: {
+      id: 90107,
+      name: "Smoke Sintético Pós-Deploy na Borda (Read-Only)",
+      path: ".github/workflows/smoke-pos-deploy-borda.yml",
+      conclusion: "failure",
+      head_branch: "feat/teste-smoke",
+      html_url: "https://github.com/aresta-climb/aresta_backend/actions/runs/90107",
+    },
+  });
+  const sig7 = await assinarHmacSha256Hex(env.GITHUB_WEBHOOK_SECRET, corpoSmokeBordaFeat);
+  const res7 = await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/github", {
+      method: "POST",
+      headers: { "x-github-event": "workflow_run", "x-hub-signature-256": `sha256=${sig7}` },
+      body: corpoSmokeBordaFeat,
+    }),
+    env,
+  );
+  assertEquals((await res7.json()).ignorado, true);
+});
+
+Deno.test("GitHub webhook workflow_run: cancelled em schedule exige 2 falhas seguidas antes de abrir issue", async () => {
+  const discordFake = new ClienteDiscordFake();
+  const ntfyFake = new ClienteNtfyFake();
+  const githubFake = new ClienteGithubAppFake();
+  const relatorSentryFake = new RelatorSentryFake();
+  const env: AmbienteAlertas = {
+    ...criarAmbientePadrao(undefined, undefined, discordFake),
+    clienteNtfy: ntfyFake,
+    clienteGithubApp: githubFake,
+    relatorSentry: relatorSentryFake,
+    SENTRY_DSN: "https://pub@o1.ingest.sentry.io/1",
+    ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID: "cid",
+    ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY: "pk",
+    ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID: "1",
+  };
+
+  // 1. Primeiro cancelamento isolado após sucesso -> ignorado (sem issue nem alerta)
+  githubFake.definirStatusWorkflowRecorrente(
+    "aresta-climb/aresta_app",
+    "auditoria-mutacao-recorrente.yml",
+    "active",
+    [
+      { id: 8801, conclusao: "cancelled", evento: "schedule", criadoEmIso: "2026-12-28T08:00:00Z" },
+      { id: 8800, conclusao: "success", evento: "schedule", criadoEmIso: "2026-12-27T08:00:00Z" },
+    ],
+  );
+  const corpoPrimeiroCancel = JSON.stringify({
+    action: "completed",
+    repository: { full_name: "aresta-climb/aresta_app" },
+    workflow_run: {
+      id: 8801,
+      name: "Auditoria de Mutation Testing (App)",
+      path: ".github/workflows/auditoria-mutacao-recorrente.yml",
+      conclusion: "cancelled",
+      head_branch: "main",
+      event: "schedule",
+      html_url: "https://github.com/aresta-climb/aresta_app/actions/runs/8801",
+      head_commit: { message: "chore: ci", author: { name: "Renato" } },
+    },
+  });
+  const sig1 = await assinarHmacSha256Hex(env.GITHUB_WEBHOOK_SECRET, corpoPrimeiroCancel);
+  const res1 = await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/github", {
+      method: "POST",
+      headers: { "x-github-event": "workflow_run", "x-hub-signature-256": `sha256=${sig1}` },
+      body: corpoPrimeiroCancel,
+    }),
+    env,
+  );
+  assertEquals(res1.status, 200);
+  assertEquals((await res1.json()).ignorado, true);
+  assertEquals(githubFake.issuesCriadas.length, 0);
+  assertEquals(discordFake.mensagensEnviadas.length, 0);
+
+  // 2. Segundo cancelamento seguido -> abre issue pré-prod e notifica bugs_pre_prod
+  githubFake.definirStatusWorkflowRecorrente(
+    "aresta-climb/aresta_app",
+    "auditoria-mutacao-recorrente.yml",
+    "active",
+    [
+      { id: 8802, conclusao: "cancelled", evento: "schedule", criadoEmIso: "2026-12-29T08:00:00Z" },
+      { id: 8801, conclusao: "cancelled", evento: "schedule", criadoEmIso: "2026-12-28T08:00:00Z" },
+    ],
+  );
+  const corpoSegundoCancel = JSON.stringify({
+    action: "completed",
+    repository: { full_name: "aresta-climb/aresta_app" },
+    workflow_run: {
+      id: 8802,
+      name: "Auditoria de Mutation Testing (App)",
+      path: ".github/workflows/auditoria-mutacao-recorrente.yml",
+      conclusion: "cancelled",
+      head_branch: "main",
+      event: "schedule",
+      html_url: "https://github.com/aresta-climb/aresta_app/actions/runs/8802",
+      head_commit: { message: "chore: ci", author: { name: "Renato" } },
+    },
+  });
+  const sig2 = await assinarHmacSha256Hex(env.GITHUB_WEBHOOK_SECRET, corpoSegundoCancel);
+  const res2 = await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/github", {
+      method: "POST",
+      headers: { "x-github-event": "workflow_run", "x-hub-signature-256": `sha256=${sig2}` },
+      body: corpoSegundoCancel,
+    }),
+    env,
+  );
+  assertEquals(res2.status, 200);
+  assertEquals(githubFake.issuesCriadas.length, 1);
+  assertEquals(
+    githubFake.issuesCriadas[0].titulo,
+    "🧪 [FALHA DE CI PRÉ-PROD] Auditoria de Mutation Testing (App) (main)",
+  );
+  assertEquals(ntfyFake.notificacoesEnviadas[0].topico, "bugs-pre-prod");
+
+  // 3. Cancelamento em evento push/pull_request continua sempre ignorado
+  const corpoCancelPush = JSON.stringify({
+    action: "completed",
+    repository: { full_name: "aresta-climb/aresta_app" },
+    workflow_run: {
+      id: 8803,
+      name: "Auditoria de Mutation Testing (App)",
+      path: ".github/workflows/auditoria-mutacao-recorrente.yml",
+      conclusion: "cancelled",
+      head_branch: "main",
+      event: "push",
+      html_url: "https://github.com/aresta-climb/aresta_app/actions/runs/8803",
+    },
+  });
+  const sig3 = await assinarHmacSha256Hex(env.GITHUB_WEBHOOK_SECRET, corpoCancelPush);
+  const res3 = await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/github", {
+      method: "POST",
+      headers: { "x-github-event": "workflow_run", "x-hub-signature-256": `sha256=${sig3}` },
+      body: corpoCancelPush,
+    }),
+    env,
+  );
+  assertEquals((await res3.json()).ignorado, true);
+
+  // 4. Falha HTTP ao consultar histórico reporta ao Sentry e não abre falso alerta
+  githubFake.definirFalhaStatusWorkflowRecorrente("GitHub 502", 502);
+  const sig4 = await assinarHmacSha256Hex(env.GITHUB_WEBHOOK_SECRET, corpoSegundoCancel);
+  const res4 = await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/github", {
+      method: "POST",
+      headers: { "x-github-event": "workflow_run", "x-hub-signature-256": `sha256=${sig4}` },
+      body: corpoSegundoCancel,
+    }),
+    env,
+  );
+  assertEquals((await res4.json()).ignorado, true);
+  assertEquals(relatorSentryFake.eventos.length, 1);
+});
+
+Deno.test("Cron diário (0 13 * * *): vigia dead-man's switch audita os 16 workflows recorrentes, abre issues e permite auto-close", async () => {
+  const agoraMs = Date.parse("2026-12-28T13:00:00Z");
+  const discordFake = new ClienteDiscordFake();
+  const ntfyFake = new ClienteNtfyFake();
+  const githubFake = new ClienteGithubAppFake(() => agoraMs);
+  const relatorSentryFake = new RelatorSentryFake();
+  const relatorCronsFake = new RelatorSentryCronsFake();
+  const env: AmbienteAlertas = {
+    ...criarAmbientePadrao(undefined, undefined, discordFake),
+    clienteNtfy: ntfyFake,
+    clienteGithubApp: githubFake,
+    relatorSentry: relatorSentryFake,
+    relatorSentryCrons: relatorCronsFake,
+    SENTRY_DSN: "https://pub@o1.ingest.sentry.io/1",
+    ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID: "cid",
+    ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY: "pk",
+    ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID: "1",
+    agoraMsFn: () => agoraMs,
+  };
+
+  // Cron de 5 min NÃO dispara vigia de workflows
+  await executarCronAlertas(env, { cron: "*/5 * * * *" });
+  assertEquals(githubFake.consultasStatusWorkflow.length, 0);
+
+  // Configura 2 anomalias: 1 pré-prod desativado e 1 borda prod atrasado (> 36h)
+  githubFake.definirStatusWorkflowRecorrente(
+    "aresta-climb/fixalog",
+    "robo-caotico-diario.yml",
+    "disabled_inactivity",
+    [],
+  );
+  githubFake.definirStatusWorkflowRecorrente(
+    "aresta-climb/aresta_backend",
+    "smoke-pos-deploy-borda.yml",
+    "active",
+    [
+      {
+        id: 7701,
+        conclusao: "success",
+        evento: "schedule",
+        criadoEmIso: "2026-12-26T11:00:00Z",
+        htmlUrl: "https://github.com/aresta-climb/aresta_backend/actions/runs/7701",
+      },
+    ],
+  );
+
+  await executarCronAlertas(env, { cron: "0 13 * * *" });
+
+  assertEquals(githubFake.consultasStatusWorkflow.length, 16);
+  assertEquals(githubFake.issuesCriadas.length, 2);
+
+  const issueBorda = githubFake.issuesCriadas.find(
+    (i) => i.repositorio === "aresta-climb/aresta_backend",
+  )!;
+  assertEquals(
+    issueBorda.titulo,
+    "🚨 [FALHA DE DEPLOY/CI] Smoke Sintético Pós-Deploy na Borda (Read-Only) (main)",
+  );
+  assertEquals(issueBorda.labels, ["origem:producao", "emergencia", "prioridade:p0-critica"]);
+
+  const issueFixalog = githubFake.issuesCriadas.find(
+    (i) => i.repositorio === "aresta-climb/fixalog",
+  )!;
+  assertEquals(
+    issueFixalog.titulo,
+    "🧪 [FALHA DE CI PRÉ-PROD] Robô Caótico Diário (15 min) (main)",
+  );
+  assertEquals(issueFixalog.labels, ["origem:teste", "bug", "prioridade:p2-media"]);
+  assertEquals(discordFake.mensagensEnviadas.length, 2);
+  assertEquals(ntfyFake.notificacoesEnviadas.length, 2);
+
+  // Quando o workflow voltar a concluir com sucesso, o webhook workflow_run fecha automaticamente a issue aberta pelo vigia
+  const corpoRetornoVerde = JSON.stringify({
+    action: "completed",
+    repository: { full_name: "aresta-climb/fixalog" },
+    workflow_run: {
+      id: 7702,
+      name: "Robô Caótico Diário (15 min)",
+      path: ".github/workflows/robo-caotico-diario.yml",
+      conclusion: "success",
+      head_branch: "main",
+      html_url: "https://github.com/aresta-climb/fixalog/actions/runs/7702",
+    },
+  });
+  const sig = await assinarHmacSha256Hex(env.GITHUB_WEBHOOK_SECRET, corpoRetornoVerde);
+  const res = await worker.fetch(
+    new Request("https://alertas.arestaclimb.com/webhook/github", {
+      method: "POST",
+      headers: { "x-github-event": "workflow_run", "x-hub-signature-256": `sha256=${sig}` },
+      body: corpoRetornoVerde,
+    }),
+    env,
+  );
+  assertEquals(res.status, 200);
+  assertEquals(issueFixalog.estado, "closed");
+  assertEquals(relatorSentryFake.eventos.length, 0);
+
+  // Falha HTTP na consulta de saúde durante o cron é reportada ao Sentry sem derrubar os demais workflows
+  githubFake.definirFalhaStatusWorkflowRecorrente("HTTP 503", 503);
+  await executarCronAlertas(env, { cron: "0 13 * * *" });
+  assertEquals(relatorSentryFake.eventos.length, 16);
+});
+
+Deno.test("ClienteGithubAppHttp: obterStatusWorkflowRecorrente consulta estado e execuções e trata erros HTTP/rede", async () => {
+  const parRsa = await crypto.subtle.generateKey(
+    { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
+    true,
+    ["sign", "verify"],
+  );
+  const pkcs8Bytes = new Uint8Array(await crypto.subtle.exportKey("pkcs8", parRsa.privateKey));
+  const pem = `-----BEGIN PRIVATE KEY-----\n${btoa(String.fromCharCode(...pkcs8Bytes))}\n-----END PRIVATE KEY-----`;
+
+  const ghOk = new ClienteGithubAppHttp((input) => {
+    const url = String(input);
+    if (url.endsWith("/access_tokens")) {
+      return Promise.resolve(new Response(JSON.stringify({ token: "ghs_ok" }), { status: 201 }));
+    }
+    if (url.includes("/runs?")) {
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            workflow_runs: [
+              {
+                id: 501,
+                conclusion: "cancelled",
+                event: "schedule",
+                created_at: "2026-12-28T05:00:00Z",
+                html_url: "https://github.com/aresta-climb/aresta_app/actions/runs/501",
+              },
+            ],
+          }),
+          { status: 200 },
+        ),
+      );
+    }
+    return Promise.resolve(new Response(JSON.stringify({ state: "active" }), { status: 200 }));
+  });
+
+  const resOk = await ghOk.obterStatusWorkflowRecorrente({
+    clientId: "cid",
+    privateKey: pem,
+    installationId: "1",
+    repositorio: "aresta-climb/aresta_app",
+    arquivoWorkflow: "robo-caotico-diario.yml",
+    branch: "main",
+    evento: "schedule",
+    limite: 3,
+  });
+  assertEquals(resOk.sucesso, true);
+  assertEquals(resOk.estadoWorkflow, "active");
+  assertEquals(resOk.execucoesRecentes.length, 1);
+  assertEquals(resOk.execucoesRecentes[0].conclusao, "cancelled");
+
+  const ghErroWf = new ClienteGithubAppHttp((input) => {
+    if (String(input).endsWith("/access_tokens")) {
+      return Promise.resolve(new Response(JSON.stringify({ token: "ghs_ok" }), { status: 201 }));
+    }
+    return Promise.resolve(new Response("Not Found", { status: 404 }));
+  });
+  const resErroWf = await ghErroWf.obterStatusWorkflowRecorrente({
+    clientId: "cid",
+    privateKey: pem,
+    installationId: "1",
+    repositorio: "aresta-climb/aresta_app",
+    arquivoWorkflow: "inexistente.yml",
+  });
+  assertEquals(resErroWf.sucesso, false);
+  assertEquals(resErroWf.statusHttp, 404);
+
+  const ghErroRuns = new ClienteGithubAppHttp((input) => {
+    const url = String(input);
+    if (url.endsWith("/access_tokens")) {
+      return Promise.resolve(new Response(JSON.stringify({ token: "ghs_ok" }), { status: 201 }));
+    }
+    if (url.includes("/runs?")) {
+      return Promise.resolve(new Response("Erro 502", { status: 502 }));
+    }
+    return Promise.resolve(new Response(JSON.stringify({ state: "active" }), { status: 200 }));
+  });
+  const resErroRuns = await ghErroRuns.obterStatusWorkflowRecorrente({
+    clientId: "cid",
+    privateKey: pem,
+    installationId: "1",
+    repositorio: "aresta-climb/aresta_app",
+    arquivoWorkflow: "robo-caotico-diario.yml",
+  });
+  assertEquals(resErroRuns.sucesso, false);
+  assertEquals(resErroRuns.statusHttp, 502);
+
+  const ghRede = new ClienteGithubAppHttp(() => Promise.reject(new Error("Falha TLS")));
+  const resRede = await ghRede.obterStatusWorkflowRecorrente({
+    clientId: "cid",
+    privateKey: pem,
+    installationId: "1",
+    repositorio: "aresta-climb/aresta_app",
+    arquivoWorkflow: "robo-caotico-diario.yml",
+  });
+  assertEquals(resRede.sucesso, false);
+  assertEquals(resRede.statusHttp, 0);
+});
+
+Deno.test("Cron 30 min (7,37 * * * *): dispara workflow_dispatch determinístico do aresta_pipelines e reporta erro ao Sentry", async () => {
+  const githubFake = new ClienteGithubAppFake();
+  const relatorSentryFake = new RelatorSentryFake();
+  const relatorCronsFake = new RelatorSentryCronsFake();
+  const filaFake = new FilaRetentativasFake();
+
+  const env: AmbienteAlertas = {
+    SENTRY_WEBHOOK_SECRET: "segredo-sentry",
+    GITHUB_WEBHOOK_SECRET: "segredo-github",
+    RESEND_API_KEY: "re_test",
+    filaRetentativas: filaFake,
+    clienteGithubApp: githubFake,
+    relatorSentry: relatorSentryFake,
+    relatorSentryCrons: relatorCronsFake,
+    SENTRY_DSN: "https://pub@o1.ingest.sentry.io/1",
+    ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID: "cid",
+    ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY: "pk",
+    ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID: "1",
+  };
+
+  // Cron de 5 min NÃO dispara workflow_dispatch e usa o slug base do monitor Sentry Crons
+  await executarCronAlertas(env, { cron: "*/5 * * * *" });
+  assertEquals(githubFake.disparosWorkflow.length, 0);
+  assertEquals(relatorCronsFake.checkIns[0].monitorSlug, "aresta-alertas-worker");
+  assertEquals(relatorCronsFake.checkIns[0].expressaoCron, "*/5 * * * *");
+
+  // Cron de 30 min dispara coletar-datalake-estendido.yml na main e usa slug dedicado no Sentry Crons
+  await executarCronAlertas(env, { cron: "7,37 * * * *" });
+  assertEquals(githubFake.disparosWorkflow.length, 1);
+  assertEquals(githubFake.disparosWorkflow[0].repositorio, "aresta-climb/aresta_pipelines");
+  assertEquals(githubFake.disparosWorkflow[0].arquivoWorkflow, "coletar-datalake-estendido.yml");
+  assertEquals(githubFake.disparosWorkflow[0].ref, "main");
+  assertEquals(relatorSentryFake.eventos.length, 0);
+  const checkIn30m = relatorCronsFake.checkIns.find((c) => c.expressaoCron === "7,37 * * * *");
+  assertEquals(checkIn30m?.monitorSlug, "aresta-alertas-worker-disparo-datalake-30m");
+
+  // Cron diário do vigia usa slug dedicado sem sobrescrever o schedule */5 no Sentry Crons
+  await executarCronAlertas(env, { cron: "0 13 * * *" });
+  const checkInVigia = relatorCronsFake.checkIns.find((c) => c.expressaoCron === "0 13 * * *");
+  assertEquals(checkInVigia?.monitorSlug, "aresta-alertas-worker-vigia-workflows");
+
+  // Em falha HTTP 403/500 do dispatch, reporta erro ao Sentry sem derrubar o cron
+  githubFake.definirFalhaDisparoWorkflow("HTTP 403: Resource not accessible by integration", 403);
+  await executarCronAlertas(env, { cron: "7,37 * * * *" });
+  assertEquals(relatorSentryFake.eventos.length, 1);
+  assertEquals(relatorSentryFake.eventos[0].tags?.etapa, "disparo_workflows_30m");
+  assertEquals(relatorSentryFake.eventos[0].tags?.status_http, "403");
+});
+
+Deno.test("ClienteGithubAppHttp: dispararWorkflowDispatch envia POST /dispatches (204) e trata erros HTTP/rede", async () => {
+  const parRsa = await crypto.subtle.generateKey(
+    { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
+    true,
+    ["sign", "verify"],
+  );
+  const pkcs8Bytes = new Uint8Array(await crypto.subtle.exportKey("pkcs8", parRsa.privateKey));
+  const pem = `-----BEGIN PRIVATE KEY-----\n${btoa(String.fromCharCode(...pkcs8Bytes))}\n-----END PRIVATE KEY-----`;
+
+  let urlChamada = "";
+  let corpoChamado = "";
+  const ghOk = new ClienteGithubAppHttp((input, init) => {
+    const url = String(input);
+    if (url.endsWith("/access_tokens")) {
+      return Promise.resolve(new Response(JSON.stringify({ token: "ghs_ok" }), { status: 201 }));
+    }
+    urlChamada = url;
+    corpoChamado = String(init?.body ?? "");
+    return Promise.resolve(new Response(null, { status: 204 }));
+  });
+
+  const resOk = await ghOk.dispararWorkflowDispatch({
+    clientId: "cid",
+    privateKey: pem,
+    installationId: "1",
+    repositorio: "aresta-climb/aresta_pipelines",
+    arquivoWorkflow: "coletar-datalake-estendido.yml",
+    ref: "main",
+  });
+  assertEquals(resOk.sucesso, true);
+  assertEquals(resOk.statusHttp, 204);
+  assertEquals(
+    urlChamada,
+    "https://api.github.com/repos/aresta-climb/aresta_pipelines/actions/workflows/coletar-datalake-estendido.yml/dispatches",
+  );
+  assertEquals(JSON.parse(corpoChamado), { ref: "main" });
+
+  const ghErro = new ClienteGithubAppHttp((input) => {
+    if (String(input).endsWith("/access_tokens")) {
+      return Promise.resolve(new Response(JSON.stringify({ token: "ghs_ok" }), { status: 201 }));
+    }
+    return Promise.resolve(new Response("Forbidden", { status: 403 }));
+  });
+  const resErro = await ghErro.dispararWorkflowDispatch({
+    clientId: "cid",
+    privateKey: pem,
+    installationId: "1",
+    repositorio: "aresta-climb/aresta_pipelines",
+    arquivoWorkflow: "coletar-datalake-estendido.yml",
+    ref: "main",
+  });
+  assertEquals(resErro.sucesso, false);
+  assertEquals(resErro.statusHttp, 403);
+
+  const ghRede = new ClienteGithubAppHttp(() => Promise.reject(new Error("Falha rede")));
+  const resRede = await ghRede.dispararWorkflowDispatch({
+    clientId: "cid",
+    privateKey: pem,
+    installationId: "1",
+    repositorio: "aresta-climb/aresta_pipelines",
+    arquivoWorkflow: "coletar-datalake-estendido.yml",
+    ref: "main",
+  });
+  assertEquals(resRede.sucesso, false);
+  assertEquals(resRede.statusHttp, 0);
 });

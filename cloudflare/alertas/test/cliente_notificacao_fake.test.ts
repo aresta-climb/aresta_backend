@@ -251,7 +251,6 @@ Deno.test("ClienteGithubAppFake: registra criacao e sincronizacao de issues e pe
 
   githubFake.limpar();
   githubFake.definirStepsFalhosWorkflowRun(500, ["Run Validator"]);
-  githubFake.definirJobsFalhosWorkflowRun(500, ["Validar Testes e Preparar Versão Candidata"]);
   const resStepsOk = await githubFake.obterStepsFalhosWorkflowRun({
     clientId: "client-id",
     privateKey: "private-key",
@@ -261,7 +260,6 @@ Deno.test("ClienteGithubAppFake: registra criacao e sincronizacao de issues e pe
   });
   assertEquals(resStepsOk.sucesso, true);
   assertEquals(resStepsOk.nomesStepsFalhos, ["Run Validator"]);
-  assertEquals(resStepsOk.nomesJobsFalhos, ["Validar Testes e Preparar Versão Candidata"]);
   assertEquals(githubFake.consultasStepsWorkflow.length, 1);
 
   githubFake.limpar();
@@ -739,4 +737,106 @@ Deno.test("ClienteNtfyFake: registra notificacoes push com prioridade, icone e a
   ntfyFake.limpar();
   assertEquals(ntfyFake.notificacoesEnviadas.length, 0);
   assertEquals(ntfyFake.deveFalhar, false);
+});
+
+Deno.test("ClienteGithubAppFake: obterStatusWorkflowRecorrente respeita configuração, filtro por evento, falha e limpar()", async () => {
+  const agoraMs = Date.parse("2026-12-28T13:00:00Z");
+  const githubFake = new ClienteGithubAppFake(() => agoraMs);
+
+  // Padrão saudável para workflow não configurado explicitamente
+  const resPadrao = await githubFake.obterStatusWorkflowRecorrente({
+    clientId: "cid",
+    privateKey: "pk",
+    installationId: "inst",
+    repositorio: "aresta-climb/aresta_app",
+    arquivoWorkflow: "robo-caotico-diario.yml",
+    branch: "main",
+  });
+  assertEquals(resPadrao.sucesso, true);
+  assertEquals(resPadrao.estadoWorkflow, "active");
+  assertEquals(resPadrao.execucoesRecentes.length, 1);
+
+  // Configuração explícita com filtro por evento e limite
+  githubFake.definirStatusWorkflowRecorrente(
+    "aresta-climb/aresta_app",
+    "robo-caotico-diario.yml",
+    "disabled_inactivity",
+    [
+      { id: 10, conclusao: "cancelled", evento: "schedule", criadoEmIso: "2026-12-28T05:00:00Z" },
+      { id: 9, conclusao: "success", evento: "workflow_dispatch", criadoEmIso: "2026-12-27T12:00:00Z" },
+      { id: 8, conclusao: "cancelled", evento: "schedule", criadoEmIso: "2026-12-27T05:00:00Z" },
+    ],
+  );
+  const resFiltrado = await githubFake.obterStatusWorkflowRecorrente({
+    clientId: "cid",
+    privateKey: "pk",
+    installationId: "inst",
+    repositorio: "aresta-climb/aresta_app",
+    arquivoWorkflow: "robo-caotico-diario.yml",
+    evento: "schedule",
+    limite: 1,
+  });
+  assertEquals(resFiltrado.estadoWorkflow, "disabled_inactivity");
+  assertEquals(resFiltrado.execucoesRecentes.length, 1);
+  assertEquals(resFiltrado.execucoesRecentes[0].id, 10);
+
+  // Falha determinística
+  githubFake.definirFalhaStatusWorkflowRecorrente("Rate limit", 403);
+  const resFalha = await githubFake.obterStatusWorkflowRecorrente({
+    clientId: "cid",
+    privateKey: "pk",
+    installationId: "inst",
+    repositorio: "aresta-climb/aresta_app",
+    arquivoWorkflow: "robo-caotico-diario.yml",
+  });
+  assertEquals(resFalha.sucesso, false);
+  assertEquals(resFalha.statusHttp, 403);
+
+  githubFake.limpar();
+  assertEquals(githubFake.consultasStatusWorkflow.length, 0);
+});
+
+Deno.test("ClienteGithubAppFake: dispararWorkflowDispatch registra disparos, simula falhas e limpa estado", async () => {
+  const githubFake = new ClienteGithubAppFake();
+  const resOk = await githubFake.dispararWorkflowDispatch({
+    clientId: "cid",
+    privateKey: "pk",
+    installationId: "inst",
+    repositorio: "aresta-climb/aresta_pipelines",
+    arquivoWorkflow: "coletar-datalake-estendido.yml",
+    ref: "main",
+  });
+  assertEquals(resOk.sucesso, true);
+  assertEquals(resOk.statusHttp, 204);
+  assertEquals(githubFake.disparosWorkflow.length, 1);
+  assertEquals(githubFake.disparosWorkflow[0].arquivoWorkflow, "coletar-datalake-estendido.yml");
+
+  githubFake.definirFalhaDisparoWorkflow("Permissão actions:write ausente", 403);
+  const resFalha = await githubFake.dispararWorkflowDispatch({
+    clientId: "cid",
+    privateKey: "pk",
+    installationId: "inst",
+    repositorio: "aresta-climb/aresta_pipelines",
+    arquivoWorkflow: "coletar-datalake-estendido.yml",
+    ref: "main",
+  });
+  assertEquals(resFalha.sucesso, false);
+  assertEquals(resFalha.statusHttp, 403);
+  assertEquals(resFalha.erro, "Permissão actions:write ausente");
+
+  githubFake.definirFalhaDisparoWorkflow(null);
+  githubFake.deveFalhar = true;
+  const resFalhaGeral = await githubFake.dispararWorkflowDispatch({
+    clientId: "cid",
+    privateKey: "pk",
+    installationId: "inst",
+    repositorio: "aresta-climb/aresta_pipelines",
+    arquivoWorkflow: "coletar-datalake-estendido.yml",
+    ref: "main",
+  });
+  assertEquals(resFalhaGeral.sucesso, false);
+  assertEquals(resFalhaGeral.statusHttp, 503);
+
+  githubFake.limpar();
+  assertEquals(githubFake.disparosWorkflow.length, 0);
 });

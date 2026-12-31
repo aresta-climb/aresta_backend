@@ -65,6 +65,39 @@ export interface ResultadoConsultaBigQueryRest {
   jobId?: string;
 }
 
+export interface MetadadosErroConsultaBigQueryRest {
+  totalBytesBilled: number | null;
+  cacheHit: boolean;
+  jobId?: string;
+  paginasLidas: number;
+  linhasLidas: number;
+  totalRowsEsperado: number | null;
+}
+
+/**
+ * Erro lançado após `jobComplete: true` preservando `totalBytesBilled` já cobrados e metadados
+ * de paginação, impedindo perda de contabilização na cota mensal do BigQuery (Issue #118).
+ */
+export class ErroConsultaBigQueryRest extends Error {
+  readonly totalBytesBilled: number | null;
+  readonly cacheHit: boolean;
+  readonly jobId?: string;
+  readonly paginasLidas: number;
+  readonly linhasLidas: number;
+  readonly totalRowsEsperado: number | null;
+
+  constructor(mensagem: string, meta: MetadadosErroConsultaBigQueryRest) {
+    super(mensagem);
+    this.name = "ErroConsultaBigQueryRest";
+    this.totalBytesBilled = meta.cacheHit ? 0 : meta.totalBytesBilled;
+    this.cacheHit = meta.cacheHit;
+    this.jobId = meta.jobId;
+    this.paginasLidas = meta.paginasLidas;
+    this.linhasLidas = meta.linhasLidas;
+    this.totalRowsEsperado = meta.totalRowsEsperado;
+  }
+}
+
 interface RespostaQueriesBigQueryJson {
   jobComplete?: boolean;
   jobReference?: { jobId?: string; location?: string };
@@ -236,13 +269,28 @@ export async function executarConsultaBigQueryRest(
     paginaAtual.totalRows,
   );
 
+  let paginasLidas = 1;
+  const criarErroPosJob = (mensagem: string): ErroConsultaBigQueryRest =>
+    new ErroConsultaBigQueryRest(mensagem, {
+      totalBytesBilled,
+      cacheHit,
+      jobId,
+      paginasLidas,
+      linhasLidas: rows.length,
+      totalRowsEsperado,
+    });
+
   let pageToken = paginaAtual.pageToken;
   while (pageToken) {
     if (!jobId) {
-      throw new Error("BigQuery retornou pageToken sem jobId para paginação.");
+      throw criarErroPosJob("BigQuery retornou pageToken sem jobId para paginação.");
     }
     if (opcoes.guardaOrcamento && !opcoes.guardaOrcamento.possuiOrcamento()) {
-      throw new Error("BigQuery interrompido pela guarda de orçamento durante paginação.");
+      const motivo = opcoes.guardaOrcamento.motivoEstouro() ?? "wall_clock";
+      const totalRowsTxt = totalRowsEsperado !== null ? String(totalRowsEsperado) : "?";
+      throw criarErroPosJob(
+        `BigQuery interrompido na paginação (${motivo}, ${paginasLidas} pág., ${rows.length}/${totalRowsTxt} linhas, wall ${opcoes.guardaOrcamento.decorridoMs()} ms, CPU ${opcoes.guardaOrcamento.cpuDecorridaMs()} ms).`,
+      );
     }
     const urlPag = `${urlQueries}/${encodeURIComponent(jobId)}?location=${
       encodeURIComponent(jobLocation)
@@ -254,9 +302,10 @@ export async function executarConsultaBigQueryRest(
     });
     if (!respPag.ok) {
       await respPag.body?.cancel();
-      throw new Error(`BigQuery paginação falhou: HTTP ${respPag.status}`);
+      throw criarErroPosJob(`BigQuery paginação falhou: HTTP ${respPag.status}`);
     }
     const proxima = (await respPag.json()) as RespostaQueriesBigQueryJson;
+    paginasLidas++;
     if (Array.isArray(proxima.rows)) rows.push(...proxima.rows);
     if (totalBytesBilled === null) {
       totalBytesBilled = parsearInteiroNaoNegativoBigQuery(
@@ -267,7 +316,7 @@ export async function executarConsultaBigQueryRest(
   }
 
   if (totalRowsEsperado !== null && rows.length !== totalRowsEsperado) {
-    throw new Error(
+    throw criarErroPosJob(
       `BigQuery retornou ${rows.length} linhas de ${totalRowsEsperado} esperadas.`,
     );
   }

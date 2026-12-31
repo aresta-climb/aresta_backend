@@ -42,6 +42,11 @@ Deno.test("extrairFramesPilha: converte linhas V8/Deno de stack trace em frames 
     "    at consultarBanco (file:///app/src/banco.ts:42:15)",
     "    at file:///app/src/index.ts:108:3",
     "    at linhaSemFormatoPadrao",
+    "    at fnInvalida (sem_coluna:10)",
+    "    at fnNaoNumerica (file:///a.ts:x:y)",
+    "    at fnSemArquivo (:10:2)",
+    "    at fnEspaco ( :10:2)",
+    "    at fnVazia (:10:)",
   ].join("\n");
 
   const frames = extrairFramesPilha(stack);
@@ -85,6 +90,7 @@ Deno.test("RelatorSentry: monta envelope valido, sanitiza cabecalhos sensiveis e
       "Authorization": "Bearer segredo-jwt",
       "Cookie": "token=abc",
       "x-api-key": "12345",
+      "webhook-signature": "v1,assinatura-hmac-secreta",
       "Content-Type": "application/json",
     },
   });
@@ -133,6 +139,7 @@ Deno.test("RelatorSentry: monta envelope valido, sanitiza cabecalhos sensiveis e
   assertEquals(payload.request.headers["authorization"], "[REDACTED]");
   assertEquals(payload.request.headers["cookie"], "[REDACTED]");
   assertEquals(payload.request.headers["x-api-key"], "[REDACTED]");
+  assertEquals(payload.request.headers["webhook-signature"], "[REDACTED]");
   assertEquals(payload.request.headers["content-type"], "application/json");
 });
 
