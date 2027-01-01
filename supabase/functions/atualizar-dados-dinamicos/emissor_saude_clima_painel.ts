@@ -27,8 +27,8 @@ import {
 
 export const TIMEOUT_INGESTAO_SAUDE_CLIMA_MS = 5_000;
 
-/** Catálogo canônico das 13 fontes climáticas reportadas ao Painel Aresta. */
-export const FONTES_CLIMA_PAINEL_13 = [
+/** Catálogo das 12 fontes climáticas coletadas na Edge Function (`weathernext_3` reportado via R2 pelo `aresta_pipelines`). */
+export const FONTES_CLIMA_PAINEL_EDGE_12 = [
   "cemaden",
   "rainviewer",
   "nasa_firms_inpe",
@@ -41,7 +41,6 @@ export const FONTES_CLIMA_PAINEL_13 = [
   "open_meteo_ukmo",
   "met_norway",
   "open_meteo_gem",
-  "weathernext_3",
 ] as const;
 
 export interface EntradaPayloadSaudeClimaPainel {
@@ -53,8 +52,6 @@ export interface EntradaPayloadSaudeClimaPainel {
   fontesComColetaNoTick?: ReadonlySet<string>;
   ultimaAtualizacaoPorFonte: Readonly<Record<string, string>>;
   ultimoQuadroPardigUtc?: string | null;
-  ultimoInitWeatherNextUtc?: string | null;
-  bytesMesBigQuery?: number | null;
   ufsFalhasCemaden: ReadonlyArray<string>;
 }
 
@@ -87,11 +84,9 @@ export function montarPayloadSaudeClimaPainel(
   const saudeJson = entrada.saudeAtual.paraJson();
   const fontes: Record<string, EstadoFonteClimaLog> = {};
 
-  for (const fonteId of FONTES_CLIMA_PAINEL_13) {
+  for (const fonteId of FONTES_CLIMA_PAINEL_EDGE_12) {
     const reg = saudeJson[fonteId];
-    const rodadaUtc = fonteId === "weathernext_3"
-      ? (entrada.ultimoInitWeatherNextUtc ?? null)
-      : fonteId === "pardig"
+    const rodadaUtc = fonteId === "pardig"
       ? (entrada.ultimoQuadroPardigUtc ?? null)
       : (entrada.ultimaAtualizacaoPorFonte[fonteId] ?? null);
     const detalheLimpo = limparCarimboAlertaSentry(reg?.detalhe);
@@ -99,20 +94,12 @@ export function montarPayloadSaudeClimaPainel(
       ? entrada.fontesComColetaNoTick.has(fonteId)
       : Boolean(reg) && !entrada.saudeAtual.ehPropagada(fonteId);
 
-    const estado: EstadoFonteClimaLog = {
+    fontes[fonteId] = {
       status: reg?.status ?? "indisponivel",
       coletou,
       rodada_utc: rodadaUtc,
       detalhe: detalheLimpo.length > 0 ? detalheLimpo : null,
     };
-    if (
-      fonteId === "weathernext_3" &&
-      typeof entrada.bytesMesBigQuery === "number" &&
-      Number.isFinite(entrada.bytesMesBigQuery)
-    ) {
-      estado.bytes_mes = entrada.bytesMesBigQuery;
-    }
-    fontes[fonteId] = estado;
   }
 
   const ufsNormalizadas = Array.from(

@@ -9,12 +9,12 @@ import {
 import { RelatorSentryFake } from "../compartilhado/relator_sentry_fake.ts";
 import {
   enviarSaudeClimaPainel,
-  FONTES_CLIMA_PAINEL_13,
+  FONTES_CLIMA_PAINEL_EDGE_12,
   montarPayloadSaudeClimaPainel,
 } from "./emissor_saude_clima_painel.ts";
 import { RegistroSaudeFontes } from "./saude_fontes.ts";
 
-Deno.test("emissor_saude_clima_painel: monta payload canonico com as 13 fontes, coleta real vs ociosa, limpa carimbos Sentry, BigQuery e UFs CEMADEN", () => {
+Deno.test("emissor_saude_clima_painel: monta payload canonico com as 12 fontes da Edge Function, coleta real vs ociosa, limpa carimbos Sentry e UFs CEMADEN", () => {
   const agora = new Date("2026-12-26T10:03:12Z");
   const saude = new RegistroSaudeFontes(() => agora);
   saude.registrarParcial(
@@ -23,7 +23,6 @@ Deno.test("emissor_saude_clima_painel: monta payload canonico com as 13 fontes, 
   );
   saude.registrarSucesso("open_meteo_ecmwf_ifs", "12 células coletadas");
   saude.registrarSucesso("pardig", "nenhum quadro novo");
-  saude.registrarSucesso("weathernext_3", "aguardando janela de 07Z");
 
   const payload = montarPayloadSaudeClimaPainel({
     geradoEm: agora.toISOString(),
@@ -35,18 +34,15 @@ Deno.test("emissor_saude_clima_painel: monta payload canonico com as 13 fontes, 
       cemaden: "2026-12-26T10:03:00Z",
       open_meteo_ecmwf_ifs: "2026-12-26T10:03:05Z",
       pardig: "2026-12-26T10:03:12Z",
-      weathernext_3: "2026-12-26T10:03:12Z",
     },
     ultimoQuadroPardigUtc: "2026-12-26T09:45:00Z",
-    ultimoInitWeatherNextUtc: "2026-12-26T00:00:00Z",
-    bytesMesBigQuery: 214_748_364_800,
     ufsFalhasCemaden: ["mg", "SP", "mg", "invalida"],
   });
 
   assertEquals(payload.ts, "2026-12-26T10:03:12.000Z");
   assertEquals(payload.duracao_ms, 4124);
   assertEquals(payload.cpu_ms, 382);
-  assertEquals(Object.keys(payload.fontes).length, FONTES_CLIMA_PAINEL_13.length);
+  assertEquals(Object.keys(payload.fontes).length, FONTES_CLIMA_PAINEL_EDGE_12.length);
   assertEquals(payload.fontes.cemaden, {
     status: "parcial",
     coletou: true,
@@ -64,13 +60,6 @@ Deno.test("emissor_saude_clima_painel: monta payload canonico com as 13 fontes, 
     coletou: false,
     rodada_utc: "2026-12-26T09:45:00Z",
     detalhe: "nenhum quadro novo",
-  });
-  assertEquals(payload.fontes.weathernext_3, {
-    status: "ok",
-    coletou: false,
-    rodada_utc: "2026-12-26T00:00:00Z",
-    detalhe: "aguardando janela de 07Z",
-    bytes_mes: 214_748_364_800,
   });
   assertEquals(payload.fontes.rainviewer, {
     status: "indisponivel",
