@@ -160,11 +160,12 @@ export interface AmbientePainelApi {
   GA4_OAUTH_REFRESH_TOKEN?: string;
   UMAMI_BASE_URL?: string;
   UMAMI_WEBSITE_ID?: string;
+  UMAMI_WEBSITE_ID_ARESTA_CC?: string;
   UMAMI_API_TOKEN?: string;
-  GITHUB_READ_TOKEN?: string;
-  GOOGLE_DRIVE_CLIENT_ID?: string;
-  GOOGLE_DRIVE_CLIENT_SECRET?: string;
-  GOOGLE_DRIVE_REFRESH_TOKEN?: string;
+  PAINEL_GITHUB_APP_CLIENT_ID?: string;
+  PAINEL_GITHUB_APP_PRIVATE_KEY?: string;
+  PAINEL_GITHUB_APP_INSTALLATION_ID?: string;
+  PAINEL_GOOGLE_DRIVE_SA_JSON?: string;
   CLIMA_HISTORICO_BUCKET?: BucketR2Compativel;
   SERVING_BUCKET?: BucketR2Compativel;
   DINAMICO_BUCKET?: BucketR2Compativel;
@@ -261,6 +262,7 @@ function resolverClienteAnalytics(
     oauthFallback,
     umamiBaseUrl: env.UMAMI_BASE_URL,
     umamiWebsiteId: env.UMAMI_WEBSITE_ID,
+    umamiWebsiteIdArestaCc: env.UMAMI_WEBSITE_ID_ARESTA_CC,
     umamiApiToken: env.UMAMI_API_TOKEN,
     obterMapaNomesCroquis: () => carregarMapaNomesServing(env.SERVING_BUCKET),
     cache: obterCacheVolatil(env),
@@ -278,7 +280,11 @@ function resolverClienteGithubFeedbacks(
     return env.clienteGithubFeedbacks;
   }
   return new ClienteGithubFeedbacksHttp({
-    tokenGithub: env.GITHUB_READ_TOKEN ?? "",
+    credencialGithubApp: {
+      clientId: env.PAINEL_GITHUB_APP_CLIENT_ID ?? "",
+      privateKey: env.PAINEL_GITHUB_APP_PRIVATE_KEY ?? "",
+      installationId: env.PAINEL_GITHUB_APP_INSTALLATION_ID ?? "",
+    },
     cache: obterCacheVolatil(env),
     fetchFn: env.fetchGithub,
     agora: () => obterAgora(env),
@@ -291,16 +297,14 @@ function resolverClienteGoogleDrive(
   if (env.clienteGoogleDrive) {
     return env.clienteGoogleDrive;
   }
-  const clientId = env.GOOGLE_DRIVE_CLIENT_ID?.trim() ?? "";
-  const clientSecret = env.GOOGLE_DRIVE_CLIENT_SECRET?.trim() ?? "";
-  const refreshToken = env.GOOGLE_DRIVE_REFRESH_TOKEN?.trim() ?? "";
-  if (!clientId || !clientSecret || !refreshToken) {
+  const serviceAccountJson = env.PAINEL_GOOGLE_DRIVE_SA_JSON?.trim() ?? "";
+  if (!serviceAccountJson) {
     throw new Error(
-      "Credenciais OAuth do Google Drive (GOOGLE_DRIVE_CLIENT_ID/SECRET/REFRESH_TOKEN) ausentes no Worker painel-api.",
+      "Segredo PAINEL_GOOGLE_DRIVE_SA_JSON ausente no Worker painel-api.",
     );
   }
   return new ClienteGoogleDriveHttp({
-    oauthCredencial: { clientId, clientSecret, refreshToken },
+    serviceAccountJson,
     fetchFn: env.fetchGoogleDrive,
   });
 }

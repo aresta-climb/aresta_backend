@@ -48,9 +48,9 @@ Cloudflare Worker privado acionado exclusivamente via **Cloudflare Service Bindi
   - `GA4_PROPERTY_ID` (opcional; padrão `540204745`)
   - `GA4_SERVICE_ACCOUNT_JSON` (Service Account JSON com papel `viewer` no GA4)
   - `GA4_OAUTH_CLIENT_ID`, `GA4_OAUTH_CLIENT_SECRET`, `GA4_OAUTH_REFRESH_TOKEN` (contingência explícita OAuth read-only)
-  - `UMAMI_WEBSITE_ID`, `UMAMI_API_TOKEN` (e `UMAMI_BASE_URL` opcional)
-  - `GITHUB_READ_TOKEN` (PAT read-only de `aresta-climb/aresta_db`)
-  - `GOOGLE_DRIVE_CLIENT_ID`, `GOOGLE_DRIVE_CLIENT_SECRET`, `GOOGLE_DRIVE_REFRESH_TOKEN` (escopo `drive.readonly` para Cold Storage)
+  - `UMAMI_WEBSITE_ID`, `UMAMI_WEBSITE_ID_ARESTA_CC`, `UMAMI_API_TOKEN` (e `UMAMI_BASE_URL` opcional)
+  - `PAINEL_GITHUB_APP_CLIENT_ID`, `PAINEL_GITHUB_APP_PRIVATE_KEY`, `PAINEL_GITHUB_APP_INSTALLATION_ID` (GitHub App read-only com `Issues: Read-only` para listar feedbacks de croqui em `aresta-climb/aresta_db`)
+  - `PAINEL_GOOGLE_DRIVE_SA_JSON` (Service Account JSON com escopo `drive.readonly` para ler pastas compartilhadas como Leitor/Viewer no Google Drive — Data Lake e Backup)
 
 ## Testes Locais
 
