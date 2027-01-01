@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 /**
- * Cliente live read-only para a Sentry Business REST API (`https://sentry.io/api/0/`).
+ * Cliente live read-only para a Sentry Business REST API (`https://us.sentry.io/api/0/`).
  *
  * Resolve `slug <-> project_id` numérico via `/organizations/{org}/projects/`, aplica
  * `category=error&outcome=accepted` em `stats_v2`, expande ambientes equivalentes de mobile,
@@ -46,7 +46,7 @@ export const SERVICOS_BACKEND_CANONICOS: readonly string[] = [
 
 export const TIMEOUT_SENTRY_API_MS = 8_000;
 export const TTL_CACHE_SENTRY_SEGUNDOS = 180;
-const URL_BASE_SENTRY_API = "https://sentry.io/api/0";
+const URL_BASE_SENTRY_API = "https://us.sentry.io/api/0";
 const REGEX_SERVICO_SENTRY_VALIDO = /^[A-Za-z0-9._-]{1,64}$/;
 
 const PERIODOS_VALIDOS = new Set(["24h", "7d", "14d", "30d"]);

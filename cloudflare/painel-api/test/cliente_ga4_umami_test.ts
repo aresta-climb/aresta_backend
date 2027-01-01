@@ -319,12 +319,15 @@ Deno.test("cliente_ga4_umami: Panorama divide batchRunReports em lotes <= 5, apl
         ),
       );
     }
-    if (url.includes("type=url")) {
+    if (url.includes("type=path")) {
       return Promise.resolve(
         new Response(JSON.stringify([{ x: "/", y: 300 }, { x: "/croquis", y: 200 }]), {
           status: 200,
         }),
       );
+    }
+    if (url.includes("type=url")) {
+      return Promise.resolve(new Response("Bad Request", { status: 400 }));
     }
     if (url.includes("type=country")) {
       return Promise.resolve(new Response(JSON.stringify([{ x: "BR", y: 450 }]), { status: 200 }));
