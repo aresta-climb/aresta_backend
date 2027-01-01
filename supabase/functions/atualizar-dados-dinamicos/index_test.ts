@@ -40,10 +40,6 @@ import {
 import { RelatorSentryFake } from "../compartilhado/relator_sentry_fake.ts";
 import { RelatorSentryCronsFake } from "../compartilhado/sentry_crons_fake.ts";
 import {
-  ClienteBigQueryFake,
-  gerarCredenciaisServiceAccountFake,
-} from "./cliente_bigquery_fake.ts";
-import {
   type LinhaEstadoCelulaClima,
   type PontoCalibracaoPrivado,
   ROTA_CACHE_CADASTRO_CEMADEN,
@@ -56,7 +52,6 @@ import {
   ROTA_RPC_UPSERT_ESTADO_CELULAS,
 } from "./cliente_estado_orquestrador.ts";
 import { PARDIG_TOTAL_BYTES, PARDIG_TOTAL_LONS } from "./coletor_pardig_zarr.ts";
-import { LIMIAR_ALERTA_COTA_BIGQUERY_BYTES } from "./coletor_previsao_weathernext.ts";
 import { deduplicarPontosPorGrade } from "./grade_celulas_clima.ts";
 import {
   criarManipuladorAtualizarDadosDinamicos,
@@ -468,43 +463,6 @@ test(
       });
     }
 
-    const saFake = await gerarCredenciaisServiceAccountFake();
-    const bqFake = new ClienteBigQueryFake({
-      publicKey: saFake.publicKey,
-      clientEmail: saFake.credenciais.client_email,
-    });
-    const servidorBq = await bqFake.iniciarServidorLocal();
-    const credenciaisJsonLocal = JSON.stringify({
-      ...saFake.credenciais,
-      token_uri: servidorBq.tokenUri,
-    });
-
-    // Duas rodadas WeatherNext 3 no MESMO tick (06Z principal 360h + 07Z intermediária 48h) cobrindo MG e Manaus!
-    const criarHorasWn = (hMax: number, tempK: number) =>
-      Array.from({ length: hMax }, (_, i) => ({
-        hours: i + 1,
-        temperature_2m_mean: tempK,
-        total_precipitation_1hr_mean: 0.001,
-      }));
-    bqFake.definirRodadasDisponiveis([
-      {
-        initTimeUtc: "2026-12-26T06:00:00Z",
-        horizonteHoras: 360,
-        celulas: [
-          { lat: -19.3, lon: -43.5, horas: criarHorasWn(360, 298.15) },
-          { lat: -3.1, lon: -60.0, horas: criarHorasWn(360, 303.15) },
-        ],
-      },
-      {
-        initTimeUtc: "2026-12-26T07:00:00Z",
-        horizonteHoras: 48,
-        celulas: [
-          { lat: -19.3, lon: -43.5, horas: criarHorasWn(48, 299.15) },
-          { lat: -3.1, lon: -60.0, horas: criarHorasWn(48, 304.15) },
-        ],
-      },
-    ]);
-
     // Chunk PARDIG com chuva distinta em MG (-19.3, -43.5 -> idxLat 707, idxLon 3165) e Manaus (-3.1, -60.0 -> idxLat 869, idxLon 3000)
     const chunkPardig = criarChunkZstdPardig([
       { idxLat: 707, idxLon: 3165, valorMh: 0.004 }, // 1.0 mm/15m
@@ -528,9 +486,7 @@ test(
       cache_met_norway_por_pico: {
         "g0.09:-99.000,-99.000": { expires_em: "2026-12-26T15:00:00Z" },
       },
-      cache_estado_tempo_real: {
-        ultimo_init_weathernext_utc: "2026-12-26T05:00:00Z",
-      },
+      cache_estado_tempo_real: {},
       estado_picos: {},
     };
 
@@ -849,7 +805,6 @@ test(
         SUPABASE_SERVICE_ROLE_KEY: "sr",
         ARESTA_SERVING_INDICE_URL: `${base}/v4/indice.binarypb`,
         NASA_FIRMS_MAP_KEY: "chave-firms-ok",
-        GCP_WEATHERNEXT_SA_JSON: credenciaisJsonLocal,
         SENTRY_DSN: "https://pub@o1.ingest.sentry.io/777",
         PAINEL_INGESTAO_URL: base,
         PAINEL_INGESTAO_CLIMA_TOKEN: "tok-ingestao-clima-e2e",
@@ -869,7 +824,6 @@ test(
           urlBaseMetNorway: `${base}/met-norway/complete`,
           urlAlertasInmet: `${base}/inmet/avisos`,
           urlBasePardig: `${base}/pardig`,
-          urlBaseBigQuery: servidorBq.urlBaseBigQuery,
         })(
           new Request(`${base}/sync`, {
             method: "POST",
@@ -953,29 +907,7 @@ test(
       assert.equal(decPardigPub.precipitacao_mm_por_ponto.br_mg_cume, 1);
       assert.equal(decPardigCal.precipitacao_mm_por_ponto[SENTINELA_ID], 5);
 
-      // 5. WeatherNext 3 limitado a 1 rodada por tick (06Z no Tick 1; 07Z fica para o Tick 2 sem colisão!)
-      const wn06Pub = r2Fake.obterObjeto(
-        "aresta-clima-historico",
-        "v2/previsoes/ano=2026/mes=12/dia=26/weathernext_3_20261226T060000Z.json.gz",
-      );
-      const wn07PubAntes = r2Fake.obterObjeto(
-        "aresta-clima-historico",
-        "v2/previsoes/ano=2026/mes=12/dia=26/weathernext_3_20261226T070000Z.json.gz",
-      );
-      const wn06Cal = r2Fake.obterObjeto(
-        "aresta-clima-historico",
-        "v2/calibracao/previsoes/ano=2026/mes=12/dia=26/weathernext_3_20261226T060000Z.json.gz",
-      );
-      assert.ok(wn06Pub && wn06Cal);
-      assert.equal(wn07PubAntes, undefined);
-      const decWn06Cal = await descomprimirJsonGzip<MicroArquivoPrevisaoR2>(wn06Cal.corpo);
-      assert.deepEqual(Object.keys(decWn06Cal.previsoes_por_celula), ["g0.1:-3.100,-60.000"]);
-      assert.equal(
-        (estadoOrq!.cache_estado_tempo_real as Record<string, unknown>).ultimo_init_weathernext_utc,
-        "2026-12-26T06:00:00Z",
-      );
-
-      // 6. Catálogos diários v2 (público e calibração com escopo_por_fonte) + Avisos INMET v2
+      // 5. Catálogos diários v2 (público e calibração com escopo_por_fonte) + Avisos INMET v2
       const objCatPub = r2Fake.obterObjeto(
         "aresta-clima-historico",
         "v2/catalogo/ano=2026/mes=12/dia=26/catalogo_picos_2026-12-26.json.gz",
@@ -1049,7 +981,7 @@ test(
       // 8b. Ingestão de saúde climática enviada ao Painel Aresta (PEA-0044) com todas as 13 fontes e sem vazamento privado
       assert.equal(ingestaoPainelRecebidas.length, 1);
       assert.equal(ingestaoPainelRecebidas[0].auth, "Bearer tok-ingestao-clima-e2e");
-      assert.equal(Object.keys(ingestaoPainelRecebidas[0].payload.fontes).length, 13);
+      assert.equal(Object.keys(ingestaoPainelRecebidas[0].payload.fontes).length, 12);
       assert.equal(ingestaoPainelRecebidas[0].payload.fontes.cemaden.status, "ok");
       assert.equal(ingestaoPainelRecebidas[0].payload.fontes.cemaden.coletou, true);
       assert.deepEqual(ingestaoPainelRecebidas[0].payload.ufs_falhas_cemaden, []);
@@ -1057,11 +989,6 @@ test(
       assert.equal(
         ingestaoPainelRecebidas[0].payload.fontes.pardig.rodada_utc,
         "2026-12-26T14:15:00.000Z",
-      );
-      assert.equal(ingestaoPainelRecebidas[0].payload.fontes.weathernext_3.coletou, true);
-      assert.equal(
-        ingestaoPainelRecebidas[0].payload.fontes.weathernext_3.rodada_utc,
-        "2026-12-26T06:00:00Z",
       );
       assert.ok(!JSON.stringify(ingestaoPainelRecebidas[0].payload).includes(SENTINELA_ID));
       // estado_picos não possui series_por_fonte
@@ -1102,11 +1029,6 @@ test(
         ingestaoPainelRecebidas[1].payload.fontes.pardig.rodada_utc,
         "2026-12-26T14:15:00.000Z",
       );
-      assert.equal(ingestaoPainelRecebidas[1].payload.fontes.weathernext_3.coletou, true);
-      assert.equal(
-        ingestaoPainelRecebidas[1].payload.fontes.weathernext_3.rodada_utc,
-        "2026-12-26T07:00:00Z",
-      );
       assert.equal(ingestaoPainelRecebidas[1].payload.fontes.nasa_firms_inpe.coletou, false);
       assert.ok(ifModifiedSinceMetPrivada.length >= 1);
       assert.equal(
@@ -1132,17 +1054,6 @@ test(
         )!.corpo,
       );
       assert.equal(decTr2.bolhas_incendio_resumo, null);
-      // WeatherNext 3 (1 rodada/tick) conclui a rodada 07Z no Tick 2
-      assert.ok(
-        r2Fake.obterObjeto(
-          "aresta-clima-historico",
-          "v2/previsoes/ano=2026/mes=12/dia=26/weathernext_3_20261226T070000Z.json.gz",
-        ),
-      );
-      assert.equal(
-        (estadoOrq!.cache_estado_tempo_real as Record<string, unknown>).ultimo_init_weathernext_utc,
-        "2026-12-26T07:00:00Z",
-      );
 
       // Tick 3: mudança em altitudesPorPico (cume 1400 -> 1500 m) força republicação imediata com novo ajuste SRTM!
       altitudeCumeAtual = 1500;
@@ -1158,27 +1069,21 @@ test(
       // 20.0 - 0.0065 * (1500 - 1000) = 16.75 °C
       assert.equal(serieMetCumeNovo.temp_c[0], Math.fround(16.75));
 
-      // Tick 4 (+2 min após Tick 3): CEMADEN fora do ciclo de 9 min e WeatherNext ocioso -> coletou: false e ZERO fabricação das 27 UFs em ufs_falhas_cemaden
+      // Tick 4 (+2 min após Tick 3): CEMADEN fora do ciclo de 9 min -> coletou: false e ZERO fabricação das 27 UFs em ufs_falhas_cemaden
       relogioAtual = new Date("2026-12-26T16:05:00.000Z");
       const r4 = await executar();
       assert.equal(r4.status, 200);
       assert.equal(ingestaoPainelRecebidas.length, 4);
       assert.equal(ingestaoPainelRecebidas[3].payload.fontes.cemaden.coletou, false);
-      assert.equal(ingestaoPainelRecebidas[3].payload.fontes.weathernext_3.coletou, false);
-      assert.equal(
-        ingestaoPainelRecebidas[3].payload.fontes.weathernext_3.rodada_utc,
-        "2026-12-26T07:00:00Z",
-      );
       assert.deepEqual(ingestaoPainelRecebidas[3].payload.ufs_falhas_cemaden, []);
     } finally {
-      await servidorBq.encerrar();
       servidor.close();
     }
   },
 );
 
 test(
-  "index (PEA-0040 Caos): avanço contíguo item a item em falha no 2º item (PARDIG/WeatherNext), supressão de v2/calibracao/* em erro de leitura privada, e CEMADEN/RainViewer em falha sem fabricar zeros/coberto",
+  "index (PEA-0040 Caos): avanço contíguo item a item em falha no 2º item (PARDIG), supressão de v2/calibracao/* em erro de leitura privada, e CEMADEN/RainViewer em falha sem fabricar zeros/coberto",
   async () => {
     const sentryFake = new RelatorSentryFake();
     const cronsFake = new RelatorSentryCronsFake();
@@ -1187,29 +1092,6 @@ test(
     const chunkPardig = criarChunkZstdPardig();
     const hashViario = calcularHashCatalogoViario([
       { id: "br_mg_serra_do_cipo", latitude: -19.34, longitude: -43.62 },
-    ]);
-
-    const saFake = await gerarCredenciaisServiceAccountFake();
-    const bqFake = new ClienteBigQueryFake({
-      publicKey: saFake.publicKey,
-      clientEmail: saFake.credenciais.client_email,
-    });
-    const servidorBq = await bqFake.iniciarServidorLocal();
-    const credenciaisJsonLocal = JSON.stringify({
-      ...saFake.credenciais,
-      token_uri: servidorBq.tokenUri,
-    });
-    bqFake.definirRodadasDisponiveis([
-      {
-        initTimeUtc: "2026-12-26T06:00:00Z",
-        horizonteHoras: 360,
-        celulas: [{ lat: -19.3, lon: -43.6, horas: [{ hours: 1, temperature_2m_mean: 298.15 }] }],
-      },
-      {
-        initTimeUtc: "2026-12-26T07:00:00Z",
-        horizonteHoras: 48,
-        celulas: [{ lat: -19.3, lon: -43.6, horas: [{ hours: 1, temperature_2m_mean: 299.15 }] }],
-      },
     ]);
 
     let estadoOrq: Record<string, unknown> = {
@@ -1223,7 +1105,6 @@ test(
         "g0.09:-99.000,-99.000": { expires_em: "2026-12-26T15:00:00Z" },
       },
       cache_estado_tempo_real: {
-        ultimo_init_weathernext_utc: "2026-12-26T05:00:00Z",
         ultima_data_catalogo_calibracao_v2_utc: "2026-12-25",
         ultimo_hash_catalogo_calibracao_v2: "hash-calibracao-anterior-preservado",
       },
@@ -1336,14 +1217,10 @@ test(
     const base = `http://127.0.0.1:${(servidor.address() as { port: number }).port}`;
 
     try {
-      // Injeta falha R2 especificamente no 2º item do PARDIG (14:30Z) e no 2º item do WeatherNext (07:00Z)!
+      // Injeta falha R2 especificamente no 2º item do PARDIG (14:30Z)!
       r2Fake.falharNaChave(
         "v2/observacoes/pardig/ano=2026/mes=12/dia=26/pardig_20261226T1430Z.json.gz",
         "R2 503 quadro 2",
-      );
-      r2Fake.falharNaChave(
-        "v2/previsoes/ano=2026/mes=12/dia=26/weathernext_3_20261226T070000Z.json.gz",
-        "R2 503 rodada 2",
       );
 
       const vars: Record<string, string> = {
@@ -1351,10 +1228,9 @@ test(
         SUPABASE_SERVICE_ROLE_KEY: "sr",
         ARESTA_SERVING_INDICE_URL: `${base}/v4/indice.binarypb`,
         NASA_FIRMS_MAP_KEY: "",
-        GCP_WEATHERNEXT_SA_JSON: credenciaisJsonLocal,
         SENTRY_DSN: "https://pub@o1.ingest.sentry.io/777",
       };
-      let relogioCaos = new Date("2026-12-26T14:53:00.000Z");
+      const relogioCaos = new Date("2026-12-26T14:53:00.000Z");
       const manipuladorCaos = criarManipuladorAtualizarDadosDinamicos({
         obterVariavelAmbiente: (k) => vars[k],
         relatorSentry: sentryFake,
@@ -1369,7 +1245,6 @@ test(
         urlBaseMetNorway: `${base}/met-norway/complete`,
         urlAlertasInmet: `${base}/inmet/avisos`,
         urlBasePardig: `${base}/pardig`,
-        urlBaseBigQuery: servidorBq.urlBaseBigQuery,
       });
       const resp = await manipuladorCaos(
         new Request(`${base}/sync`, {
@@ -1381,28 +1256,8 @@ test(
       const j = await resp.json();
       assert.equal(j.saude_fontes.arquivamento_r2_historico.status, "parcial");
 
-      // 1. Ponteiros avançaram contiguamente SOMENTE até o 1º item confirmado (14:15Z e 06:00Z)!
+      // 1. Ponteiro PARDIG avançou contiguamente SOMENTE até o 1º item confirmado (14:15Z)!
       assert.equal(estadoOrq.ultimo_quadro_pardig_utc, "2026-12-26T14:15:00.000Z");
-      assert.equal(
-        (estadoOrq.cache_estado_tempo_real as Record<string, unknown>).ultimo_init_weathernext_utc,
-        "2026-12-26T06:00:00Z",
-      );
-
-      // Tick 2 (15:03Z): WeatherNext (1 rodada/tick) tenta 07:00Z, falha no R2 503 e NÃO avança o cursor!
-      relogioCaos = new Date("2026-12-26T15:03:00.000Z");
-      const resp2 = await manipuladorCaos(
-        new Request(`${base}/sync`, {
-          method: "POST",
-          headers: { Authorization: "Bearer sr" },
-        }),
-      );
-      assert.equal(resp2.status, 200);
-      const j2 = await resp2.json();
-      assert.equal(j2.saude_fontes.arquivamento_r2_historico.status, "parcial");
-      assert.equal(
-        (estadoOrq.cache_estado_tempo_real as Record<string, unknown>).ultimo_init_weathernext_utc,
-        "2026-12-26T06:00:00Z",
-      );
 
       // 2. Erro em pontos_calibracao_privados suprimiu 100% de v2/calibracao/* e preservou hash anterior!
       assert.equal(
@@ -1430,7 +1285,6 @@ test(
       assert.deepEqual(decTr.radar_por_pico, {});
       assert.equal(decTr.bolhas_incendio_resumo, null);
     } finally {
-      await servidorBq.encerrar();
       servidor.close();
     }
   },
@@ -1729,7 +1583,7 @@ test(
 );
 
 test(
-  "index (PEA-0035 + sanitização + cota 80% + guarda pré-publicação): isola WeatherNext, sanitiza -0.02/-999 na fronteira pública preservando dado bruto v2, alerta cota 80% e bloqueia artefatos inválidos",
+  "index (sanitização física + guarda pré-publicação): sanitiza -0.02/-999 na fronteira pública preservando dado bruto v2 e bloqueia artefatos inválidos",
   async () => {
     const sentryFake = new RelatorSentryFake();
     const cronsFake = new RelatorSentryCronsFake();
@@ -1738,33 +1592,6 @@ test(
     const indiceBytes = construirIndiceBinaryPbPicoUnico();
     const hashViario = calcularHashCatalogoViario([
       { id: "br_mg_serra_do_cipo", latitude: -19.34, longitude: -43.62 },
-    ]);
-
-    const saFake = await gerarCredenciaisServiceAccountFake();
-    const bqFake = new ClienteBigQueryFake({
-      publicKey: saFake.publicKey,
-      clientEmail: saFake.credenciais.client_email,
-    });
-    const servidorBq = await bqFake.iniciarServidorLocal();
-    const credenciaisJsonLocal = JSON.stringify({
-      ...saFake.credenciais,
-      token_uri: servidorBq.tokenUri,
-    });
-    bqFake.definirRodadasDisponiveis([
-      {
-        initTimeUtc: "2026-12-22T00:00:00Z",
-        horizonteHoras: 360,
-        celulas: [
-          {
-            lat: -19.3,
-            lon: -43.6,
-            horas: Array.from({ length: 360 }, (_, i) => ({
-              hours: i + 1,
-              temperature_2m_mean: i === 0 ? 1234.5678 : 298.15,
-            })),
-          },
-        ],
-      },
     ]);
 
     const estadoCelulasBanco = new Map<string, LinhaEstadoCelulaClima>();
@@ -1778,11 +1605,7 @@ test(
       cache_met_norway_por_pico: {
         "g0.09:-99.000,-99.000": { expires_em: "2026-12-26T15:00:00Z" },
       },
-      cache_estado_tempo_real: {
-        ultimo_init_weathernext_utc: "2026-12-21T23:00:00Z",
-        mes_cota_bigquery_utc: "2026-12",
-        bytes_cobrados_bigquery_mes: LIMIAR_ALERTA_COTA_BIGQUERY_BYTES - 1,
-      },
+      cache_estado_tempo_real: {},
       estado_picos: {},
     };
 
@@ -1909,7 +1732,6 @@ test(
         SUPABASE_SERVICE_ROLE_KEY: "sr",
         ARESTA_SERVING_INDICE_URL: `${base}/v4/indice.binarypb`,
         NASA_FIRMS_MAP_KEY: "",
-        GCP_WEATHERNEXT_SA_JSON: credenciaisJsonLocal,
         SENTRY_DSN: "https://pub@o1.ingest.sentry.io/777",
       };
       const executar = () =>
@@ -1927,7 +1749,6 @@ test(
           urlBaseMetNorway: `${base}/met-norway/complete`,
           urlAlertasInmet: `${base}/inmet/avisos`,
           urlBasePardig: `${base}/pardig`,
-          urlBaseBigQuery: servidorBq.urlBaseBigQuery,
         })(
           new Request(`${base}/sync`, {
             method: "POST",
@@ -1938,7 +1759,7 @@ test(
       const r1 = await executar();
       assert.equal(r1.status, 200);
 
-      // Público: 120h saneado (0 nos -0.02, NaN no -999) e zero vazamento de 961.42 °C do WeatherNext
+      // Público: 120h saneado (0 nos -0.02, NaN no -999) e zero presença de weathernext_3
       const prevPub = decodificarPrevisaoPicoDetalhada(
         r2Fake.obterObjeto("aresta-dinamico", "v1/picos/br_mg_serra_do_cipo/previsao.binarypb")!.corpo,
       );
@@ -1950,7 +1771,6 @@ test(
         r2Fake.obterObjeto("aresta-dinamico", "v1/picos/br_mg_serra_do_cipo/previsao.yaml")!.corpo,
       );
       assert.ok(!prevYaml.includes("weathernext_3"));
-      assert.ok(!prevYaml.includes("961.42"));
 
       // Privado v2: horizonte bruto 120h (corte público da API Open-Meteo) com -0.02 e -999 intactos!
       const pubOm = r2Fake.publicacoes.find((p) =>
@@ -1961,9 +1781,8 @@ test(
       assert.equal(serieBruta.horizonte_horas, 120);
       assert.deepEqual(serieBruta.chuva_mm?.slice(0, 8), [-0.02, -0.02, -0.02, -0.02, -0.02, -0.02, -999, 0]);
 
-      // Sentry recebeu warning de anomalia física -999 e alerta cota BigQuery >= 80%
+      // Sentry recebeu warning de anomalia física -999
       assert.ok(sentryFake.eventos.some((e) => e.fingerprint?.[0] === "clima-anomalia-fisica-fonte"));
-      assert.ok(sentryFake.eventos.some((e) => e.fingerprint?.includes("bigquery-cota-mensal-80-pct")));
 
       // Guarda pré-publicação bloqueia escrita R2 quando checksum comunitário está corrompido
       (estadoOrq.estado_picos as Record<string, Record<string, unknown>>).br_mg_serra_do_cipo
@@ -1974,7 +1793,6 @@ test(
       const j2 = await r2.json();
       assert.equal(j2.saude_fontes.publicacao_r2_dinamico.status, "falha");
     } finally {
-      await servidorBq.encerrar();
       servidor.close();
     }
   },

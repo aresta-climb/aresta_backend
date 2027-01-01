@@ -20,8 +20,7 @@
 //    avanço contíguo item a item) sob backoff e guarda de orçamento.
 // 6. Publica `v1/picos/{pico_id}/previsao.{binarypb,yaml}` (com ajuste de altitude SRTM individual por
 //    pico na fronteira pública, somente quando SHA-256 mudar) e `v1/indice.{binarypb,yaml}` no R2 público.
-// 7. Coleta Google DeepMind WeatherNext 3 (`0.10°`, público + calibração) gravando micro-arquivos `v2/`
-//    diretamente no R2 privado (`aresta-clima-historico`) com avanço contíguo item a item.
+//    (Google DeepMind WeatherNext 3 foi migrado para GCS Zarr v3 `$0,00` no `aresta_pipelines`.)
 
 import {
   type EstadoFonteJson,
@@ -95,14 +94,9 @@ import { coletarQuadrosPardig } from "./coletor_pardig_zarr.ts";
 import { coletarPrevisaoMetNorway } from "./coletor_previsao_met_norway.ts";
 import { coletarPrevisaoOpenMeteo } from "./coletor_previsao_open_meteo.ts";
 import {
-  acumularCotaMensalBigQuery,
-  coletarPrevisaoWeatherNext,
-} from "./coletor_previsao_weathernext.ts";
-import {
   enviarSaudeClimaPainel,
   montarPayloadSaudeClimaPainel,
 } from "./emissor_saude_clima_painel.ts";
-import { filtrarPicosElegiveisWeatherNext } from "./filtro_paises_restritos.ts";
 import { coletarContornosChuvaAoVivo } from "./fusao_contornos_chuva.ts";
 import {
   deduplicarPontosPorGrade,
@@ -216,7 +210,6 @@ export interface OpcoesManipuladorAtualizarDadosDinamicos {
   maxCelulasMetNorwayPorTick?: number;
   urlAlertasInmet?: string;
   urlBasePardig?: string;
-  urlBaseBigQuery?: string;
   urlBasePainelIngestao?: string;
   fetchIngestaoPainel?: typeof fetch;
   endpointsOverpass?: ReadonlyArray<string>;
@@ -551,26 +544,16 @@ export function criarManipuladorAtualizarDadosDinamicos(
       };
       const hashCatalogoPicos = calcularHashCatalogoViario(picos);
 
-      // Deduplicação por grade espacial nativa para os 8 modelos de previsão
-      const picosElegiveisWn = filtrarPicosElegiveisWeatherNext(picos);
-      const calibracaoElegivelWn = filtrarPicosElegiveisWeatherNext(
-        pontosCalibracaoGrade,
-      );
+      // Deduplicação por grade espacial nativa para os 7 modelos públicos de previsão
       const dedupPorFonte = {} as Record<
         IdFontePrevisaoClima,
         ResultadoDeduplicacaoGrade
       >;
       for (const fonteId of FONTES_PREVISAO_TODAS) {
         const def = obterDefinicaoFonte(fonteId)!;
-        const picosParaGrade = fonteId === "weathernext_3"
-          ? picosElegiveisWn
-          : picos;
-        const calParaGrade = fonteId === "weathernext_3"
-          ? calibracaoElegivelWn
-          : pontosCalibracaoGrade;
         dedupPorFonte[fonteId] = deduplicarPontosPorGrade({
-          picosPublicos: picosParaGrade,
-          pontosCalibracao: calParaGrade,
+          picosPublicos: picos,
+          pontosCalibracao: pontosCalibracaoGrade,
           passoGraus: def.gradeDeduplicacaoGraus!,
         });
       }
@@ -1736,12 +1719,10 @@ export function criarManipuladorAtualizarDadosDinamicos(
         }
       }
 
-      // 6. Propaga saúde preservada das fontes já processadas (exclui weathernext_3)
+      // 6. Propaga saúde preservada das 12 fontes da Edge Function
       saude.propagarNaoExecutadas(
         saudeFontesAnterior,
-        FONTES_CLIMA_REGISTRADAS
-          .filter((f) => f.fonteId !== "weathernext_3")
-          .map((f) => f.fonteId),
+        FONTES_CLIMA_REGISTRADAS.map((f) => f.fonteId),
       );
 
       // 7. Resolve séries públicas por pico a partir de `estado_celulas_clima` e publica borda R2 com ajuste SRTM
@@ -1862,9 +1843,6 @@ export function criarManipuladorAtualizarDadosDinamicos(
       try {
         const saudeParaIndicePublico: Record<string, EstadoFonteJson> = {
           ...saude.paraJson(),
-          ...(saudeFontesAnterior.weathernext_3
-            ? { weathernext_3: saudeFontesAnterior.weathernext_3 }
-            : {}),
           ...(saudeFontesAnterior.arquivamento_r2_historico
             ? {
               arquivamento_r2_historico:
@@ -1952,131 +1930,6 @@ export function criarManipuladorAtualizarDadosDinamicos(
           opcoes.relatorSentry,
         );
       }
-
-      // 7b. Google DeepMind WeatherNext 3 (PRIVADO_DATALAKE — executa após R2 público, avanço contíguo item a item)
-      if (
-        executarSet.has("weathernext_3") &&
-        (await checarOrcamentoOuAlertar("weathernext_3"))
-      ) {
-        const resWn = await coletarPrevisaoWeatherNext({
-          picos,
-          pontosCalibracao: calibracaoHabilitada
-            ? pontosCalibracaoGrade
-            : undefined,
-          credenciaisJson: obterEnv("GCP_WEATHERNEXT_SA_JSON"),
-          projectId: (obterEnv("GCP_WEATHERNEXT_PROJECT_ID") ?? "").trim() ||
-            undefined,
-          dataset: (obterEnv("GCP_WEATHERNEXT_DATASET") ?? "").trim() ||
-            undefined,
-          ultimoInitWeatherNextUtc:
-            estadoOrq.cache_estado_tempo_real.ultimo_init_weathernext_utc ??
-              null,
-          ultimaDataArquivadaUtc: estadoOrq.ultima_data_arquivada_utc,
-          agora,
-          urlBaseBigQuery: opcoes.urlBaseBigQuery,
-          saude,
-          guardaOrcamento,
-          relatorSentry: opcoes.relatorSentry,
-          dsnSentry,
-          ambienteSentry,
-        });
-
-        // Bytes já faturados no BigQuery são sempre contabilizados mesmo se algum upload R2 falhar depois
-        if (resWn.bytesCobrados > 0) {
-          const cotaAtualizada = await acumularCotaMensalBigQuery({
-            estadoAtual: {
-              mes: estadoOrq.cache_estado_tempo_real.mes_cota_bigquery_utc,
-              bytesMes:
-                estadoOrq.cache_estado_tempo_real.bytes_cobrados_bigquery_mes,
-              ultimoAlertaEm:
-                estadoOrq.cache_estado_tempo_real
-                  .ultimo_alerta_cota_bigquery_em,
-            },
-            bytesNovos: resWn.bytesCobrados,
-            agora,
-            relatorSentry: opcoes.relatorSentry,
-            dsnSentry,
-            ambienteSentry,
-          });
-          estadoOrq.cache_estado_tempo_real.mes_cota_bigquery_utc =
-            cotaAtualizada.mes;
-          estadoOrq.cache_estado_tempo_real.bytes_cobrados_bigquery_mes =
-            cotaAtualizada.bytesMes;
-          if (cotaAtualizada.ultimoAlertaEm) {
-            estadoOrq.cache_estado_tempo_real.ultimo_alerta_cota_bigquery_em =
-              cotaAtualizada.ultimoAlertaEm;
-          } else {
-            delete estadoOrq.cache_estado_tempo_real
-              .ultimo_alerta_cota_bigquery_em;
-          }
-        }
-
-        const celulasPublicasWnIds = new Set(
-          dedupPorFonte.weathernext_3.celulasPublicas.map((c) => c.celulaId),
-        );
-        const defWn = obterDefinicaoFonte("weathernext_3")!;
-        if (resWn.rodadasColetadas.length === 0) {
-          if (resWn.ultimoInitCandidatoUtc) {
-            estadoOrq.cache_estado_tempo_real.ultimo_init_weathernext_utc =
-              resWn.ultimoInitCandidatoUtc;
-          }
-        } else {
-          fontesComColetaNoTick.add("weathernext_3");
-          for (const rodada of resWn.rodadasColetadas) {
-            const { publicas, calibracao } = separarSeriesPorEscopo(
-              rodada.previsoesPorCelula,
-              celulasPublicasWnIds,
-              calibracaoHabilitada,
-            );
-            try {
-              if (Object.keys(publicas).length > 0) {
-                await publicarMicroArquivoPrevisaoV2(ctxDataLake, {
-                  escopo: "publico",
-                  fonteId: "weathernext_3",
-                  gradeGraus: defWn.gradeDeduplicacaoGraus!,
-                  coletadoEm: rodada.coletadoEm,
-                  rodadaModeloUtc: rodada.rodadaModeloUtc,
-                  previsoesPorCelula: publicas,
-                });
-                gravacoesDataLakeV2++;
-              }
-              if (Object.keys(calibracao).length > 0) {
-                await publicarMicroArquivoPrevisaoV2(ctxDataLake, {
-                  escopo: "calibracao",
-                  fonteId: "weathernext_3",
-                  gradeGraus: defWn.gradeDeduplicacaoGraus!,
-                  coletadoEm: rodada.coletadoEm,
-                  rodadaModeloUtc: rodada.rodadaModeloUtc,
-                  previsoesPorCelula: calibracao,
-                });
-                gravacoesDataLakeV2++;
-              }
-              // Avança o ponteiro contiguamente somente após confirmação HTTP 200 dos uploads da rodada
-              estadoOrq.cache_estado_tempo_real.ultimo_init_weathernext_utc =
-                rodada.rodadaModeloUtc;
-            } catch {
-              falhasDataLakeV2++;
-              break;
-            }
-          }
-        }
-
-        if (resWn.houveErroFatal) {
-          estadoOrq.backoff_por_fonte = atualizarBackoffAposFalha(
-            estadoOrq.backoff_por_fonte,
-            "weathernext_3",
-            agora,
-            resWn.erroResumo ?? "WeatherNext 3 indisponível",
-          );
-        } else {
-          estadoOrq.ultima_atualizacao_por_fonte.weathernext_3 = geradoEm;
-          estadoOrq.backoff_por_fonte = limparBackoffFonte(
-            estadoOrq.backoff_por_fonte,
-            "weathernext_3",
-          );
-        }
-      }
-      saude.propagarNaoExecutadas(saudeFontesAnterior, ["weathernext_3"]);
 
       // 8. Consolida saúde do Data Lake v2 (gravação direta em R2 Privado, zero buffer Postgres)
       if (falhasDataLakeV2 > 0 && gravacoesDataLakeV2 === 0) {
@@ -2284,11 +2137,6 @@ export function criarManipuladorAtualizarDadosDinamicos(
         0,
         (opcoes.agoraWallClockMs ?? Date.now)() - inicioWallMs,
       );
-      const mesAtualUtc = geradoEm.slice(0, 7);
-      const bytesMesBigQuery =
-        estadoOrq.cache_estado_tempo_real.mes_cota_bigquery_utc === mesAtualUtc
-          ? estadoOrq.cache_estado_tempo_real.bytes_cobrados_bigquery_mes ?? null
-          : null;
       await enviarSaudeClimaPainel({
         urlBase: opcoes.urlBasePainelIngestao ??
           obterEnv("PAINEL_INGESTAO_URL"),
@@ -2301,10 +2149,6 @@ export function criarManipuladorAtualizarDadosDinamicos(
           fontesComColetaNoTick,
           ultimaAtualizacaoPorFonte: estadoOrq.ultima_atualizacao_por_fonte,
           ultimoQuadroPardigUtc: estadoOrq.ultimo_quadro_pardig_utc ?? null,
-          ultimoInitWeatherNextUtc:
-            estadoOrq.cache_estado_tempo_real.ultimo_init_weathernext_utc ??
-              null,
-          bytesMesBigQuery,
           ufsFalhasCemaden: executarSet.has("cemaden")
             ? coletaCemaden.ufsFalhas
             : [],

@@ -45,8 +45,8 @@ async function descomprimirJsonGzip<T>(bytes: ArrayBuffer): Promise<T> {
   return JSON.parse(await new Response(stream).text()) as T;
 }
 
-Deno.test("cliente_clima_epochs: paridade 1:1 das 13 fontes com FONTES_CLIMA_REGISTRADAS e limpeza de carimbos Sentry", () => {
-  const idsRegistrados = FONTES_CLIMA_REGISTRADAS.map((f) => f.fonteId).sort();
+Deno.test("cliente_clima_epochs: paridade 1:1 das 13 fontes (12 Edge Function + weathernext_3 no aresta_pipelines) e limpeza de carimbos Sentry", () => {
+  const idsRegistrados = [...FONTES_CLIMA_REGISTRADAS.map((f) => f.fonteId), "weathernext_3"].sort();
   const idsPainel = FONTES_CLIMA_PAINEL.map((f) => f.fonte_id).sort();
   assertEquals(idsPainel.length, 13);
   assertEquals(idsPainel, idsRegistrados);
@@ -193,6 +193,38 @@ Deno.test("cliente_clima_epochs: obterSaudeClimaPainel agrega logs_saude_clima +
     agora: new Date("2026-12-26T01:05:00Z"),
   });
   assertEquals(resOutroMes.cota_mensal_bigquery_bytes, 0);
+
+  // WeatherNext 3 migrado para aresta_pipelines (v2/meta/estado_coleta_estendida.json):
+  // fresco (<= 12 h) reporta ok + bytes_mes=0; atrasado (> 12 h) reporta falha
+  const tsWnFresco = Math.floor(Date.parse("2027-01-01T12:00:00Z") / 1000);
+  await r2.put(
+    "v2/meta/estado_coleta_estendida.json",
+    JSON.stringify({ ultimo_ts_weathernext3: tsWnFresco, atualizado_em: "2027-01-01T14:07:00Z" }),
+  );
+  const resWnZarrOk = await obterSaudeClimaPainel({
+    bucketHistorico: r2,
+    clienteSupabase: supabase,
+    inicio: "2027-01-01",
+    fim: "2027-01-01",
+    datasUtc: ["2027-01-01"],
+    agora: new Date("2027-01-01T14:15:00Z"),
+  });
+  const wnZarrOk = resWnZarrOk.fontes.find((f) => f.fonte_id === "weathernext_3")!;
+  assertEquals(wnZarrOk.status_atual, "ok");
+  assertEquals(wnZarrOk.ultima_rodada_utc, "2027-01-01T12:00:00.000Z");
+  assertEquals(wnZarrOk.bytes_mes, 0);
+  assertEquals(resWnZarrOk.cota_mensal_bigquery_bytes, 0);
+
+  const resWnZarrAtrasado = await obterSaudeClimaPainel({
+    bucketHistorico: r2,
+    clienteSupabase: supabase,
+    inicio: "2027-01-02",
+    fim: "2027-01-02",
+    datasUtc: ["2027-01-02"],
+    agora: new Date("2027-01-02T03:00:00Z"),
+  });
+  const wnZarrAtrasado = resWnZarrAtrasado.fontes.find((f) => f.fonte_id === "weathernext_3")!;
+  assertEquals(wnZarrAtrasado.status_atual, "falha");
 });
 
 Deno.test("cliente_clima_epochs: listarTodasChavesR2 pagina fixture fixa de 1.250 objetos sem truncar em 1.000", async () => {

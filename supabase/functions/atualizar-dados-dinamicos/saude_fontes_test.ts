@@ -580,7 +580,7 @@ test(
 );
 
 test(
-  "reportarTransicoesSaudeSentry exige 2 ciclos consecutivos degradados para weathernext_3 e arquivamento_r2_historico antes de alertar",
+  "reportarTransicoesSaudeSentry exige 2 ciclos consecutivos degradados para pardig e arquivamento_r2_historico antes de alertar",
   async () => {
     const sentryFake = new RelatorSentryFake();
     const dsn = "https://chave@o1.ingest.sentry.io/999";
@@ -588,19 +588,19 @@ test(
     const t1 = new Date("2026-12-24T12:13:00.000Z");
 
     const saude1 = new RegistroSaudeFontes(() => t0);
-    saude1.registrarFalha("weathernext_3", new Error("BigQuery HTTP 503"));
+    saude1.registrarFalha("pardig", new Error("GCS HTTP 503"));
     saude1.registrarParcial(
       "arquivamento_r2_historico",
-      "Dia 2026-12-23 fechado com 20/24 rodadas",
+      "Dia 2026-12-23 fechado parcialmente",
     );
 
     const enviados1 = await reportarTransicoesSaudeSentry({
       saudeAtual: saude1,
       saudeAnterior: {
-        weathernext_3: {
+        pardig: {
           status: "ok",
           verificado_em: "2026-12-24T11:53:00.000Z",
-          detalhe: "aguardando janela",
+          detalhe: "nenhum quadro novo",
         },
         arquivamento_r2_historico: {
           status: "ok",
@@ -615,7 +615,7 @@ test(
     assert.equal(enviados1, 0);
     assert.equal(sentryFake.eventos.length, 0);
     assert.match(
-      saude1.paraJson().weathernext_3.detalhe ?? "",
+      saude1.paraJson().pardig.detalhe ?? "",
       /\[falhas_consecutivas=1\]/,
     );
     assert.match(
@@ -623,9 +623,9 @@ test(
       /\[falhas_consecutivas=1\]/,
     );
 
-    // No 2º ciclo consecutivo: weathernext_3 persiste falhando (alerta!), arquivamento recupera (não alerta)
+    // No 2º ciclo consecutivo: pardig persiste falhando (alerta!), arquivamento recupera (não alerta)
     const saude2 = new RegistroSaudeFontes(() => t1);
-    saude2.registrarFalha("weathernext_3", new Error("BigQuery HTTP 503"));
+    saude2.registrarFalha("pardig", new Error("GCS HTTP 503"));
     saude2.registrarSucesso(
       "arquivamento_r2_historico",
       "nenhum dia elegível para fechamento",
@@ -640,7 +640,7 @@ test(
     });
     assert.equal(enviados2, 1);
     assert.equal(sentryFake.eventos.length, 1);
-    assert.equal(sentryFake.eventos[0].tags["fonte"], "weathernext_3");
+    assert.equal(sentryFake.eventos[0].tags["fonte"], "pardig");
     assert.equal(sentryFake.eventos[0].tags["transicao"], "queda");
   },
 );
