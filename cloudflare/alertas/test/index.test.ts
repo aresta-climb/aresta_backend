@@ -4425,7 +4425,7 @@ Deno.test("alertas-worker: retenta uma vez encaminhamento ao Durable Object em N
     (estado) => new CoordenadorAlertasDurableObject(estado, envBase),
   );
   let chamadasGet1 = 0;
-  let corposRecebidosDo: string[] = [];
+  const corposRecebidosDo: string[] = [];
   const envRetrySucesso: AmbienteAlertas = {
     ...envBase,
     COORDENADOR_ALERTAS_DO: {
