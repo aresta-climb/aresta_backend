@@ -24,6 +24,8 @@ import type { RegistroSaudeFontes } from "./saude_fontes.ts";
 export const URL_BASE_OPEN_METEO = "https://api.open-meteo.com/v1/forecast";
 export const TAMANHO_LOTE_OPEN_METEO_PADRAO = 25;
 export const TIMEOUT_OPEN_METEO_PADRAO_MS = 20_000;
+/** Timeout menor para a tentativa via proxy GCP (falha cedo deixando folga para o fallback direto). */
+export const TIMEOUT_PROXY_OPEN_METEO_PADRAO_MS = 12_000;
 /** Interrompe lotes restantes do mesmo tick após falhas consecutivas para evitar estouro de wall-clock. */
 export const MAX_FALHAS_CONSECUTIVAS_LOTES_OPEN_METEO = 2;
 const NOME_SERVICO_SENTRY = "supabase-atualizar-dados-dinamicos";
@@ -63,6 +65,8 @@ export interface OpcoesColetaOpenMeteo {
   guardaOrcamento?: GuardaOrcamentoExecucao;
   saude?: RegistroSaudeFontes;
   timeoutMs?: number;
+  /** Timeout dedicado da tentativa via proxy reverso (padrão `min(timeoutMs, 12_000)`). */
+  timeoutProxyMs?: number;
   fetchFn?: typeof fetch;
   relatorSentry?: InterfaceRelatorSentry;
   dsnSentry?: string;
@@ -177,6 +181,8 @@ export async function coletarPrevisaoOpenMeteo(
   const cfAccessClientSecret = opcoes.cfAccessClientSecret?.trim() || undefined;
   const fetchFn = opcoes.fetchFn ?? fetch;
   const timeoutMs = opcoes.timeoutMs ?? TIMEOUT_OPEN_METEO_PADRAO_MS;
+  const timeoutProxyMs = opcoes.timeoutProxyMs ??
+    Math.min(timeoutMs, TIMEOUT_PROXY_OPEN_METEO_PADRAO_MS);
   const tamanhoLote = Math.max(
     1,
     opcoes.tamanhoLote ?? TAMANHO_LOTE_OPEN_METEO_PADRAO,
@@ -262,7 +268,7 @@ export async function coletarPrevisaoOpenMeteo(
     try {
       const respProxy = await fetchFn(`${urlProxy}?${queryString}`, {
         headers: cabecalhosProxy,
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: AbortSignal.timeout(timeoutProxyMs),
       });
       // HTTP 429 vem do próprio Open-Meteo (cota esgotada): devolve sem acionar fallback direto
       if (respProxy.status === 429) {
@@ -331,6 +337,7 @@ export async function coletarPrevisaoOpenMeteo(
             status_proxy: statusProxy ?? null,
             motivo_proxy: motivoFalhaProxy,
             url_proxy: urlProxy,
+            timeout_proxy_ms: timeoutProxyMs,
             resultado_fallback_direto: detalhes.resultadoFallback,
             duracao_proxy_ms: duracaoProxyMs,
             duracao_direto_ms: detalhes.duracaoDiretoMs,

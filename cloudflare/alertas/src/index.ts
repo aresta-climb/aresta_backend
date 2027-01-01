@@ -3663,6 +3663,18 @@ export class CoordenadorAlertasDurableObject
   }
 }
 
+const ERRO_REDE_DO_TRANSITORIO_REGEX = /network connection lost/i;
+
+function ehErroTransitorioDurableObject(erro: unknown): boolean {
+  if (typeof erro === "object" && erro !== null && "retryable" in erro) {
+    if ((erro as { retryable?: unknown }).retryable === true) {
+      return true;
+    }
+  }
+  const msg = erro instanceof Error ? erro.message : String(erro);
+  return ERRO_REDE_DO_TRANSITORIO_REGEX.test(msg);
+}
+
 async function rotearOuProcessarRequisicaoAlertas(
   requisicao: Request,
   env: AmbienteAlertas,
@@ -3672,7 +3684,18 @@ async function rotearOuProcessarRequisicaoAlertas(
     const caminho = url.pathname.replace(/\/+$/, "") || "/";
 
     if (caminho === "/webhook/sentry" || caminho === "/webhook/github") {
-      const corpoBruto = await requisicao.text();
+      let corpoBruto: string;
+      try {
+        corpoBruto = await requisicao.text();
+      } catch (erroLeitura) {
+        const detalhe = erroLeitura instanceof Error
+          ? erroLeitura.message
+          : String(erroLeitura);
+        throw new Error(
+          `Falha ao ler corpo do webhook '${caminho}': ${detalhe}`,
+          { cause: erroLeitura },
+        );
+      }
 
       // Valida HMAC-SHA256 na borda antes de instanciar ou acordar qualquer Durable Object
       if (caminho === "/webhook/sentry") {
@@ -3720,19 +3743,43 @@ async function rotearOuProcessarRequisicaoAlertas(
         requisicao.headers,
         payload,
       );
-      const requisicaoEncaminhada = new Request(requisicao.url, {
-        method: requisicao.method,
-        headers: requisicao.headers,
-        body: corpoBruto,
-      });
+      const criarRequisicaoEncaminhada = () =>
+        new Request(requisicao.url, {
+          method: requisicao.method,
+          headers: requisicao.headers,
+          body: corpoBruto,
+        });
 
       if (chaveCoordenacao) {
-        const idDo = env.COORDENADOR_ALERTAS_DO.idFromName(chaveCoordenacao);
-        const stub = env.COORDENADOR_ALERTAS_DO.get(idDo);
-        return await stub.fetch(requisicaoEncaminhada);
+        const coordenadorDo = env.COORDENADOR_ALERTAS_DO;
+        const encaminharAoDo = async (): Promise<Response> => {
+          const idDo = coordenadorDo.idFromName(chaveCoordenacao);
+          const stub = coordenadorDo.get(idDo);
+          return await stub.fetch(criarRequisicaoEncaminhada());
+        };
+
+        try {
+          return await encaminharAoDo();
+        } catch (erroPrimeiraTentativa) {
+          if (!ehErroTransitorioDurableObject(erroPrimeiraTentativa)) {
+            throw erroPrimeiraTentativa;
+          }
+          // Desconexão transitória de Durable Object (ex.: eviction/migração): reobtém stub novo e retenta 1 vez (operação idempotente no DO).
+          try {
+            return await encaminharAoDo();
+          } catch (erroSegundaTentativa) {
+            const detalhe = erroSegundaTentativa instanceof Error
+              ? erroSegundaTentativa.message
+              : String(erroSegundaTentativa);
+            throw new Error(
+              `Falha ao encaminhar webhook '${caminho}' ao Durable Object '${chaveCoordenacao}' após 2 tentativas: ${detalhe}`,
+              { cause: erroSegundaTentativa },
+            );
+          }
+        }
       }
 
-      return await processarRequisicaoAlertas(requisicaoEncaminhada, env);
+      return await processarRequisicaoAlertas(criarRequisicaoEncaminhada(), env);
     }
   }
 

@@ -17,14 +17,17 @@
 		}
 		respond @nao_autorizado "Nao autorizado" 401
 
-		encode zstd gzip
 		reverse_proxy https://api.open-meteo.com {
 			header_up Host {upstream_hostport}
-			header_up Accept-Encoding identity
 			header_up -Authorization
 			header_up -X-Forwarded-For
 			header_up -X-Forwarded-Host
 			header_up -X-Forwarded-Proto
+			transport http {
+				keepalive 30s
+				dial_timeout 5s
+				response_header_timeout 10s
+			}
 		}
 	}
 
@@ -34,14 +37,17 @@
 		}
 		respond @nao_autorizado_ensemble "Nao autorizado" 401
 
-		encode zstd gzip
 		reverse_proxy https://ensemble-api.open-meteo.com {
 			header_up Host {upstream_hostport}
-			header_up Accept-Encoding identity
 			header_up -Authorization
 			header_up -X-Forwarded-For
 			header_up -X-Forwarded-Host
 			header_up -X-Forwarded-Proto
+			transport http {
+				keepalive 30s
+				dial_timeout 5s
+				response_header_timeout 10s
+			}
 		}
 	}
 
