@@ -1,7 +1,16 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
 // SPDX-License-Identifier: MPL-2.0
 
-import { assert, assertEquals, assertStringIncludes, assertThrows } from "@std/assert";
+import {
+  assert,
+  assertEquals,
+  assertStringIncludes,
+  assertThrows,
+} from "@std/assert";
+import {
+  URL_REDIRECT_OTP_APP,
+  URL_REDIRECT_OTP_EDITOR,
+} from "../../../aresta_api/openapi/generated/ts/identidade_perfil.ts";
 import {
   CATALOGO_IDIOMAS_OFICIAIS_ARESTA,
   IDIOMAS_OFICIAIS_ARESTA,
@@ -21,7 +30,15 @@ Deno.test("templates_email_auth: paridade 1:1 com CATALOGO_IDIOMAS_OFICIAIS_ARES
   );
   assertEquals(
     [...acoesSuportadasEmailAuth()].sort(),
-    ["email", "email_change", "invite", "magiclink", "reauthentication", "recovery", "signup"],
+    [
+      "email",
+      "email_change",
+      "invite",
+      "magiclink",
+      "reauthentication",
+      "recovery",
+      "signup",
+    ],
   );
 });
 
@@ -44,13 +61,21 @@ Deno.test("resolverIdiomaEmailAuth: respeita cascata fechada perfis -> user_meta
 });
 
 Deno.test("montarDespachosEmailAuth: acoes somente-OTP omitem /auth/v1/verify mesmo com token_hash preenchido e suportam os 9 idiomas e RTL Gmail", () => {
-  const acoesSomenteOtp = ["magiclink", "email", "signup", "reauthentication"] as const;
+  const acoesSomenteOtp = [
+    "magiclink",
+    "email",
+    "signup",
+    "reauthentication",
+  ] as const;
 
   for (const meta of CATALOGO_IDIOMAS_OFICIAIS_ARESTA) {
     for (const acao of acoesSomenteOtp) {
       const despachos = montarDespachosEmailAuth({
         evento: {
-          user: { id: "11111111-1111-4111-8111-111111111111", email: "escalador@exemplo.com" },
+          user: {
+            id: "11111111-1111-4111-8111-111111111111",
+            email: "escalador@exemplo.com",
+          },
           email_data: {
             email_action_type: acao,
             token: "482910",
@@ -80,10 +105,88 @@ Deno.test("montarDespachosEmailAuth: acoes somente-OTP omitem /auth/v1/verify me
       if (meta.eh_rtl) {
         assertStringIncludes(item.html, "direction:rtl;text-align:right;");
       }
-      assertStringIncludes(item.html, 'dir="ltr" style="direction:ltr;unicode-bidi:isolate;');
+      assertStringIncludes(
+        item.html,
+        'dir="ltr" style="direction:ltr;unicode-bidi:isolate;',
+      );
       // NUNCA emite link /auth/v1/verify em ações somente-OTP
       assert(!item.html.includes(ROTA_VERIFICAR_OTP_AUTH));
       assert(!item.texto.includes(ROTA_VERIFICAR_OTP_AUTH));
+    }
+  }
+});
+
+Deno.test("montarDespachosEmailAuth: diferencia textos de OTP (magiclink/email/signup) entre App Aresta Climb, Aresta Editor e fallback neutro nos 9 idiomas", () => {
+  const acoesOrigem = ["magiclink", "email", "signup"] as const;
+
+  for (const meta of CATALOGO_IDIOMAS_OFICIAIS_ARESTA) {
+    for (const acao of acoesOrigem) {
+      const [appMsg] = montarDespachosEmailAuth({
+        evento: {
+          user: {
+            id: "11111111-1111-4111-8111-111111111111",
+            email: "escalador@exemplo.com",
+          },
+          email_data: {
+            email_action_type: acao,
+            token: "654321",
+            redirect_to: URL_REDIRECT_OTP_APP,
+          },
+        },
+        idiomaPerfil: meta.codigo_bcp47,
+        supabaseUrl: "https://yzkhiaoqtxvvcyyuwmqg.supabase.co",
+        webhookId: `msg_app_${meta.codigo_base}_${acao}`,
+      });
+
+      const [editorMsg] = montarDespachosEmailAuth({
+        evento: {
+          user: {
+            id: "11111111-1111-4111-8111-111111111111",
+            email: "editor@exemplo.com",
+          },
+          email_data: {
+            email_action_type: acao,
+            token: "654321",
+            redirect_to: URL_REDIRECT_OTP_EDITOR,
+          },
+        },
+        idiomaPerfil: meta.codigo_bcp47,
+        supabaseUrl: "https://yzkhiaoqtxvvcyyuwmqg.supabase.co",
+        webhookId: `msg_editor_${meta.codigo_base}_${acao}`,
+      });
+
+      const [genericoMsg] = montarDespachosEmailAuth({
+        evento: {
+          user: {
+            id: "11111111-1111-4111-8111-111111111111",
+            email: "neutro@exemplo.com",
+          },
+          email_data: {
+            email_action_type: acao,
+            token: "654321",
+            redirect_to: "http://localhost:3000",
+          },
+        },
+        idiomaPerfil: meta.codigo_bcp47,
+        supabaseUrl: "https://yzkhiaoqtxvvcyyuwmqg.supabase.co",
+        webhookId: `msg_gen_${meta.codigo_base}_${acao}`,
+      });
+
+      // App jamais menciona Aresta Editor; Editor sempre menciona Aresta Editor no assunto e corpo
+      assert(!appMsg.assunto.includes("Aresta Editor"));
+      assert(!appMsg.texto.includes("Aresta Editor"));
+      assertStringIncludes(appMsg.texto, "Aresta Climb");
+      assert(!appMsg.html.includes(ROTA_VERIFICAR_OTP_AUTH));
+
+      assertStringIncludes(editorMsg.assunto, "Aresta Editor");
+      assertStringIncludes(editorMsg.texto, "Aresta Editor");
+      assert(!editorMsg.html.includes(ROTA_VERIFICAR_OTP_AUTH));
+
+      // Fallback neutro mantém referência ao ecossistema sem vazar link /auth/v1/verify
+      assertStringIncludes(genericoMsg.texto, "Aresta Editor");
+      assert(!genericoMsg.html.includes(ROTA_VERIFICAR_OTP_AUTH));
+      assert(appMsg.assunto !== editorMsg.assunto);
+      assert(appMsg.texto !== editorMsg.texto);
     }
   }
 });
@@ -164,7 +267,10 @@ Deno.test("montarDespachosEmailAuth: email_change simples, recovery e invite ign
   // Recovery somente com link (sem token numérico) e URL redirect malformada ignorada
   const recoveryUrlRuim = montarDespachosEmailAuth({
     evento: {
-      user: { id: "11111111-1111-4111-8111-111111111111", email: "rec@exemplo.com" },
+      user: {
+        id: "11111111-1111-4111-8111-111111111111",
+        email: "rec@exemplo.com",
+      },
       email_data: {
         email_action_type: "recovery",
         token_hash: "hash-rec-ruim",
@@ -180,7 +286,10 @@ Deno.test("montarDespachosEmailAuth: email_change simples, recovery e invite ign
 
   const recovery = montarDespachosEmailAuth({
     evento: {
-      user: { id: "11111111-1111-4111-8111-111111111111", email: "rec@exemplo.com" },
+      user: {
+        id: "11111111-1111-4111-8111-111111111111",
+        email: "rec@exemplo.com",
+      },
       email_data: {
         email_action_type: "recovery",
         token_hash: "hash-rec",
@@ -192,12 +301,18 @@ Deno.test("montarDespachosEmailAuth: email_change simples, recovery e invite ign
     webhookId: "msg_rec",
   });
   assertEquals(recovery.length, 1);
-  assertStringIncludes(recovery[0].texto, `${ROTA_VERIFICAR_OTP_AUTH}?token=hash-rec&type=recovery&redirect_to=http%3A%2F%2Flocalhost%3A3000%2Freset`);
+  assertStringIncludes(
+    recovery[0].texto,
+    `${ROTA_VERIFICAR_OTP_AUTH}?token=hash-rec&type=recovery&redirect_to=http%3A%2F%2Flocalhost%3A3000%2Freset`,
+  );
 
   // Invite somente com código OTP (sem token_hash)
   const invite = montarDespachosEmailAuth({
     evento: {
-      user: { id: "11111111-1111-4111-8111-111111111111", email: "conv@exemplo.com" },
+      user: {
+        id: "11111111-1111-4111-8111-111111111111",
+        email: "conv@exemplo.com",
+      },
       email_data: {
         email_action_type: "invite",
         token: "555666",
@@ -215,7 +330,10 @@ Deno.test("montarDespachosEmailAuth: email_change simples, recovery e invite ign
   // email_change simples com fallback para user.email quando new_email ausente
   const simplesEmailAtual = montarDespachosEmailAuth({
     evento: {
-      user: { id: "11111111-1111-4111-8111-111111111111", email: "unico@exemplo.com" },
+      user: {
+        id: "11111111-1111-4111-8111-111111111111",
+        email: "unico@exemplo.com",
+      },
       email_data: {
         email_action_type: "email_change",
         token_hash: "hash-unico",
@@ -271,7 +389,10 @@ Deno.test("montarDespachosEmailAuth: email_change simples, recovery e invite ign
 
   const simplesSoOtp = montarDespachosEmailAuth({
     evento: {
-      user: { id: "11111111-1111-4111-8111-111111111111", new_email: "otp@exemplo.com" },
+      user: {
+        id: "11111111-1111-4111-8111-111111111111",
+        new_email: "otp@exemplo.com",
+      },
       email_data: { email_action_type: "email_change", token: "777888" },
     },
     idiomaPerfil: "pt",
