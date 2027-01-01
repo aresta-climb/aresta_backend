@@ -1017,7 +1017,7 @@ export class ClienteGa4UmamiHttp implements InterfaceClienteAnalyticsPainel {
           signal: AbortSignal.timeout(this.timeoutMs),
         }),
         this.fetchFn(
-          `${base}/metrics?startAt=${startAt}&endAt=${endAt}&type=url&limit=10`,
+          `${base}/metrics?startAt=${startAt}&endAt=${endAt}&type=path&limit=10`,
           { headers, signal: AbortSignal.timeout(this.timeoutMs) },
         ),
         this.fetchFn(

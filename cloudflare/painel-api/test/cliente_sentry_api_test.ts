@@ -28,6 +28,13 @@ Deno.test("cliente_sentry_api: resolve slug->id numerico via /projects/, aplica 
     const url = new URL(String(entrada));
     urlsChamadas.push(url.toString());
 
+    // Fidelidade real do Sentry (região US da organização aresta-climb)
+    if (url.origin !== "https://us.sentry.io") {
+      return Promise.resolve(
+        new Response(JSON.stringify({ detail: "Invalid token" }), { status: 401 }),
+      );
+    }
+
     // Fidelidade real do Sentry: project deve ser estritamente numérico
     const projParam = url.searchParams.get("project");
     if (projParam !== null && !/^\d+$/.test(projParam)) {
