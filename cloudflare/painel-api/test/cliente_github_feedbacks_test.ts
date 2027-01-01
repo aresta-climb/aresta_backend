@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
 // SPDX-License-Identifier: MPL-2.0
 
+import { generateKeyPairSync } from "node:crypto";
 import { assertEquals, assertRejects } from "@std/assert";
 import {
   ClienteGithubFeedbacksHttp,
@@ -9,6 +10,19 @@ import {
   sanitizarLabelGithubFeedback,
 } from "../src/cliente_github_feedbacks.ts";
 import { CacheVolatilPainelFake } from "./cliente_sentry_api_fake.ts";
+
+function criarCredencialGithubAppTeste() {
+  const { privateKey } = generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+    publicKeyEncoding: { type: "spki", format: "pem" },
+    privateKeyEncoding: { type: "pkcs1", format: "pem" },
+  });
+  return {
+    clientId: "Iv23liPainelBot",
+    privateKey,
+    installationId: "424242",
+  };
+}
 
 Deno.test("cliente_github_feedbacks: sanitizarLabel reproduz truncamento de 50 chars de app-feedback e exige casamento exato delimitado", () => {
   const slugLongoA = "br_mg_ouro_preto_setor_muito_extenso_com_slug_acima_50_a";
@@ -77,21 +91,28 @@ Deno.test("cliente_github_feedbacks: sanitizarLabel reproduz truncamento de 50 c
   assertEquals(extrairProximaUrlLink(null), null);
 });
 
-Deno.test("cliente_github_feedbacks: exige GITHUB_READ_TOKEN em Fail-Fast", async () => {
+Deno.test("cliente_github_feedbacks: exige credenciais do GitHub App em Fail-Fast", async () => {
   await assertRejects(
     () =>
       Promise.resolve().then(() =>
-        new ClienteGithubFeedbacksHttp({ tokenGithub: "   " })
+        new ClienteGithubFeedbacksHttp({
+          credencialGithubApp: {
+            clientId: "   ",
+            privateKey: "",
+            installationId: "",
+          },
+        })
       ),
     Error,
-    "GITHUB_READ_TOKEN",
+    "PAINEL_GITHUB_APP_CLIENT_ID",
   );
 });
 
-Deno.test("cliente_github_feedbacks: pagina fixture fixa de 250 issues via Link rel=next, descarta PRs, normaliza labels e usa cache 300s", async () => {
+Deno.test("cliente_github_feedbacks: autentica via GitHub App, pagina 250 issues via Link rel=next, descarta PRs e usa cache 300s", async () => {
   const croquiAlvo = "br_mg_ouro_preto_ouroboulder";
   const cache = new CacheVolatilPainelFake();
   const urlsRequisitadas: string[] = [];
+  const credencialGithubApp = criarCredencialGithubAppTeste();
 
   // Fixture determinística de 250 itens em 3 páginas (100 + 100 + 50):
   // - 10 PRs disfarçados em /issues (devem ser descartados)
@@ -137,11 +158,24 @@ Deno.test("cliente_github_feedbacks: pagina fixture fixa de 250 issues via Link 
     };
   });
 
+  let trocasToken = 0;
   const fetchMock: typeof fetch = (input, init) => {
     const url = typeof input === "string" ? input : input.toString();
+    if (url === "https://api.github.com/app/installations/424242/access_tokens") {
+      trocasToken += 1;
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            token: "ghs_instalacao_teste",
+            expires_at: "2026-12-26T06:00:00Z",
+          }),
+          { status: 201 },
+        ),
+      );
+    }
     urlsRequisitadas.push(url);
     const headers = new Headers(init?.headers);
-    assertEquals(headers.get("Authorization"), "Bearer ghp_teste_token");
+    assertEquals(headers.get("Authorization"), "Bearer ghs_instalacao_teste");
 
     const parsed = new URL(url);
     const pagina = Number(parsed.searchParams.get("page") ?? "1");
@@ -158,13 +192,14 @@ Deno.test("cliente_github_feedbacks: pagina fixture fixa de 250 issues via Link 
   };
 
   const cliente = new ClienteGithubFeedbacksHttp({
-    tokenGithub: "ghp_teste_token",
+    credencialGithubApp,
     cache,
     fetchFn: fetchMock,
     agora: () => new Date("2026-12-26T05:00:00Z"),
   });
 
   const resultado = await cliente.listarFeedbacksAbertosCroqui(croquiAlvo);
+  assertEquals(trocasToken, 1);
   assertEquals(urlsRequisitadas.length, 3);
   assertEquals(resultado.croqui_id, croquiAlvo);
   assertEquals(resultado.total_abertos, 220);
@@ -178,8 +213,16 @@ Deno.test("cliente_github_feedbacks: pagina fixture fixa de 250 issues via Link 
 
   // Erro HTTP na GitHub API propaga Fail-Fast
   const clienteErro = new ClienteGithubFeedbacksHttp({
-    tokenGithub: "ghp_teste_token",
-    fetchFn: () => Promise.resolve(new Response("rate limit", { status: 403 })),
+    credencialGithubApp,
+    fetchFn: (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/access_tokens")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ token: "ghs_ok" }), { status: 201 }),
+        );
+      }
+      return Promise.resolve(new Response("rate limit", { status: 403 }));
+    },
   });
   await assertRejects(
     () => clienteErro.listarFeedbacksAbertosCroqui(croquiAlvo),

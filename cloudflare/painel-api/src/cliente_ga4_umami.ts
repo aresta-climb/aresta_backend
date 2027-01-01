@@ -74,6 +74,7 @@ export interface OpcoesClienteGa4UmamiHttp {
   oauthFallback?: CredencialOAuthGoogle;
   umamiBaseUrl?: string;
   umamiWebsiteId?: string;
+  umamiWebsiteIdArestaCc?: string;
   umamiApiToken?: string;
   obterMapaNomesCroquis?: () => Promise<Map<string, string>>;
   cache?: CacheVolatilPainel;
@@ -336,6 +337,7 @@ export class ClienteGa4UmamiHttp implements InterfaceClienteAnalyticsPainel {
   private readonly oauthFallback?: CredencialOAuthGoogle;
   private readonly umamiBaseUrl: string;
   private readonly umamiWebsiteId?: string;
+  private readonly umamiWebsiteIdArestaCc?: string;
   private readonly umamiApiToken?: string;
   private readonly obterMapaNomesCroquis?: () => Promise<Map<string, string>>;
   private readonly cache?: CacheVolatilPainel;
@@ -354,6 +356,7 @@ export class ClienteGa4UmamiHttp implements InterfaceClienteAnalyticsPainel {
       opcoes.umamiBaseUrl?.trim() || URL_UMAMI_PADRAO,
     );
     this.umamiWebsiteId = opcoes.umamiWebsiteId?.trim() || undefined;
+    this.umamiWebsiteIdArestaCc = opcoes.umamiWebsiteIdArestaCc?.trim() || undefined;
     this.umamiApiToken = opcoes.umamiApiToken?.trim() || undefined;
     this.obterMapaNomesCroquis = opcoes.obterMapaNomesCroquis;
     this.cache = opcoes.cache;
@@ -384,8 +387,21 @@ export class ClienteGa4UmamiHttp implements InterfaceClienteAnalyticsPainel {
     ];
     const intervaloAtual = [{ startDate: params.inicio, endDate: params.fim }];
 
-    const [resultadoUmami, mapaNomes] = await Promise.all([
-      this.consultarUmami(params.inicio, params.fim),
+    const [resultadoUmami, resultadoUmamiArestaCc, mapaNomes] = await Promise.all([
+      this.consultarUmamiSite(
+        this.umamiWebsiteId,
+        params.inicio,
+        params.fim,
+        "umami_web",
+        "arestaclimb.com",
+      ),
+      this.consultarUmamiSite(
+        this.umamiWebsiteIdArestaCc,
+        params.inicio,
+        params.fim,
+        "umami_aresta_cc",
+        "aresta.cc",
+      ),
       this.obterMapaNomesCroquis
         ? this.obterMapaNomesCroquis()
         : Promise.resolve(new Map<string, string>()),
@@ -494,10 +510,15 @@ export class ClienteGa4UmamiHttp implements InterfaceClienteAnalyticsPainel {
         relatorios,
         resultadoLatencia,
         resultadoUmami,
+        resultadoUmamiArestaCc,
         mapaNomes,
       );
 
-      if (resposta.umami_erro === null && resposta.fonte_ga4_indisponivel === null) {
+      if (
+        resposta.umami_erro === null &&
+        resposta.umami_aresta_cc_erro === null &&
+        resposta.fonte_ga4_indisponivel === null
+      ) {
         await this.gravarCache(chaveCache, resposta);
       }
       return resposta;
@@ -512,6 +533,8 @@ export class ClienteGa4UmamiHttp implements InterfaceClienteAnalyticsPainel {
           "Falha ao consultar dados do Google Analytics 4. Detalhes registrados no Sentry.",
         umami_web: resultadoUmami.dados,
         umami_erro: resultadoUmami.erro,
+        umami_aresta_cc: resultadoUmamiArestaCc.dados,
+        umami_aresta_cc_erro: resultadoUmamiArestaCc.erro,
         escaladores_ativos: scorecardNulo(),
         tempo_sessao_segundos: scorecardNulo(),
         eventos_por_sessao: scorecardNulo(),
@@ -775,6 +798,7 @@ export class ClienteGa4UmamiHttp implements InterfaceClienteAnalyticsPainel {
     relatorios: RelatorioGa4[],
     latencia: { pendenteCadastro: boolean; itens: MetricaLatenciaTierPainel[] },
     umami: { dados: ResumoUmamiWebPainel | null; erro: string | null },
+    umamiArestaCc: { dados: ResumoUmamiWebPainel | null; erro: string | null },
     mapaNomes: Map<string, string>,
   ): RespostaAnalyticsPanorama {
     const norm = params.normalizarHistorico;
@@ -846,6 +870,8 @@ export class ClienteGa4UmamiHttp implements InterfaceClienteAnalyticsPainel {
       fonte_ga4_indisponivel: null,
       umami_web: umami.dados,
       umami_erro: umami.erro,
+      umami_aresta_cc: umamiArestaCc.dados,
+      umami_aresta_cc_erro: umamiArestaCc.erro,
       escaladores_ativos: calcularScorecard(ativosAtual, ativosAnt),
       tempo_sessao_segundos: calcularScorecard(tempoAtual, tempoAnt),
       eventos_por_sessao: calcularScorecard(eventosSessaoAtual, eventosSessaoAnt),
@@ -965,11 +991,14 @@ export class ClienteGa4UmamiHttp implements InterfaceClienteAnalyticsPainel {
     };
   }
 
-  private async consultarUmami(
+  private async consultarUmamiSite(
+    websiteId: string | undefined,
     inicio: string,
     fim: string,
+    operacaoSentry: string,
+    rotuloSite: string,
   ): Promise<{ dados: ResumoUmamiWebPainel | null; erro: string | null }> {
-    if (!this.umamiWebsiteId || !this.umamiApiToken) {
+    if (!websiteId || !this.umamiApiToken) {
       return { dados: null, erro: null };
     }
 
@@ -979,7 +1008,7 @@ export class ClienteGa4UmamiHttp implements InterfaceClienteAnalyticsPainel {
       Authorization: `Bearer ${this.umamiApiToken}`,
       Accept: "application/json",
     };
-    const base = `${this.umamiBaseUrl}/api/websites/${encodeURIComponent(this.umamiWebsiteId)}`;
+    const base = `${this.umamiBaseUrl}/api/websites/${encodeURIComponent(websiteId)}`;
 
     try {
       const [resStats, resPaginas, resPaises] = await Promise.all([
@@ -1004,7 +1033,7 @@ export class ClienteGa4UmamiHttp implements InterfaceClienteAnalyticsPainel {
           resPaises.body?.cancel(),
         ]);
         throw new Error(
-          `Umami Web API respondeu status inesperado (${resStats.status}/${resPaginas.status}/${resPaises.status}).`,
+          `Umami Web API (${rotuloSite}) respondeu status inesperado (${resStats.status}/${resPaginas.status}/${resPaises.status}).`,
         );
       }
 
@@ -1034,11 +1063,11 @@ export class ClienteGa4UmamiHttp implements InterfaceClienteAnalyticsPainel {
         erro: null,
       };
     } catch (erro: unknown) {
-      await this.reportarSentry(erro, "umami_web");
+      await this.reportarSentry(erro, operacaoSentry);
       return {
         dados: null,
         erro:
-          "Falha ao consultar métricas do Umami Web. Detalhes registrados no Sentry.",
+          `Falha ao consultar métricas do Umami (${rotuloSite}). Detalhes registrados no Sentry.`,
       };
     }
   }
