@@ -9,6 +9,7 @@ import {
   MAX_FALHAS_CONSECUTIVAS_LOTES_OPEN_METEO,
   TAMANHO_LOTE_OPEN_METEO_PADRAO,
   TIMEOUT_OPEN_METEO_PADRAO_MS,
+  TIMEOUT_PROXY_OPEN_METEO_PADRAO_MS,
 } from "./coletor_previsao_open_meteo.ts";
 import type { CelulaGradeClima } from "./grade_celulas_clima.ts";
 import { GuardaOrcamentoExecucao } from "./registro_fontes_clima.ts";
@@ -861,4 +862,93 @@ Deno.test("coletor_previsao_open_meteo: reporta fallback proxy ao Sentry após b
   assertEquals(sentryOrc.eventos[0].tags?.origem_falha, "orcamento_execucao");
   assertEquals(sentryOrc.eventos[0].extras?.resultado_fallback_direto, "orcamento_esgotado");
   assertEquals(sentryOrc.eventos[0].extras?.duracao_direto_ms, 0);
+});
+
+Deno.test("coletor_previsao_open_meteo: usa timeout reduzido dedicado para o proxy (12 s) preservando 20 s no fallback direto (Issue #51)", async () => {
+  assertEquals(TIMEOUT_PROXY_OPEN_METEO_PADRAO_MS, 12_000);
+  assertEquals(TIMEOUT_OPEN_METEO_PADRAO_MS, 20_000);
+
+  // 1. Sem timeoutProxyMs explícito, registra timeout_proxy_ms=12000 nos extras do Sentry
+  const sentryPadrao = new RelatorSentryFake();
+  const agora = new Date("2027-01-01T10:43:00.000Z");
+  const rPadrao = await coletarPrevisaoOpenMeteo({
+    fonteId: "open_meteo_ukmo",
+    celulas: [CELULAS_GFS[0]],
+    agora,
+    urlBase: "https://direto.local/v1/forecast",
+    urlProxy: "https://proxy.local/proxy/v1/forecast",
+    tokenProxy: "tok",
+    relatorSentry: sentryPadrao,
+    dsnSentry: "https://pub@o1.ingest.sentry.io/999",
+    fetchFn: (input) => {
+      if (String(input).includes("/proxy/")) {
+        return Promise.reject(new DOMException("Signal timed out.", "TimeoutError"));
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            elevation: 900,
+            hourly: {
+              time: ["2027-01-01T10:00"],
+              temperature_2m: [22.0],
+              precipitation: [0.0],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+      );
+    },
+  });
+  assertEquals(rPadrao.status, "ok");
+  assertEquals(rPadrao.usouFallbackDireto, true);
+  assertEquals(sentryPadrao.eventos[0].extras?.timeout_proxy_ms, 12_000);
+
+  // 2. Com timeoutProxyMs curto (60 ms) e timeoutMs amplo (5000 ms), proxy travado aborta rápido e direto responde 200
+  const encerradores: Array<() => void> = [];
+  const servidor = http.createServer((req, res) => {
+    const u = new URL(req.url ?? "/", "http://127.0.0.1");
+    if (u.pathname === "/proxy/v1/forecast") {
+      encerradores.push(() => {
+        if (!res.writableEnded) res.end();
+      });
+      return;
+    }
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(
+      JSON.stringify({
+        elevation: 900,
+        hourly: {
+          time: ["2027-01-01T10:00"],
+          temperature_2m: [21.0],
+          precipitation: [0.0],
+        },
+      }),
+    );
+  });
+  await new Promise<void>((r) => servidor.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${(servidor.address() as { port: number }).port}`;
+
+  try {
+    const sentryCurto = new RelatorSentryFake();
+    const rCurto = await coletarPrevisaoOpenMeteo({
+      fonteId: "open_meteo_ukmo",
+      celulas: [CELULAS_GFS[0]],
+      agora,
+      urlBase: `${base}/direto/v1/forecast`,
+      urlProxy: `${base}/proxy/v1/forecast`,
+      tokenProxy: "tok",
+      timeoutProxyMs: 60,
+      timeoutMs: 5_000,
+      relatorSentry: sentryCurto,
+      dsnSentry: "https://pub@o1.ingest.sentry.io/999",
+    });
+    assertEquals(rCurto.status, "ok");
+    assertEquals(rCurto.usouFallbackDireto, true);
+    assertEquals(sentryCurto.eventos[0].extras?.timeout_proxy_ms, 60);
+    assertEquals(sentryCurto.eventos[0].tags?.origem_falha, "proxy_vm");
+  } finally {
+    for (const encerrar of encerradores) encerrar();
+    servidor.closeAllConnections?.();
+    servidor.close();
+  }
 });

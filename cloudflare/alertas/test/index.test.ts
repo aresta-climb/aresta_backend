@@ -4373,3 +4373,161 @@ Deno.test("ClienteGithubAppHttp: dispararWorkflowDispatch envia POST /dispatches
   assertEquals(resRede.sucesso, false);
   assertEquals(resRede.statusHttp, 0);
 });
+
+Deno.test("alertas-worker: retenta uma vez encaminhamento ao Durable Object em Network connection lost e enriquece contexto em falha definitiva (Issue #143)", async () => {
+  const discordFake = new ClienteDiscordFake();
+  const ntfyFake = new ClienteNtfyFake();
+  const githubFake = new ClienteGithubAppFake();
+  const sentryFake = new ClienteSentryFake();
+  sentryFake.registrarEventoMaisRecenteIssue("88001122", {
+    release: "aresta-backend@1.0.0",
+    level: "error",
+    environment: "producao",
+    tags: [["canal", "producao"]],
+  });
+
+  const envBase: AmbienteAlertas = {
+    ...criarAmbientePadrao(undefined, new ClienteResendFake(), discordFake),
+    CANAL_ALERTAS_ATIVO: "discord",
+    SENTRY_DSN: "https://pub@o1.ingest.sentry.io/1",
+    SENTRY_API_TOKEN: "sntrys_token",
+    ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID: "app-id",
+    ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY: "key",
+    ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID: "123",
+    clienteNtfy: ntfyFake,
+    clienteGithubApp: githubFake,
+    clienteSentry: sentryFake,
+  };
+
+  const corpoWebhook = JSON.stringify({
+    action: "created",
+    data: {
+      issue: {
+        id: "88001122",
+        title: "Erro teste DO",
+        level: "error",
+        web_url: "https://aresta-climb.sentry.io/issues/88001122/",
+        project: { slug: "aresta-backend" },
+      },
+    },
+  });
+  const sig = await assinarHmacSha256Hex(envBase.SENTRY_WEBHOOK_SECRET, corpoWebhook);
+
+  const criarReqWebhook = () =>
+    new Request("https://alertas.arestaclimb.com/webhook/sentry", {
+      method: "POST",
+      headers: { "sentry-hook-signature": sig, "sentry-hook-resource": "issue" },
+      body: corpoWebhook,
+    });
+
+  // 1. Primeira chamada ao stub falha com "Network connection lost." e segunda obtém novo stub e conclui com HTTP 200
+  const nsReal = new NamespaceCoordenadorAlertasFake(
+    (estado) => new CoordenadorAlertasDurableObject(estado, envBase),
+  );
+  let chamadasGet1 = 0;
+  let corposRecebidosDo: string[] = [];
+  const envRetrySucesso: AmbienteAlertas = {
+    ...envBase,
+    COORDENADOR_ALERTAS_DO: {
+      idFromName: (nome: string) => nsReal.idFromName(nome),
+      get: (id: unknown) => {
+        chamadasGet1++;
+        const tentativaAtual = chamadasGet1;
+        return {
+          fetch: async (req: Request) => {
+            corposRecebidosDo.push(await req.clone().text());
+            if (tentativaAtual === 1) {
+              throw new Error("Network connection lost.");
+            }
+            return await nsReal.get(id).fetch(req);
+          },
+        };
+      },
+    },
+  };
+  const resRecuperada = await worker.fetch(criarReqWebhook(), envRetrySucesso);
+  assertEquals(resRecuperada.status, 200);
+  assertEquals(chamadasGet1, 2);
+  assertEquals(corposRecebidosDo.length, 2);
+  assertEquals(corposRecebidosDo[1], corpoWebhook);
+  assertEquals(githubFake.issuesCriadas.length, 1);
+
+  // 2. Erro marcado como retryable=true também aciona a 2ª tentativa limpa
+  let chamadasRetryable = 0;
+  const envRetryable: AmbienteAlertas = {
+    ...envBase,
+    COORDENADOR_ALERTAS_DO: {
+      idFromName: (nome: string) => nome,
+      get: () => ({
+        fetch: () => {
+          chamadasRetryable++;
+          if (chamadasRetryable === 1) {
+            const erro = Object.assign(new Error("Durable Object reset"), { retryable: true });
+            return Promise.reject(erro);
+          }
+          return Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+        },
+      }),
+    },
+  };
+  const resRetryable = await worker.fetch(criarReqWebhook(), envRetryable);
+  assertEquals(resRetryable.status, 200);
+  assertEquals(chamadasRetryable, 2);
+
+  // 3. Falha persistente nas 2 tentativas propaga erro enriquecido com caminho e chaveCoordenacao
+  let chamadasPersistente = 0;
+  const envFalhaPersistente: AmbienteAlertas = {
+    ...envBase,
+    COORDENADOR_ALERTAS_DO: {
+      idFromName: (nome: string) => nome,
+      get: () => ({
+        fetch: () => {
+          chamadasPersistente++;
+          return Promise.reject(new Error("Network connection lost."));
+        },
+      }),
+    },
+  };
+  await assertRejects(
+    () => worker.fetch(criarReqWebhook(), envFalhaPersistente),
+    Error,
+    "Falha ao encaminhar webhook '/webhook/sentry' ao Durable Object 'sentry:88001122' após 2 tentativas: Network connection lost.",
+  );
+  assertEquals(chamadasPersistente, 2);
+
+  // 4. Erro não transitório falha imediatamente na 1ª tentativa (sem retry indevido)
+  let chamadasNaoTransitorio = 0;
+  const envErroLogico: AmbienteAlertas = {
+    ...envBase,
+    COORDENADOR_ALERTAS_DO: {
+      idFromName: (nome: string) => nome,
+      get: () => ({
+        fetch: () => {
+          chamadasNaoTransitorio++;
+          return Promise.reject(new Error("Erro deterministico de schema"));
+        },
+      }),
+    },
+  };
+  await assertRejects(
+    () => worker.fetch(criarReqWebhook(), envErroLogico),
+    Error,
+    "Erro deterministico de schema",
+  );
+  assertEquals(chamadasNaoTransitorio, 1);
+
+  // 5. Erro de leitura do corpo da requisição webhook identifica explicitamente a etapa de leitura
+  const reqCorpoQuebrado = new Request("https://alertas.arestaclimb.com/webhook/sentry", {
+    method: "POST",
+    body: new ReadableStream({
+      start(controller) {
+        controller.error(new Error("Network connection lost."));
+      },
+    }),
+  });
+  await assertRejects(
+    () => worker.fetch(reqCorpoQuebrado, envErroLogico),
+    Error,
+    "Falha ao ler corpo do webhook '/webhook/sentry': Network connection lost.",
+  );
+});
