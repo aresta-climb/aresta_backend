@@ -495,6 +495,93 @@ Deno.test("cliente_ga4_umami: nao cacheia resposta quando Umami ou GA4 falham e 
   assertEquals(chamadasUmami > chamadasAntes, true);
 });
 
+Deno.test("cliente_ga4_umami: faz retry unico em HTTP 5xx transitorio do Umami, evita concorrencia entre os dois sites e inclui detalhe do corpo no Sentry quando persiste", async () => {
+  const relatorSentry = new RelatorSentryFake();
+  let tentativasStatsSite1 = 0;
+  let tentativasStatsSiteCc = 0;
+  let site1Concluido = false;
+  let siteCcIniciouAntesDeSite1Terminar = false;
+
+  const fetchMock: typeof fetch = (input) => {
+    const url = typeof input === "string" ? input : input.toString();
+    if (url === "https://oauth2.googleapis.com/token") {
+      return Promise.resolve(
+        new Response(JSON.stringify({ access_token: "tok-ga4", expires_in: 3600 }), {
+          status: 200,
+        }),
+      );
+    }
+    if (url.includes(":batchRunReports")) {
+      return Promise.resolve(
+        new Response(JSON.stringify({ reports: [{}, {}, {}, {}, {}] }), { status: 200 }),
+      );
+    }
+    if (url.includes("/api/websites/site-1/stats")) {
+      tentativasStatsSite1 += 1;
+      if (tentativasStatsSite1 === 1) {
+        return Promise.resolve(new Response("Database pool timeout", { status: 500 }));
+      }
+      site1Concluido = true;
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({ pageviews: 320, visitors: 120, visits: 150, bounces: 40, totaltime: 8000 }),
+          { status: 200 },
+        ),
+      );
+    }
+    if (url.includes("/api/websites/site-cc/stats")) {
+      if (!site1Concluido) {
+        siteCcIniciouAntesDeSite1Terminar = true;
+      }
+      tentativasStatsSiteCc += 1;
+      return Promise.resolve(new Response("PrismaClientInitializationError", { status: 500 }));
+    }
+    if (url.includes("type=path")) {
+      return Promise.resolve(new Response(JSON.stringify([{ x: "/", y: 100 }]), { status: 200 }));
+    }
+    if (url.includes("type=country")) {
+      return Promise.resolve(new Response(JSON.stringify([{ x: "BR", y: 100 }]), { status: 200 }));
+    }
+    return Promise.resolve(new Response("nao esperado", { status: 404 }));
+  };
+
+  const cliente = new ClienteGa4UmamiHttp({
+    propertyIdGa4: "540204745",
+    oauthFallback: { clientId: "cid", clientSecret: "sec", refreshToken: "rtok" },
+    umamiWebsiteId: "site-1",
+    umamiWebsiteIdArestaCc: "site-cc",
+    umamiApiToken: "umami-tok",
+    provedorToken: new ProvedorTokenGoogle({ fetchFn: fetchMock }),
+    relatorSentry,
+    sentryDsn: "https://k@o1.ingest.sentry.io/1",
+    fetchFn: fetchMock,
+  });
+
+  const res = await cliente.consultarPanorama({
+    inicio: "2026-12-20",
+    fim: "2026-12-26",
+    normalizarHistorico: true,
+    papel: "admin",
+  });
+
+  // site-1 recuperou no retry único (2 tentativas) antes de iniciar site-cc
+  assertEquals(tentativasStatsSite1, 2);
+  assertEquals(siteCcIniciouAntesDeSite1Terminar, false);
+  assertEquals(res.umami_erro, null);
+  assertEquals(res.umami_web?.pageviews, 320);
+
+  // site-cc persistiu em 500 após 2 tentativas -> falha explícita + corpo sanitizado no Sentry
+  assertEquals(tentativasStatsSiteCc, 2);
+  assertEquals(res.umami_aresta_cc, null);
+  assertEquals(res.umami_aresta_cc_erro !== null, true);
+  assertEquals(
+    relatorSentry.eventos.some((e) =>
+      e.mensagem.includes("PrismaClientInitializationError")
+    ),
+    true,
+  );
+});
+
 Deno.test("cliente_ga4_umami: Detalhes por Croqui aplica escopo corrigido (engajamento/ativos e acoes/sessoes) e trata indisponibilidade GA4", async () => {
   const relatorSentry = new RelatorSentryFake();
   let falharGa4 = false;

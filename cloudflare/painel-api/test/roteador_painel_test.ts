@@ -496,6 +496,59 @@ Deno.test("roteador_painel: valida erros de configuracao, metodos 405, payloads 
   assertEquals((await rSaudeSemBanco.json()).banco_supabase, null);
   assertEquals(relatorSentry.eventos.length, 1);
 
+  // Snapshot do banco filtra falhas HTTP e cron históricas fora do intervalo [inicio, fim]
+  supabase.erroForcadoSnapshot = null;
+  supabase.snapshotBanco = {
+    ...supabase.snapshotBanco,
+    falhas_http: [
+      {
+        id: 1,
+        status_code: 500,
+        timed_out: false,
+        error_msg: "Antiga fora da janela",
+        content: null,
+        created: "2026-12-10T03:00:00Z",
+      },
+      {
+        id: 2,
+        status_code: 502,
+        timed_out: false,
+        error_msg: "Recente dentro da janela",
+        content: null,
+        created: "2026-12-25T12:00:00Z",
+      },
+    ],
+    falhas_cron: [
+      {
+        runid: 10,
+        jobid: 1,
+        jobname: "atualizar-dados-dinamicos-10m",
+        status: "failed",
+        return_message: "Falha antiga pre-Vault",
+        start_time: "2026-12-10T03:53:00Z",
+      },
+      {
+        runid: 11,
+        jobid: 1,
+        jobname: "atualizar-dados-dinamicos-10m",
+        status: "failed",
+        return_message: "Falha dentro do periodo",
+        start_time: "2026-12-26T00:05:00Z",
+      },
+    ],
+  };
+  const rSaudeFiltrada = await processarRequisicaoPainel(
+    new Request(
+      `https://painel.arestaclimb.com${ROTA_OBTER_SAUDE_BACKENDS}?inicio=2026-12-25&fim=2026-12-26`,
+      { headers: { Authorization: "Bearer jwt-admin" } },
+    ),
+    env,
+  );
+  assertEquals(rSaudeFiltrada.status, 200);
+  const corpoSaudeFiltrada = await rSaudeFiltrada.json();
+  assertEquals(corpoSaudeFiltrada.banco_supabase.falhas_http.map((f: { id: number }) => f.id), [2]);
+  assertEquals(corpoSaudeFiltrada.banco_supabase.falhas_cron.map((c: { runid: number }) => c.runid), [11]);
+
   // Erros de configuração Fail-Fast (sem Supabase, sem R2, sem Sentry API token) -> 502
   const rSemSupa = await processarRequisicaoPainel(
     new Request(`https://painel.arestaclimb.com${ROTA_OBTER_SESSAO_PAINEL}`, {

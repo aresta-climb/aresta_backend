@@ -651,6 +651,33 @@ function parsearParametrosConteudoEpoch(url: URL): ParametrosConteudoEpochClima 
   };
 }
 
+function timestampDentroDoPeriodo(
+  iso: string,
+  inicioMs: number,
+  fimMs: number,
+): boolean {
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) && ms >= inicioMs && ms <= fimMs;
+}
+
+function filtrarFalhasBancoPorPeriodo(
+  snapshot: EstadoBancoSupabase,
+  inicio: string,
+  fim: string,
+): EstadoBancoSupabase {
+  const inicioMs = Date.parse(`${inicio}T00:00:00Z`);
+  const fimMs = Date.parse(`${fim}T23:59:59.999Z`);
+  return {
+    ...snapshot,
+    falhas_http: snapshot.falhas_http.filter((f) =>
+      timestampDentroDoPeriodo(f.created, inicioMs, fimMs)
+    ),
+    falhas_cron: snapshot.falhas_cron.filter((c) =>
+      timestampDentroDoPeriodo(c.start_time, inicioMs, fimMs)
+    ),
+  };
+}
+
 async function lerCorpoJsonSeguro(req: Request): Promise<unknown | null> {
   try {
     return await req.json();
@@ -869,7 +896,13 @@ export async function processarRequisicaoPainel(
         resumo_alvos: agregarDisponibilidadeAlvos(logsUptime),
         logs_uptime: logsUptime,
         logs_vm_gcp: logsVmGcp,
-        banco_supabase: snapshotBanco,
+        banco_supabase: snapshotBanco
+          ? filtrarFalhasBancoPorPeriodo(
+            snapshotBanco,
+            intervalo.inicio,
+            intervalo.fim,
+          )
+          : null,
       };
       return responderJsonPainel(resposta, 200);
     }
