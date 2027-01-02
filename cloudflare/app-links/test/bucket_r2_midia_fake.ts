@@ -16,7 +16,7 @@ export interface RegistroArmazenadoR2Fake {
 }
 
 /**
- * Fake determinístico em memória do binding Cloudflare R2 (`aresta-serving`)
+ * Fake determinístico em memória do binding Cloudflare R2 (`aresta-perfil`)
  * para testes de upload, listagem paginada por prefixo/cursor lexicográfico,
  * exclusão em lote e falhas de I/O.
  */

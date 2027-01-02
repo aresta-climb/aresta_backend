@@ -45,7 +45,7 @@ Deno.test("servico_midia_perfil_r2: ehRotaMidiaPerfil reconhece apenas rotas aut
 
 Deno.test("servico_midia_perfil_r2: responde preflight OPTIONS com 204 e cabeçalhos CORS", async () => {
   const res = await processarRequisicaoMidiaPerfil(
-    new Request(`https://serving.arestaclimb.com${ROTA_ENVIAR_AVATAR_MIDIA_PERFIL}`, {
+    new Request(`https://perfil.arestaclimb.com${ROTA_ENVIAR_AVATAR_MIDIA_PERFIL}`, {
       method: "OPTIONS",
     }),
     {},
@@ -56,7 +56,7 @@ Deno.test("servico_midia_perfil_r2: responde preflight OPTIONS com 204 e cabeça
 
 Deno.test("servico_midia_perfil_r2: rejeita métodos HTTP inválidos com 405 e Allow apropriado", async () => {
   const resUpload = await processarRequisicaoMidiaPerfil(
-    new Request(`https://serving.arestaclimb.com${ROTA_ENVIAR_AVATAR_MIDIA_PERFIL}`, {
+    new Request(`https://perfil.arestaclimb.com${ROTA_ENVIAR_AVATAR_MIDIA_PERFIL}`, {
       method: "POST",
     }),
     {},
@@ -65,7 +65,7 @@ Deno.test("servico_midia_perfil_r2: rejeita métodos HTTP inválidos com 405 e A
   assertEquals(resUpload.headers.get("Allow"), "PUT, OPTIONS");
 
   const resRemover = await processarRequisicaoMidiaPerfil(
-    new Request(`https://serving.arestaclimb.com${ROTA_REMOVER_MIDIA_PERFIL}`, {
+    new Request(`https://perfil.arestaclimb.com${ROTA_REMOVER_MIDIA_PERFIL}`, {
       method: "PUT",
     }),
     {},
@@ -74,13 +74,13 @@ Deno.test("servico_midia_perfil_r2: rejeita métodos HTTP inválidos com 405 e A
   assertEquals(resRemover.headers.get("Allow"), "DELETE, OPTIONS");
 });
 
-Deno.test("servico_midia_perfil_r2: retorna 503 e reporta ao Sentry quando binding SERVING_BUCKET não está configurado na rota do usuário", async () => {
+Deno.test("servico_midia_perfil_r2: retorna 503 e reporta ao Sentry quando binding PERFIL_BUCKET não está configurado na rota do usuário", async () => {
   const verificador = new VerificadorPerfilSupabaseFake();
   verificador.registrarSessao("jwt-valido", "hv7YWgTBQGyWOX");
   const relatorSentry = new RelatorSentryFake();
 
   const res = await processarRequisicaoMidiaPerfil(
-    new Request(`https://serving.arestaclimb.com${ROTA_ENVIAR_AVATAR_MIDIA_PERFIL}`, {
+    new Request(`https://perfil.arestaclimb.com${ROTA_ENVIAR_AVATAR_MIDIA_PERFIL}`, {
       method: "PUT",
       headers: { Authorization: "Bearer jwt-valido" },
       body: criarBytesWebpTeste(),
@@ -103,21 +103,21 @@ Deno.test("servico_midia_perfil_r2: retorna 401 quando JWT está ausente ou sess
   const verificador = new VerificadorPerfilSupabaseFake();
 
   const resSemAuth = await processarRequisicaoMidiaPerfil(
-    new Request(`https://serving.arestaclimb.com${ROTA_ENVIAR_AVATAR_MIDIA_PERFIL}`, {
+    new Request(`https://perfil.arestaclimb.com${ROTA_ENVIAR_AVATAR_MIDIA_PERFIL}`, {
       method: "PUT",
       body: criarBytesWebpTeste(),
     }),
-    { SERVING_BUCKET: bucket, verificadorPerfil: verificador },
+    { PERFIL_BUCKET: bucket, verificadorPerfil: verificador },
   );
   assertEquals(resSemAuth.status, 401);
 
   const resTokenDesconhecido = await processarRequisicaoMidiaPerfil(
-    new Request(`https://serving.arestaclimb.com${ROTA_ENVIAR_AVATAR_MIDIA_PERFIL}`, {
+    new Request(`https://perfil.arestaclimb.com${ROTA_ENVIAR_AVATAR_MIDIA_PERFIL}`, {
       method: "PUT",
       headers: { Authorization: "Bearer jwt-desconhecido" },
       body: criarBytesWebpTeste(),
     }),
-    { SERVING_BUCKET: bucket, verificadorPerfil: verificador },
+    { PERFIL_BUCKET: bucket, verificadorPerfil: verificador },
   );
   assertEquals(resTokenDesconhecido.status, 401);
 });
@@ -132,22 +132,22 @@ Deno.test("servico_midia_perfil_r2: bloqueia PUT e DELETE do usuário em carênc
   );
 
   const resPut = await processarRequisicaoMidiaPerfil(
-    new Request(`https://serving.arestaclimb.com${ROTA_ENVIAR_AVATAR_MIDIA_PERFIL}`, {
+    new Request(`https://perfil.arestaclimb.com${ROTA_ENVIAR_AVATAR_MIDIA_PERFIL}`, {
       method: "PUT",
       headers: { Authorization: "Bearer jwt-carencia" },
       body: criarBytesWebpTeste(),
     }),
-    { SERVING_BUCKET: bucket, verificadorPerfil: verificador },
+    { PERFIL_BUCKET: bucket, verificadorPerfil: verificador },
   );
   assertEquals(resPut.status, 403);
   assertEquals((await resPut.json()).erro, CODIGO_ERRO_CONTA_EXCLUSAO_AGENDADA);
 
   const resDel = await processarRequisicaoMidiaPerfil(
-    new Request(`https://serving.arestaclimb.com${ROTA_REMOVER_MIDIA_PERFIL}`, {
+    new Request(`https://perfil.arestaclimb.com${ROTA_REMOVER_MIDIA_PERFIL}`, {
       method: "DELETE",
       headers: { Authorization: "Bearer jwt-carencia" },
     }),
-    { SERVING_BUCKET: bucket, verificadorPerfil: verificador },
+    { PERFIL_BUCKET: bucket, verificadorPerfil: verificador },
   );
   assertEquals(resDel.status, 403);
   assertEquals((await resDel.json()).erro, CODIGO_ERRO_CONTA_EXCLUSAO_AGENDADA);
@@ -157,10 +157,10 @@ Deno.test("servico_midia_perfil_r2: rejeita payload vazio, formato não-WebP e a
   const bucket = new BucketR2MidiaFake();
   const verificador = new VerificadorPerfilSupabaseFake();
   verificador.registrarSessao("jwt-tonico", "hv7YWgTBQGyWOX");
-  const env = { SERVING_BUCKET: bucket, verificadorPerfil: verificador };
+  const env = { PERFIL_BUCKET: bucket, verificadorPerfil: verificador };
 
   const resVazio = await processarRequisicaoMidiaPerfil(
-    new Request(`https://serving.arestaclimb.com${ROTA_ENVIAR_AVATAR_MIDIA_PERFIL}`, {
+    new Request(`https://perfil.arestaclimb.com${ROTA_ENVIAR_AVATAR_MIDIA_PERFIL}`, {
       method: "PUT",
       headers: { Authorization: "Bearer jwt-tonico" },
       body: new Uint8Array(0),
@@ -170,7 +170,7 @@ Deno.test("servico_midia_perfil_r2: rejeita payload vazio, formato não-WebP e a
   assertEquals(resVazio.status, 400);
 
   const resNaoWebp = await processarRequisicaoMidiaPerfil(
-    new Request(`https://serving.arestaclimb.com${ROTA_ENVIAR_AVATAR_MIDIA_PERFIL}`, {
+    new Request(`https://perfil.arestaclimb.com${ROTA_ENVIAR_AVATAR_MIDIA_PERFIL}`, {
       method: "PUT",
       headers: { Authorization: "Bearer jwt-tonico" },
       body: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 0, 0, 0, 0, 0]),
@@ -180,7 +180,7 @@ Deno.test("servico_midia_perfil_r2: rejeita payload vazio, formato não-WebP e a
   assertEquals(resNaoWebp.status, 400);
 
   const resHeaderGrande = await processarRequisicaoMidiaPerfil(
-    new Request(`https://serving.arestaclimb.com${ROTA_ENVIAR_AVATAR_MIDIA_PERFIL}`, {
+    new Request(`https://perfil.arestaclimb.com${ROTA_ENVIAR_AVATAR_MIDIA_PERFIL}`, {
       method: "PUT",
       headers: {
         Authorization: "Bearer jwt-tonico",
@@ -193,7 +193,7 @@ Deno.test("servico_midia_perfil_r2: rejeita payload vazio, formato não-WebP e a
   assertEquals(resHeaderGrande.status, 413);
 
   const resCorpoGrande = await processarRequisicaoMidiaPerfil(
-    new Request(`https://serving.arestaclimb.com${ROTA_ENVIAR_AVATAR_MIDIA_PERFIL}`, {
+    new Request(`https://perfil.arestaclimb.com${ROTA_ENVIAR_AVATAR_MIDIA_PERFIL}`, {
       method: "PUT",
       headers: { Authorization: "Bearer jwt-tonico" },
       body: criarBytesWebpTeste(LIMITE_BYTES_AVATAR_WEBP),
@@ -203,19 +203,19 @@ Deno.test("servico_midia_perfil_r2: rejeita payload vazio, formato não-WebP e a
   assertEquals(resCorpoGrande.status, 413);
 });
 
-Deno.test("servico_midia_perfil_r2: grava avatar WebP válido no R2 e retorna URL pública com digest SHA-256", async () => {
+Deno.test("servico_midia_perfil_r2: grava avatar WebP válido no R2 aresta-perfil e retorna URL pública em perfil.arestaclimb.com com digest SHA-256", async () => {
   const bucket = new BucketR2MidiaFake();
   const verificador = new VerificadorPerfilSupabaseFake();
   verificador.registrarSessao("jwt-tonico", "hv7YWgTBQGyWOX");
 
   const webpValido = criarBytesWebpTeste(32);
   const res = await processarRequisicaoMidiaPerfil(
-    new Request(`https://serving.arestaclimb.com${ROTA_ENVIAR_AVATAR_MIDIA_PERFIL}`, {
+    new Request(`https://perfil.arestaclimb.com${ROTA_ENVIAR_AVATAR_MIDIA_PERFIL}`, {
       method: "PUT",
       headers: { Authorization: "Bearer jwt-tonico" },
       body: webpValido,
     }),
-    { SERVING_BUCKET: bucket, verificadorPerfil: verificador },
+    { PERFIL_BUCKET: bucket, verificadorPerfil: verificador },
   );
 
   assertEquals(res.status, 200);
@@ -226,31 +226,31 @@ Deno.test("servico_midia_perfil_r2: grava avatar WebP válido no R2 e retorna UR
   assertMatch(corpo.sha256, /^[0-9a-f]{64}$/);
   assertEquals(
     corpo.avatar_url,
-    `https://serving.arestaclimb.com/perfil/hv7YWgTBQGyWOX/avatar.webp?v=${corpo.sha256}`,
+    `https://perfil.arestaclimb.com/hv7YWgTBQGyWOX/avatar.webp?v=${corpo.sha256}`,
   );
   assertEquals(
-    bucket.obterRegistro("perfil/hv7YWgTBQGyWOX/avatar.webp")?.httpMetadata?.contentType,
+    bucket.obterRegistro("hv7YWgTBQGyWOX/avatar.webp")?.httpMetadata?.contentType,
     "image/webp",
   );
 });
 
-Deno.test("servico_midia_perfil_r2: DELETE do usuário pagina R2 removendo pasta inteira e preservando outros perfis", async () => {
+Deno.test("servico_midia_perfil_r2: DELETE do usuário pagina R2 removendo pasta inteira sob {autor_id}/ e preservando outros perfis", async () => {
   const bucket = new BucketR2MidiaFake();
   bucket.tamanhoPaginaListagem = 2;
-  await bucket.put("perfil/hv7YWgTBQGyWOX/a.webp", criarBytesWebpTeste());
-  await bucket.put("perfil/hv7YWgTBQGyWOX/b.webp", criarBytesWebpTeste());
-  await bucket.put("perfil/hv7YWgTBQGyWOX/c.webp", criarBytesWebpTeste());
-  await bucket.put("perfil/OUTRO123456789/avatar.webp", criarBytesWebpTeste());
+  await bucket.put("hv7YWgTBQGyWOX/a.webp", criarBytesWebpTeste());
+  await bucket.put("hv7YWgTBQGyWOX/b.webp", criarBytesWebpTeste());
+  await bucket.put("hv7YWgTBQGyWOX/c.webp", criarBytesWebpTeste());
+  await bucket.put("OUTRO123456789/avatar.webp", criarBytesWebpTeste());
 
   const verificador = new VerificadorPerfilSupabaseFake();
   verificador.registrarSessao("jwt-tonico", "hv7YWgTBQGyWOX");
 
   const res = await processarRequisicaoMidiaPerfil(
-    new Request(`https://serving.arestaclimb.com${ROTA_REMOVER_MIDIA_PERFIL}`, {
+    new Request(`https://perfil.arestaclimb.com${ROTA_REMOVER_MIDIA_PERFIL}`, {
       method: "DELETE",
       headers: { Authorization: "Bearer jwt-tonico" },
     }),
-    { SERVING_BUCKET: bucket, verificadorPerfil: verificador },
+    { PERFIL_BUCKET: bucket, verificadorPerfil: verificador },
   );
 
   assertEquals(res.status, 200);
@@ -258,15 +258,15 @@ Deno.test("servico_midia_perfil_r2: DELETE do usuário pagina R2 removendo pasta
     autor_id_publico: "hv7YWgTBQGyWOX",
     arquivos_removidos: 3,
   });
-  assertEquals((await bucket.list({ prefix: "perfil/hv7YWgTBQGyWOX/" })).objects.length, 0);
-  assertEquals((await bucket.list({ prefix: "perfil/OUTRO123456789/" })).objects.length, 1);
+  assertEquals((await bucket.list({ prefix: "hv7YWgTBQGyWOX/" })).objects.length, 0);
+  assertEquals((await bucket.list({ prefix: "OUTRO123456789/" })).objects.length, 1);
 
   const resVazio = await processarRequisicaoMidiaPerfil(
-    new Request(`https://serving.arestaclimb.com${ROTA_REMOVER_MIDIA_PERFIL}`, {
+    new Request(`https://perfil.arestaclimb.com${ROTA_REMOVER_MIDIA_PERFIL}`, {
       method: "DELETE",
       headers: { Authorization: "Bearer jwt-tonico" },
     }),
-    { SERVING_BUCKET: bucket, verificadorPerfil: verificador },
+    { PERFIL_BUCKET: bucket, verificadorPerfil: verificador },
   );
   assertEquals((await resVazio.json()).arquivos_removidos, 0);
 });
@@ -279,12 +279,12 @@ Deno.test("servico_midia_perfil_r2: retorna 502 e relata ao Sentry quando bucket
   const relatorSentry = new RelatorSentryFake();
 
   const res = await processarRequisicaoMidiaPerfil(
-    new Request(`https://serving.arestaclimb.com${ROTA_REMOVER_MIDIA_PERFIL}`, {
+    new Request(`https://perfil.arestaclimb.com${ROTA_REMOVER_MIDIA_PERFIL}`, {
       method: "DELETE",
       headers: { Authorization: "Bearer jwt-tonico" },
     }),
     {
-      SERVING_BUCKET: bucket,
+      PERFIL_BUCKET: bucket,
       verificadorPerfil: verificador,
       SENTRY_DSN: "https://public@sentry.example.com/1",
       relatorSentry,
@@ -364,12 +364,12 @@ Deno.test("VerificadorPerfilSupabaseHttp: distingue ativo, exclusao_agendada e n
     });
 
     const resViaHttp = await processarRequisicaoMidiaPerfil(
-      new Request(`https://serving.arestaclimb.com${ROTA_REMOVER_MIDIA_PERFIL}`, {
+      new Request(`https://perfil.arestaclimb.com${ROTA_REMOVER_MIDIA_PERFIL}`, {
         method: "DELETE",
         headers: { Authorization: "Bearer jwt-ok" },
       }),
       {
-        SERVING_BUCKET: new BucketR2MidiaFake(),
+        PERFIL_BUCKET: new BucketR2MidiaFake(),
         SUPABASE_URL: baseUrl,
         SUPABASE_PUBLISHABLE_KEY: "sb_publishable_teste",
       },
@@ -399,13 +399,13 @@ Deno.test("VerificadorPerfilSupabaseHttp: propaga 5xx do PostgREST como 502 com 
 
     const relatorSentry = new RelatorSentryFake();
     const res = await processarRequisicaoMidiaPerfil(
-      new Request(`https://serving.arestaclimb.com${ROTA_ENVIAR_AVATAR_MIDIA_PERFIL}`, {
+      new Request(`https://perfil.arestaclimb.com${ROTA_ENVIAR_AVATAR_MIDIA_PERFIL}`, {
         method: "PUT",
         headers: { Authorization: "Bearer jwt-503" },
         body: criarBytesWebpTeste(),
       }),
       {
-        SERVING_BUCKET: new BucketR2MidiaFake(),
+        PERFIL_BUCKET: new BucketR2MidiaFake(),
         SUPABASE_URL: baseUrl,
         SUPABASE_PUBLISHABLE_KEY: "sb_publishable_teste",
         SENTRY_DSN: "https://public@sentry.example.com/1",

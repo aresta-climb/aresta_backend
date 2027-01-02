@@ -6,7 +6,7 @@
 // Processa contas com carência de exclusão vencida (`exclusao_agendada_em <= now()`):
 // 1. Autentica `service_role` via comparação SHA-256 em tempo constante.
 // 2. Valida Fail-Fast os segredos obrigatórios (`SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`,
-//    `R2_SERVING_ACCOUNT_ID`, `R2_SERVING_ACCESS_KEY_ID`, `R2_SERVING_SECRET_ACCESS_KEY` e
+//    `R2_PERFIL_ACCOUNT_ID`, `R2_PERFIL_ACCESS_KEY_ID`, `R2_PERFIL_SECRET_ACCESS_KEY` e
 //    `RESEND_API_KEY`).
 // 3. Em `{"dry_run": true}`, executa auditoria somente-leitura (`modo: "saude"`) do bucket R2
 //    via S3 SigV4 (`ListObjectsV2 max-keys=1`), colunas de `public.perfis`, catálogo OpenAPI
@@ -36,7 +36,7 @@ import {
   type InterfaceClienteExclusoesSupabase,
 } from "./cliente_exclusoes_supabase.ts";
 import {
-  BUCKET_SERVING_PADRAO,
+  BUCKET_PERFIL_PADRAO,
   ClienteMidiaR2SigV4,
   type InterfaceClienteMidiaR2,
 } from "./cliente_midia_r2_sigv4.ts";
@@ -62,7 +62,7 @@ export interface OpcoesManipuladorProcessarExclusoes {
   relogio?: () => Date;
   agoraMs?: () => number;
   limiteExecucaoMs?: number;
-  urlEndpointR2Serving?: string;
+  urlEndpointR2Perfil?: string;
   urlApiResend?: string;
   fetchFn?: typeof fetch;
 }
@@ -200,14 +200,14 @@ export function criarManipuladorProcessarExclusoes(
       );
     }
 
-    const r2AccountId = (obterEnv("R2_SERVING_ACCOUNT_ID") ?? "").trim();
-    const r2AccessKeyId = (obterEnv("R2_SERVING_ACCESS_KEY_ID") ?? "").trim();
-    const r2SecretAccessKey = (obterEnv("R2_SERVING_SECRET_ACCESS_KEY") ?? "").trim();
-    const r2Bucket = (obterEnv("R2_BUCKET_SERVING") ?? "").trim() || BUCKET_SERVING_PADRAO;
+    const r2AccountId = (obterEnv("R2_PERFIL_ACCOUNT_ID") ?? "").trim();
+    const r2AccessKeyId = (obterEnv("R2_PERFIL_ACCESS_KEY_ID") ?? "").trim();
+    const r2SecretAccessKey = (obterEnv("R2_PERFIL_SECRET_ACCESS_KEY") ?? "").trim();
+    const r2Bucket = (obterEnv("R2_BUCKET_PERFIL") ?? "").trim() || BUCKET_PERFIL_PADRAO;
     const chaveResend = (obterEnv("RESEND_API_KEY") ?? "").trim();
     if (!r2AccountId || !r2AccessKeyId || !r2SecretAccessKey || !chaveResend) {
       const erroSegredos = new Error(
-        "Segredos obrigatórios ausentes ou inválidos (R2_SERVING_ACCOUNT_ID, R2_SERVING_ACCESS_KEY_ID, R2_SERVING_SECRET_ACCESS_KEY e RESEND_API_KEY).",
+        "Segredos obrigatórios ausentes ou inválidos (R2_PERFIL_ACCOUNT_ID, R2_PERFIL_ACCESS_KEY_ID, R2_PERFIL_SECRET_ACCESS_KEY e RESEND_API_KEY).",
       );
       await relatarErroSentry(
         erroSegredos,
@@ -244,7 +244,7 @@ export function criarManipuladorProcessarExclusoes(
         secretAccessKey: r2SecretAccessKey,
         bucket: r2Bucket,
         urlEndpointSobrescrita:
-          opcoes.urlEndpointR2Serving ?? obterEnv("R2_SERVING_ENDPOINT_URL"),
+          opcoes.urlEndpointR2Perfil ?? obterEnv("R2_PERFIL_ENDPOINT_URL"),
         relogio,
         fetchFn: opcoes.fetchFn,
       });

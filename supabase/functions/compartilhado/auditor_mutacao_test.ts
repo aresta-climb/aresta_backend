@@ -163,6 +163,7 @@ Deno.test("auditor_mutacao: resolverAlvosModificados inclui arquivos modificados
     "supabase/functions/compartilhado/novo_modulo_test.ts",
     "cloudflare/alertas/test/classificador_ambiente_sentry.test.ts",
     "gcp/vm-servicos/monitor_saude_test.ts",
+    "scripts/migracoes/migrar_midia_perfil_r2_test.ts",
   ]);
   const alvos = resolverAlvosModificados(
     [
@@ -174,6 +175,7 @@ Deno.test("auditor_mutacao: resolverAlvosModificados inclui arquivos modificados
       "cloudflare/alertas/worker-configuration.d.ts", // ignorar d.ts
       "aresta_api/src/contrato.ts", // ignorar submódulo
       "gcp/vm-servicos/monitor_saude.ts",
+      "scripts/migracoes/migrar_midia_perfil_r2.ts",
       "README.md",
     ],
     (caminho) => arquivosExistentes.has(caminho),
@@ -185,6 +187,7 @@ Deno.test("auditor_mutacao: resolverAlvosModificados inclui arquivos modificados
       "supabase/functions/compartilhado/novo_modulo.ts",
       "cloudflare/alertas/src/classificador_ambiente_sentry.ts",
       "gcp/vm-servicos/monitor_saude.ts",
+      "scripts/migracoes/migrar_midia_perfil_r2.ts",
     ],
   );
   assertEquals(

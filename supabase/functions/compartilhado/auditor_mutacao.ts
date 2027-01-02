@@ -364,7 +364,8 @@ export function resolverAlvosModificados(
     } else if (
       caminho.startsWith("supabase/functions/") ||
       caminho.startsWith("gcp/vm-servicos/") ||
-      caminho.startsWith("scripts/datalake/")
+      caminho.startsWith("scripts/datalake/") ||
+      caminho.startsWith("scripts/migracoes/")
     ) {
       candidatosTeste.push(caminho.replace(/\.ts$/, "_test.ts"));
     }

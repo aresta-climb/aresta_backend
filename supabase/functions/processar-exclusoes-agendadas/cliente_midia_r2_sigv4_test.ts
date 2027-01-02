@@ -51,10 +51,10 @@ Deno.test("analisarRespostaListObjectsV2Xml: decodifica entidades XML, paginaç�
 <ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
   <IsTruncated>true</IsTruncated>
   <NextContinuationToken>tok&amp;1</NextContinuationToken>
-  <Contents><Key>perfil/hv7YWgTBQGyWOX/a&amp;b&lt;c&gt;&quot;d&apos;.webp</Key></Contents>
+  <Contents><Key>hv7YWgTBQGyWOX/a&amp;b&lt;c&gt;&quot;d&apos;.webp</Key></Contents>
 </ListBucketResult>`;
   assertEquals(analisarRespostaListObjectsV2Xml(xmlPaginado), {
-    chaves: [`perfil/hv7YWgTBQGyWOX/a&b<c>"d'.webp`],
+    chaves: [`hv7YWgTBQGyWOX/a&b<c>"d'.webp`],
     truncado: true,
     proximoToken: "tok&1",
   });
@@ -74,12 +74,11 @@ Deno.test("analisarRespostaListObjectsV2Xml: decodifica entidades XML, paginaç�
   );
 });
 
-Deno.test("ClienteMidiaR2SigV4: pagina ListObjectsV2 e remove objetos com assinatura AWS SigV4 via servidor HTTP local real", async () => {
+Deno.test("ClienteMidiaR2SigV4: pagina ListObjectsV2 e remove objetos em aresta-perfil com assinatura AWS SigV4 via servidor HTTP local real", async () => {
   const objetos = new Set<string>([
-    "perfil/hv7YWgTBQGyWOX/avatar.webp",
-    "perfil/hv7YWgTBQGyWOX/extra.webp",
-    "perfil/OUTRO123456789/avatar.webp",
-    "v4/indice.binarypb",
+    "hv7YWgTBQGyWOX/avatar.webp",
+    "hv7YWgTBQGyWOX/extra.webp",
+    "OUTRO123456789/avatar.webp",
   ]);
   const requisicoesRecebidas: Array<{
     metodo: string;
@@ -111,7 +110,7 @@ Deno.test("ClienteMidiaR2SigV4: pagina ListObjectsV2 e remove objetos com assina
         return new Response("Assinatura ausente", { status: 403 });
       }
 
-      if (req.method === "GET" && url.pathname === "/aresta-serving") {
+      if (req.method === "GET" && url.pathname === "/aresta-perfil") {
         const prefixo = url.searchParams.get("prefix") ?? "";
         const maxKeys = Number(url.searchParams.get("max-keys") ?? "1000");
         const token = url.searchParams.get("continuation-token");
@@ -146,9 +145,9 @@ Deno.test("ClienteMidiaR2SigV4: pagina ListObjectsV2 e remove objetos com assina
         );
       }
 
-      if (req.method === "DELETE" && url.pathname.startsWith("/aresta-serving/")) {
+      if (req.method === "DELETE" && url.pathname.startsWith("/aresta-perfil/")) {
         const chave = decodeURIComponent(
-          url.pathname.slice("/aresta-serving/".length),
+          url.pathname.slice("/aresta-perfil/".length),
         );
         const existia = objetos.delete(chave);
         return new Response(null, { status: existia ? 204 : 404 });
@@ -175,16 +174,16 @@ Deno.test("ClienteMidiaR2SigV4: pagina ListObjectsV2 e remove objetos com assina
     });
 
     await cliente.verificarSaude();
+    assertEquals(requisicoesRecebidas[0].query, "?list-type=2&max-keys=1");
 
     const resultado = await cliente.removerMidiaPerfil("hv7YWgTBQGyWOX");
     assertEquals(resultado, {
       autor_id_publico: "hv7YWgTBQGyWOX",
       arquivos_removidos: 2,
     });
-    assertEquals(objetos.has("perfil/hv7YWgTBQGyWOX/avatar.webp"), false);
-    assertEquals(objetos.has("perfil/hv7YWgTBQGyWOX/extra.webp"), false);
-    assertEquals(objetos.has("perfil/OUTRO123456789/avatar.webp"), true);
-    assertEquals(objetos.has("v4/indice.binarypb"), true);
+    assertEquals(objetos.has("hv7YWgTBQGyWOX/avatar.webp"), false);
+    assertEquals(objetos.has("hv7YWgTBQGyWOX/extra.webp"), false);
+    assertEquals(objetos.has("OUTRO123456789/avatar.webp"), true);
 
     for (const r of requisicoesRecebidas) {
       assertMatch(
@@ -206,7 +205,7 @@ Deno.test("ClienteMidiaR2SigV4: pagina ListObjectsV2 e remove objetos com assina
   }
 });
 
-Deno.test("ClienteMidiaR2SigV4: usa endpoint padrão da Cloudflare, aceita 404 em DeleteObject, bloqueia chave fora do prefixo e propaga falhas HTTP", async () => {
+Deno.test("ClienteMidiaR2SigV4: usa endpoint padrão da Cloudflare em aresta-perfil, aceita 404 em DeleteObject, bloqueia chave fora do prefixo e propaga falhas HTTP", async () => {
   const urlsCapturadas: string[] = [];
   const clientePadrao = new ClienteMidiaR2SigV4({
     accountId: "acc123",
@@ -217,7 +216,7 @@ Deno.test("ClienteMidiaR2SigV4: usa endpoint padrão da Cloudflare, aceita 404 e
       if (init?.method === "GET") {
         return Promise.resolve(
           new Response(
-            "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>perfil/hv7YWgTBQGyWOX/sumiu.webp</Key></Contents></ListBucketResult>",
+            "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>hv7YWgTBQGyWOX/sumiu.webp</Key></Contents></ListBucketResult>",
             { status: 200 },
           ),
         );
@@ -230,14 +229,14 @@ Deno.test("ClienteMidiaR2SigV4: usa endpoint padrão da Cloudflare, aceita 404 e
   assertEquals(res404.arquivos_removidos, 1);
   assertEquals(
     urlsCapturadas[0],
-    "https://acc123.r2.cloudflarestorage.com/aresta-serving?list-type=2&prefix=perfil%2Fhv7YWgTBQGyWOX%2F",
+    "https://acc123.r2.cloudflarestorage.com/aresta-perfil?list-type=2&prefix=hv7YWgTBQGyWOX%2F",
   );
   assertEquals(
     urlsCapturadas[1],
-    "https://acc123.r2.cloudflarestorage.com/aresta-serving/perfil/hv7YWgTBQGyWOX/sumiu.webp",
+    "https://acc123.r2.cloudflarestorage.com/aresta-perfil/hv7YWgTBQGyWOX/sumiu.webp",
   );
 
-  // Defesa em profundidade: bloqueia chave fora do prefixo `perfil/{id}/`
+  // Defesa em profundidade: bloqueia chave fora do prefixo `{autor_id_publico}/`
   const clienteChaveFora = new ClienteMidiaR2SigV4({
     accountId: "acc123",
     accessKeyId: "ak",
@@ -245,7 +244,7 @@ Deno.test("ClienteMidiaR2SigV4: usa endpoint padrão da Cloudflare, aceita 404 e
     fetchFn: () =>
       Promise.resolve(
         new Response(
-          "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>v4/indice.binarypb</Key></Contents></ListBucketResult>",
+          "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>OUTRO123456789/avatar.webp</Key></Contents></ListBucketResult>",
           { status: 200 },
         ),
       ),
@@ -256,7 +255,7 @@ Deno.test("ClienteMidiaR2SigV4: usa endpoint padrão da Cloudflare, aceita 404 e
     "fora do prefixo autorizado",
   );
 
-  // Erro HTTP em ListObjectsV2
+  // Erro HTTP em ListObjectsV2 (sem prefixo na raiz durante verificarSaude e com prefixo em removerMidiaPerfil)
   const clienteErroList = new ClienteMidiaR2SigV4({
     accountId: "acc123",
     accessKeyId: "ak",
@@ -264,6 +263,11 @@ Deno.test("ClienteMidiaR2SigV4: usa endpoint padrão da Cloudflare, aceita 404 e
     fetchFn: () => Promise.resolve(new Response("AccessDenied", { status: 403 })),
   });
   await assertRejects(() => clienteErroList.verificarSaude(), Error, "HTTP 403");
+  await assertRejects(
+    () => clienteErroList.removerMidiaPerfil("hv7YWgTBQGyWOX"),
+    Error,
+    "HTTP 403",
+  );
 
   // Erro HTTP em DeleteObject
   const clienteErroDel = new ClienteMidiaR2SigV4({
@@ -274,7 +278,7 @@ Deno.test("ClienteMidiaR2SigV4: usa endpoint padrão da Cloudflare, aceita 404 e
       if (init?.method === "GET") {
         return Promise.resolve(
           new Response(
-            "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>perfil/hv7YWgTBQGyWOX/a.webp</Key></Contents></ListBucketResult>",
+            "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>hv7YWgTBQGyWOX/a.webp</Key></Contents></ListBucketResult>",
             { status: 200 },
           ),
         );

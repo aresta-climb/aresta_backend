@@ -17,8 +17,8 @@
   ],
   "r2_buckets": [
     {
-      "binding": "SERVING_BUCKET",
-      "bucket_name": "aresta-serving"
+      "binding": "PERFIL_BUCKET",
+      "bucket_name": "aresta-perfil"
     }
   ],
   "vars": {
@@ -83,7 +83,11 @@
       "zone_name": "arestaclimb.com"
     },
     {
-      "pattern": "serving.arestaclimb.com/api/v1/perfil/midia*",
+      "pattern": "perfil.arestaclimb.com/robots.txt",
+      "zone_name": "arestaclimb.com"
+    },
+    {
+      "pattern": "perfil.arestaclimb.com/api/v1/perfil/midia*",
       "zone_name": "arestaclimb.com"
     },
     {

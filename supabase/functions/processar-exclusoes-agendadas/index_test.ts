@@ -26,9 +26,9 @@ function criarEnvPadrao(
   const mapa: Record<string, string | undefined> = {
     SUPABASE_URL: "https://teste.supabase.co",
     SUPABASE_SERVICE_ROLE_KEY: CHAVE_SERVICE_ROLE,
-    R2_SERVING_ACCOUNT_ID: "conta-r2-serving-teste",
-    R2_SERVING_ACCESS_KEY_ID: "ak-r2-serving-teste",
-    R2_SERVING_SECRET_ACCESS_KEY: "sk-r2-serving-secreta-teste",
+    R2_PERFIL_ACCOUNT_ID: "conta-r2-perfil-teste",
+    R2_PERFIL_ACCESS_KEY_ID: "ak-r2-perfil-teste",
+    R2_PERFIL_SECRET_ACCESS_KEY: "sk-r2-perfil-secreta-teste",
     RESEND_API_KEY: "re_chave_dedicada_teste",
     SENTRY_DSN: DSN_SENTRY_TESTE,
     ...sobrescritas,
@@ -118,23 +118,23 @@ Deno.test("processar-exclusoes-agendadas: rejeita JSON malformado, array JSON ou
   );
 });
 
-Deno.test("processar-exclusoes-agendadas: falha em Fail-Fast (HTTP 500 + Sentry) quando credenciais R2 S3 ou RESEND_API_KEY faltam", async () => {
+Deno.test("processar-exclusoes-agendadas: falha em Fail-Fast (HTTP 500 + Sentry) quando credenciais R2_PERFIL_* ou RESEND_API_KEY faltam", async () => {
   const relatorSentry = new RelatorSentryFake();
 
   const resSemAccount = await criarManipuladorProcessarExclusoes({
-    obterVariavelAmbiente: criarEnvPadrao({ R2_SERVING_ACCOUNT_ID: undefined }),
+    obterVariavelAmbiente: criarEnvPadrao({ R2_PERFIL_ACCOUNT_ID: undefined }),
     relatorSentry,
   })(criarRequisicaoAutorizada());
   assertEquals(resSemAccount.status, 500);
 
   const resSemAccessKey = await criarManipuladorProcessarExclusoes({
-    obterVariavelAmbiente: criarEnvPadrao({ R2_SERVING_ACCESS_KEY_ID: "   " }),
+    obterVariavelAmbiente: criarEnvPadrao({ R2_PERFIL_ACCESS_KEY_ID: "   " }),
     relatorSentry,
   })(criarRequisicaoAutorizada());
   assertEquals(resSemAccessKey.status, 500);
 
   const resSemSecretKey = await criarManipuladorProcessarExclusoes({
-    obterVariavelAmbiente: criarEnvPadrao({ R2_SERVING_SECRET_ACCESS_KEY: undefined }),
+    obterVariavelAmbiente: criarEnvPadrao({ R2_PERFIL_SECRET_ACCESS_KEY: undefined }),
     relatorSentry,
   })(criarRequisicaoAutorizada());
   assertEquals(resSemSecretKey.status, 500);
@@ -538,7 +538,7 @@ Deno.test("processar-exclusoes-agendadas: reporta HTTP 500 e Crons error quando 
   assertEquals(relatorCrons.checkIns.map((c) => c.status), ["in_progress", "error"]);
 });
 
-Deno.test("processar-exclusoes-agendadas: instancia clientes HTTP/SigV4 padrão usando R2_SERVING_ENDPOINT_URL e RESEND_API_URL do ambiente", async () => {
+Deno.test("processar-exclusoes-agendadas: instancia clientes HTTP/SigV4 padrão usando R2_PERFIL_ENDPOINT_URL e RESEND_API_URL do ambiente", async () => {
   const ac = new AbortController();
   const servidor = Deno.serve(
     { port: 0, hostname: "127.0.0.1", signal: ac.signal, onListen: () => {} },
@@ -546,7 +546,7 @@ Deno.test("processar-exclusoes-agendadas: instancia clientes HTTP/SigV4 padrão 
       const url = new URL(req.url);
       if (
         req.method === "GET" &&
-        url.pathname === "/aresta-serving" &&
+        url.pathname === "/aresta-perfil" &&
         url.searchParams.get("list-type") === "2"
       ) {
         return new Response(
@@ -588,7 +588,7 @@ Deno.test("processar-exclusoes-agendadas: instancia clientes HTTP/SigV4 padrão 
     const manipulador = criarManipuladorProcessarExclusoes({
       obterVariavelAmbiente: criarEnvPadrao({
         SUPABASE_URL: baseLocal,
-        R2_SERVING_ENDPOINT_URL: baseLocal,
+        R2_PERFIL_ENDPOINT_URL: baseLocal,
         RESEND_API_URL: `${baseLocal}/emails`,
       }),
       relatorSentry: new RelatorSentryFake(),
