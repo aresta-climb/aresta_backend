@@ -7,6 +7,7 @@ import {
   ResumoEntidadeLink,
   SubentidadeVitrine,
 } from "../../../aresta_api/openapi/generated/ts/app_links.ts";
+import { TotaisCroquiIndice } from "./cliente_serving_cdn.ts";
 import { construirSlugCanonicoEntidade } from "./slug_vitrine.ts";
 
 /**
@@ -60,7 +61,7 @@ interface LinhaSubentidadeQuery {
   grupo_nome: string | null;
 }
 
-interface LinhaCroquiAgregadoQuery {
+interface LinhaCroquiVitrineQuery {
   croqui_uid: string;
   id_slug: string;
   nome: string;
@@ -69,18 +70,20 @@ interface LinhaCroquiAgregadoQuery {
   latitude_e7: number | null;
   longitude_e7: number | null;
   url_google_maps: string | null;
-  total_setores: number | null;
-  total_escaladas: number | null;
 }
 
-interface LinhaBuscaGlobalQuery {
-  uid: string;
+interface LinhaCroquiIndiceQuery {
   croqui_uid: string;
-  tipo: "croqui" | "grupo" | "setor" | "escalada";
   nome: string;
-  croqui_nome: string;
   cidade: string | null;
   estado: string | null;
+}
+
+interface LinhaEntidadeIndiceQuery {
+  uid: string;
+  croqui_uid: string;
+  tipo: "grupo" | "setor" | "escalada";
+  nome: string;
   escalada_grau: string | null;
   escalada_tipo: string | null;
 }
@@ -199,40 +202,29 @@ SELECT
   TRIM(c.estado) AS estado,
   c.latitude_e7 AS latitude_e7,
   c.longitude_e7 AS longitude_e7,
-  TRIM(c.url_google_maps) AS url_google_maps,
-  SUM(CASE WHEN e.tipo = 'setor' THEN 1 ELSE 0 END) AS total_setores,
-  SUM(CASE WHEN e.tipo = 'escalada' THEN 1 ELSE 0 END) AS total_escaladas
+  TRIM(c.url_google_maps) AS url_google_maps
 FROM catalogo_croquis c
-LEFT JOIN catalogo_aresta e ON e.croqui_uid = c.croqui_uid
-GROUP BY c.croqui_uid
 ORDER BY COALESCE(NULLIF(TRIM(c.estado), ''), 'ZZ'), TRIM(c.nome) COLLATE NOCASE
 `.trim();
 
-const SQL_LISTAR_ITENS_BUSCA_E_SITEMAP = `
+const SQL_LISTAR_CROQUIS_PARA_INDICE = `
 SELECT
-  c.croqui_uid AS uid,
   c.croqui_uid AS croqui_uid,
-  'croqui' AS tipo,
   TRIM(c.nome) AS nome,
-  TRIM(c.nome) AS croqui_nome,
   TRIM(c.cidade) AS cidade,
-  TRIM(c.estado) AS estado,
-  NULL AS escalada_grau,
-  NULL AS escalada_tipo
+  TRIM(c.estado) AS estado
 FROM catalogo_croquis c
-UNION ALL
+`.trim();
+
+const SQL_LISTAR_ENTIDADES_PARA_INDICE = `
 SELECT
   e.uid AS uid,
-  c.croqui_uid AS croqui_uid,
+  e.croqui_uid AS croqui_uid,
   e.tipo AS tipo,
   TRIM(e.nome) AS nome,
-  TRIM(c.nome) AS croqui_nome,
-  TRIM(c.cidade) AS cidade,
-  TRIM(c.estado) AS estado,
   TRIM(e.escalada_grau) AS escalada_grau,
   TRIM(e.escalada_tipo) AS escalada_tipo
 FROM catalogo_aresta e
-JOIN catalogo_croquis c ON c.croqui_uid = e.croqui_uid
 WHERE e.tipo IN ('grupo', 'setor', 'escalada')
 `.trim();
 
@@ -327,14 +319,15 @@ export async function resolverEntidadePorUid(
 }
 
 /**
- * Lista todos os croquis com suas coordenadas e totais de setores/escaladas para `/croquis`.
+ * Lista todos os croquis lendo apenas `catalogo_croquis` (sem agregação em `catalogo_aresta`),
+ * com totais zerados para posterior enriquecimento com os pré-computados de `v4/indice.binarypb`.
  */
 export async function listarCroquisVitrine(
   db: BancoD1
 ): Promise<ResumoCroquiVitrine[]> {
   const resultado = await db
     .prepare(SQL_LISTAR_CROQUIS_VITRINE)
-    .all<LinhaCroquiAgregadoQuery>();
+    .all<LinhaCroquiVitrineQuery>();
 
   return resultado.results.map((c) => ({
     croqui_uid: c.croqui_uid,
@@ -345,43 +338,93 @@ export async function listarCroquisVitrine(
     latitude_e7: c.latitude_e7 ?? null,
     longitude_e7: c.longitude_e7 ?? null,
     url_google_maps: c.url_google_maps || null,
-    total_setores: Number(c.total_setores ?? 0),
-    total_escaladas: Number(c.total_escaladas ?? 0),
+    total_setores: 0,
+    total_escaladas: 0,
   }));
 }
 
 /**
+ * Injeta os totais pré-computados de setores e escaladas extraídos de `v4/indice.binarypb`
+ * sobre a lista de croquis retornada do D1.
+ */
+export function aplicarTotaisIndiceCroquis(
+  croquis: ResumoCroquiVitrine[],
+  mapaTotaisPorCroquiUid: ReadonlyMap<string, TotaisCroquiIndice>
+): ResumoCroquiVitrine[] {
+  return croquis.map((croqui) => {
+    const totais = mapaTotaisPorCroquiUid.get(croqui.croqui_uid);
+    return {
+      ...croqui,
+      total_setores: totais?.totalSetores ?? 0,
+      total_escaladas: totais?.totalEscaladas ?? 0,
+    };
+  });
+}
+
+/**
  * Lista todos os croquis, grupos, setores e escaladas pré-formatados com `slug` canônico
- * e `croqui_uid` para alimentar `/croquis/sitemap.xml`.
+ * e `croqui_uid` para alimentar sub-sitemaps e `/croquis/busca.json`, usando duas leituras
+ * paralelas e join em memória para cortar pela metade as `rows_read` no D1.
  */
 export async function listarItensSitemap(
   db: BancoD1
 ): Promise<ItemSitemapVitrine[]> {
-  const resultado = await db
-    .prepare(SQL_LISTAR_ITENS_BUSCA_E_SITEMAP)
-    .all<LinhaBuscaGlobalQuery>();
+  const [resCroquis, resEntidades] = await Promise.all([
+    db.prepare(SQL_LISTAR_CROQUIS_PARA_INDICE).all<LinhaCroquiIndiceQuery>(),
+    db.prepare(SQL_LISTAR_ENTIDADES_PARA_INDICE).all<LinhaEntidadeIndiceQuery>(),
+  ]);
 
-  return resultado.results.map((item) => {
-    const cidade = item.cidade || null;
-    const estado = item.estado || null;
-    return {
-      uid: item.uid,
-      croqui_uid: item.croqui_uid,
-      tipo: item.tipo,
-      nome: item.nome,
-      grau: item.escalada_grau || null,
-      modalidade: item.escalada_tipo || null,
-      croqui_nome: item.croqui_nome,
+  const mapaCroquis = new Map<string, LinhaCroquiIndiceQuery>();
+  const itens: ItemSitemapVitrine[] = [];
+
+  for (const c of resCroquis.results) {
+    mapaCroquis.set(c.croqui_uid, c);
+    const cidade = c.cidade || null;
+    const estado = c.estado || null;
+    itens.push({
+      uid: c.croqui_uid,
+      croqui_uid: c.croqui_uid,
+      tipo: "croqui",
+      nome: c.nome,
+      grau: null,
+      modalidade: null,
+      croqui_nome: c.nome,
       localizacao: formatarCidadeEstado(cidade, estado),
       slug: construirSlugCanonicoEntidade({
-        tipo: item.tipo,
-        nome: item.nome,
-        croqui_nome: item.croqui_nome,
+        tipo: "croqui",
+        nome: c.nome,
+        croqui_nome: c.nome,
         cidade,
         estado,
       }),
-    };
-  });
+    });
+  }
+
+  for (const e of resEntidades.results) {
+    const croqui = mapaCroquis.get(e.croqui_uid);
+    if (!croqui) continue;
+    const cidade = croqui.cidade || null;
+    const estado = croqui.estado || null;
+    itens.push({
+      uid: e.uid,
+      croqui_uid: croqui.croqui_uid,
+      tipo: e.tipo,
+      nome: e.nome,
+      grau: e.escalada_grau || null,
+      modalidade: e.escalada_tipo || null,
+      croqui_nome: croqui.nome,
+      localizacao: formatarCidadeEstado(cidade, estado),
+      slug: construirSlugCanonicoEntidade({
+        tipo: e.tipo,
+        nome: e.nome,
+        croqui_nome: croqui.nome,
+        cidade,
+        estado,
+      }),
+    });
+  }
+
+  return itens;
 }
 
 /**

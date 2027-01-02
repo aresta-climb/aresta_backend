@@ -90,69 +90,49 @@ export class BancoD1Fake implements BancoD1 {
 
     const sql = query.replace(/\s+/g, " ").trim().toLowerCase();
 
-    // 1. Consulta agregada de croquis da vitrine (/croquis)
-    if (sql.includes("group by c.croqui_uid")) {
-      const lista = Array.from(this.croquis.values()).map((c) => {
-        let totalSetores = 0;
-        let totalEscaladas = 0;
-        for (const e of this.entidades.values()) {
-          if (e.croqui_uid === c.croqui_uid) {
-            if (e.tipo === "setor") totalSetores += 1;
-            if (e.tipo === "escalada") totalEscaladas += 1;
-          }
-        }
-        return {
-          croqui_uid: c.croqui_uid,
-          id_slug: c.id_slug,
-          nome: c.nome.trim(),
-          cidade: this.limparTexto(c.cidade),
-          estado: this.limparTexto(c.estado),
-          latitude_e7: c.latitude_e7,
-          longitude_e7: c.longitude_e7,
-          url_google_maps: this.limparTexto(c.url_google_maps),
-          total_setores: totalSetores,
-          total_escaladas: totalEscaladas,
-        };
-      });
+    // 1. Listagem de todos os croquis (sem parametros) para /croquis, busca.json e sub-sitemaps
+    if (
+      parametros.length === 0 &&
+      sql.includes("from catalogo_croquis") &&
+      !sql.includes("union all")
+    ) {
+      const lista = Array.from(this.croquis.values()).map((c) => ({
+        croqui_uid: c.croqui_uid,
+        id_slug: c.id_slug,
+        nome: c.nome.trim(),
+        cidade: this.limparTexto(c.cidade),
+        estado: this.limparTexto(c.estado),
+        latitude_e7: c.latitude_e7,
+        longitude_e7: c.longitude_e7,
+        url_google_maps: this.limparTexto(c.url_google_maps),
+      }));
 
-      lista.sort((a, b) => {
-        const ufA = a.estado ?? "ZZ";
-        const ufB = b.estado ?? "ZZ";
-        if (ufA !== ufB) return ufA.localeCompare(ufB);
-        return a.nome.localeCompare(b.nome, "pt-BR", { sensitivity: "base" });
-      });
+      if (sql.includes("order by")) {
+        lista.sort((a, b) => {
+          const ufA = a.estado ?? "ZZ";
+          const ufB = b.estado ?? "ZZ";
+          if (ufA !== ufB) return ufA.localeCompare(ufB);
+          return a.nome.localeCompare(b.nome, "pt-BR", { sensitivity: "base" });
+        });
+      }
 
       return Promise.resolve({ results: lista as unknown as T[] });
     }
 
-    // 2. Listagem global para busca.json e sitemap.xml (UNION ALL sem parametros)
-    if (sql.includes("union all") && parametros.length === 0) {
+    // 2. Listagem de todas as entidades indexaveis (sem parametros) para busca.json e sub-sitemaps
+    if (
+      parametros.length === 0 &&
+      sql.includes("from catalogo_aresta") &&
+      !sql.includes("union all")
+    ) {
       const linhas: Record<string, unknown>[] = [];
-      for (const c of this.croquis.values()) {
-        linhas.push({
-          uid: c.croqui_uid,
-          croqui_uid: c.croqui_uid,
-          tipo: "croqui",
-          nome: c.nome.trim(),
-          croqui_nome: c.nome.trim(),
-          cidade: this.limparTexto(c.cidade),
-          estado: this.limparTexto(c.estado),
-          escalada_grau: null,
-          escalada_tipo: null,
-        });
-      }
       for (const e of this.entidades.values()) {
         if (!["grupo", "setor", "escalada"].includes(e.tipo)) continue;
-        const c = this.croquis.get(e.croqui_uid);
-        if (!c) continue;
         linhas.push({
           uid: e.uid,
-          croqui_uid: c.croqui_uid,
+          croqui_uid: e.croqui_uid,
           tipo: e.tipo,
           nome: e.nome.trim(),
-          croqui_nome: c.nome.trim(),
-          cidade: this.limparTexto(c.cidade),
-          estado: this.limparTexto(c.estado),
           escalada_grau: this.limparTexto(e.escalada_grau),
           escalada_tipo: this.limparTexto(e.escalada_tipo),
         });

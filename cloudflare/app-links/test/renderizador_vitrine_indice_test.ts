@@ -7,6 +7,7 @@ import {
 } from "@std/assert";
 import {
   renderizarPaginaIndiceVitrine,
+  renderizarSitemapIndicePorTotalPaginas,
   renderizarSitemapIndiceVitrine,
   renderizarSubsitemapIdiomaVitrine,
 } from "../src/renderizador_vitrine_indice.ts";
@@ -62,6 +63,11 @@ Deno.test("renderizador_vitrine_indice: gera sitemapindex nos 9 idiomas e sub-si
   assertStringIncludes(xmlIndice, "<loc>https://arestaclimb.com/croquis/sitemap-ja.xml</loc>");
   assertStringIncludes(xmlIndice, "<loc>https://arestaclimb.com/croquis/sitemap-ar.xml</loc>");
   assertStringIncludes(xmlIndice, "<lastmod>2026-11-20</lastmod>");
+  assertEquals(renderizarSitemapIndicePorTotalPaginas(1, mapaLastmod), xmlIndice);
+  assertStringIncludes(
+    renderizarSitemapIndicePorTotalPaginas(2),
+    "sitemap-pt-p2.xml"
+  );
 
   const xmlSubJa = renderizarSubsitemapIdiomaVitrine("ja", itens, mapaLastmod);
   assertEquals(xmlSubJa !== null, true);

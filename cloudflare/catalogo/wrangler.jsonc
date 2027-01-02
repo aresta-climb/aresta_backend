@@ -25,6 +25,7 @@
     "enabled": true
   },
   "cache": {
-    "enabled": true
+    "enabled": true,
+    "cross_version_cache": true
   }
 }

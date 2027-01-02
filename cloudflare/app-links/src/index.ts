@@ -47,12 +47,15 @@ import {
   renderizarPaginaNaoEncontrada,
 } from "./renderizador_pagina_link.ts";
 import {
+  MAX_URLS_POR_SUBSITEMAP,
   renderizarPaginaIndiceVitrine,
+  renderizarSitemapIndicePorTotalPaginas,
   renderizarSitemapIndiceVitrine,
   renderizarSubsitemapIdiomaVitrine,
 } from "./renderizador_vitrine_indice.ts";
 import {
   BancoD1,
+  aplicarTotaisIndiceCroquis,
   listarCroquisVitrine,
   listarItensBuscaESitemap,
   listarItensSitemap,
@@ -98,7 +101,22 @@ export interface ContextoExecucaoAppLinks extends ContextoExecucaoAssincrona {
 const TAG_CACHE_VITRINE_INDICE = "vitrine-indice";
 
 const URL_FAVICON_ICO_OFICIAL = "https://arestaclimb.com/favicon.ico";
-const CONTEUDO_ROBOTS_TXT_ARESTA_CC = `User-agent: *\nDisallow: /cdn-cgi/\nAllow: /\nSitemap: ${DOMINIO_VITRINE_CANONICO}${ROTA_OBTER_SITEMAP_VITRINE}\n`;
+const CONTEUDO_ROBOTS_TXT_ARESTA_CC = [
+  "User-agent: Epochal-Search",
+  "Disallow: /",
+  "",
+  "User-agent: MJ12bot",
+  "Disallow: /",
+  "",
+  "User-agent: SemrushBot",
+  "Disallow: /",
+  "",
+  "User-agent: *",
+  "Disallow: /cdn-cgi/",
+  "Allow: /",
+  `Sitemap: ${DOMINIO_VITRINE_CANONICO}${ROTA_OBTER_SITEMAP_VITRINE}`,
+  "",
+].join("\n");
 const CONTEUDO_ROBOTS_TXT_BLOQUEADO = "User-agent: *\nDisallow: /\n";
 const CONTEUDO_ROBOTS_TXT_SERVING = [
   "User-agent: *",
@@ -471,10 +489,14 @@ async function processarRotaVitrineCroquis(
   if (caminhoBase === ROTA_LISTAR_VITRINE_CROQUIS) {
     if (!env.DB) return responderErroBancoAusente(req, env, ctx);
     try {
-      const [croquis, snapshotIndice] = await Promise.all([
+      const [croquisBase, snapshotIndice] = await Promise.all([
         listarCroquisVitrine(env.DB),
         resolverClienteServing(env).obterSnapshotIndice(),
       ]);
+      const croquis = aplicarTotaisIndiceCroquis(
+        croquisBase,
+        snapshotIndice.mapaTotaisPorCroquiUid
+      );
       return responderHtml(
         renderizarPaginaIndiceVitrine(
           croquis,
@@ -516,27 +538,34 @@ async function processarRotaVitrineCroquis(
         CABECALHO_CACHE_REDIRECIONAMENTO_LONGO
       );
     }
-    if (!env.DB) return responderErroBancoAusente(req, env, ctx);
     try {
-      const [itens, snapshotIndice] = await Promise.all([
-        listarItensSitemap(env.DB),
-        resolverClienteServing(env).obterSnapshotIndice(),
-      ]);
-      return new Response(
-        renderizarSitemapIndiceVitrine(
+      const snapshotIndice = await resolverClienteServing(env).obterSnapshotIndice();
+      let xmlIndice: string;
+      if (
+        snapshotIndice.tetoEntradasSitemap !== null &&
+        snapshotIndice.tetoEntradasSitemap <= MAX_URLS_POR_SUBSITEMAP
+      ) {
+        xmlIndice = renderizarSitemapIndicePorTotalPaginas(
+          1,
+          snapshotIndice.mapaLastmodPorCroquiUid
+        );
+      } else {
+        if (!env.DB) return responderErroBancoAusente(req, env, ctx);
+        const itens = await listarItensSitemap(env.DB);
+        xmlIndice = renderizarSitemapIndiceVitrine(
           itens,
           snapshotIndice.mapaLastmodPorCroquiUid
-        ),
-        {
-          status: 200,
-          headers: {
-            ...cabecalhosCors,
-            "Content-Type": "application/xml; charset=utf-8",
-            "Cache-Control": CABECALHO_CACHE_PAGINA_LINK,
-            "Cache-Tag": TAG_CACHE_VITRINE_INDICE,
-          },
-        }
-      );
+        );
+      }
+      return new Response(xmlIndice, {
+        status: 200,
+        headers: {
+          ...cabecalhosCors,
+          "Content-Type": "application/xml; charset=utf-8",
+          "Cache-Control": CABECALHO_CACHE_PAGINA_LINK,
+          "Cache-Tag": TAG_CACHE_VITRINE_INDICE,
+        },
+      });
     } catch (erro: unknown) {
       return responderErroConsultaD1(erro, req, env, ctx);
     }

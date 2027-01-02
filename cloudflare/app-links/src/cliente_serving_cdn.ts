@@ -27,10 +27,74 @@ export interface RespostaThumbnailOg {
   contentType: string;
 }
 
+/** Totais pré-computados de um croqui extraídos de `v4/indice.binarypb`. */
+export interface TotaisCroquiIndice {
+  totalGrupos: number;
+  totalSetores: number;
+  totalEscaladas: number;
+}
+
 /** Snapshot compacto extraído de `v4/indice.binarypb` para sitemap e vitrine. */
 export interface SnapshotIndiceServing {
   mapaLastmodPorCroquiUid: ReadonlyMap<string, string>;
   mapaChecksumThumbnailCurtoPorSlug: ReadonlyMap<string, string>;
+  mapaTotaisPorCroquiUid: ReadonlyMap<string, TotaisCroquiIndice>;
+  tetoEntradasSitemap: number | null;
+}
+
+/**
+ * Constrói o snapshot compacto de `v4/indice.binarypb`, extraindo datas `<lastmod>`,
+ * hashes curtos de miniaturas, totais pré-computados por croqui e o teto exato de
+ * entradas do sitemap quando todos os croquis possuem `precomputados`.
+ */
+export function construirSnapshotIndice(
+  indice: Indice | null
+): SnapshotIndiceServing {
+  const mapaLastmod = new Map<string, string>();
+  const mapaThumbnails = new Map<string, string>();
+  const mapaTotais = new Map<string, TotaisCroquiIndice>();
+  let todosComPrecomputados = Boolean(indice && indice.croquis.length > 0);
+  let somaEntradas = 1;
+
+  if (indice) {
+    for (const resumo of indice.croquis) {
+      const uid = resumo.croqui_uid.trim();
+      const segundos = resumo.timestamp_update?.seconds ?? 0;
+      if (uid && segundos > 0) {
+        mapaLastmod.set(
+          uid,
+          new Date(segundos * 1000).toISOString().slice(0, 10)
+        );
+      }
+
+      const slug = resumo.id.trim();
+      const curto = abreviarChecksumThumbnail(resumo.checksum_sha256_thumbnail);
+      if (slug && curto) {
+        mapaThumbnails.set(slug, curto);
+      }
+
+      if (uid && resumo.precomputados) {
+        const totalGrupos = resumo.precomputados.total_grupos;
+        const totalSetores = resumo.precomputados.total_setores;
+        const totalEscaladas = resumo.precomputados.total_escaladas;
+        mapaTotais.set(uid, {
+          totalGrupos,
+          totalSetores,
+          totalEscaladas,
+        });
+        somaEntradas += 1 + totalGrupos + totalSetores + totalEscaladas;
+      } else {
+        todosComPrecomputados = false;
+      }
+    }
+  }
+
+  return {
+    mapaLastmodPorCroquiUid: mapaLastmod,
+    mapaChecksumThumbnailCurtoPorSlug: mapaThumbnails,
+    mapaTotaisPorCroquiUid: mapaTotais,
+    tetoEntradasSitemap: todosComPrecomputados ? somaEntradas : null,
+  };
 }
 
 /** Pacote `Croqui` decodificado acompanhado do hash curto da thumbnail do pico. */
@@ -146,30 +210,8 @@ export class ClienteServingCdnHttp implements ClienteServingCdn {
   }
 
   async obterSnapshotIndice(): Promise<SnapshotIndiceServing> {
-    const mapaLastmod = new Map<string, string>();
-    const mapaThumbnails = new Map<string, string>();
     const indice = await this.carregarIndice();
-
-    if (indice) {
-      for (const resumo of indice.croquis) {
-        const uid = resumo.croqui_uid.trim();
-        const segundos = resumo.timestamp_update?.seconds ?? 0;
-        if (uid && segundos > 0) {
-          mapaLastmod.set(uid, new Date(segundos * 1000).toISOString().slice(0, 10));
-        }
-
-        const slug = resumo.id.trim();
-        const curto = abreviarChecksumThumbnail(resumo.checksum_sha256_thumbnail);
-        if (slug && curto) {
-          mapaThumbnails.set(slug, curto);
-        }
-      }
-    }
-
-    return {
-      mapaLastmodPorCroquiUid: mapaLastmod,
-      mapaChecksumThumbnailCurtoPorSlug: mapaThumbnails,
-    };
+    return construirSnapshotIndice(indice);
   }
 
   async obterPacoteCroqui(

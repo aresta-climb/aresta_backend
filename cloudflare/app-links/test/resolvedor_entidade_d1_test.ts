@@ -3,6 +3,7 @@
 
 import { assertEquals } from "@std/assert";
 import {
+  aplicarTotaisIndiceCroquis,
   listarCroquisVitrine,
   listarItensBuscaESitemap,
   listarItensSitemap,
@@ -196,7 +197,7 @@ Deno.test("resolvedor_entidade_d1: retorna null quando UID nao existe ou pertenc
   assertEquals(await resolverEntidadePorUid(banco, "BOTAO123456789"), null);
 });
 
-Deno.test("resolvedor_entidade_d1: listarCroquisVitrine agrega setores e escaladas ordenando por estado e nome", async () => {
+Deno.test("resolvedor_entidade_d1: listarCroquisVitrine le apenas catalogo_croquis ordenado por estado e nome e aplicarTotaisIndiceCroquis injeta precomputados", async () => {
   const banco = criarBancoPopulado();
   banco.inserirCroqui({
     croqui_uid: "CROQUI_RJ_1234",
@@ -216,16 +217,26 @@ Deno.test("resolvedor_entidade_d1: listarCroquisVitrine agrega setores e escalad
     estado: null,
   });
 
-  const lista = await listarCroquisVitrine(banco);
+  const listaBase = await listarCroquisVitrine(banco);
+  assertEquals(banco.totalConsultasExecutadas, 1);
   assertEquals(
-    lista.map((c) => c.croqui_uid),
+    listaBase.map((c) => c.croqui_uid),
     ["CROQUI12345678", "CROQUI_RJ_1234", "CROQUI_SEM_UF1"]
   );
-  assertEquals(lista[0].total_setores, 1);
-  assertEquals(lista[0].total_escaladas, 1);
-  assertEquals(lista[0].latitude_e7, -193456780);
-  assertEquals(lista[1].total_setores, 0);
-  assertEquals(lista[1].total_escaladas, 0);
+  assertEquals(listaBase[0].total_setores, 0);
+  assertEquals(listaBase[0].total_escaladas, 0);
+  assertEquals(listaBase[0].latitude_e7, -193456780);
+
+  const listaEnriquecida = aplicarTotaisIndiceCroquis(
+    listaBase,
+    new Map([
+      ["CROQUI12345678", { totalGrupos: 1, totalSetores: 7, totalEscaladas: 42 }],
+    ])
+  );
+  assertEquals(listaEnriquecida[0].total_setores, 7);
+  assertEquals(listaEnriquecida[0].total_escaladas, 42);
+  assertEquals(listaEnriquecida[1].total_setores, 0);
+  assertEquals(listaEnriquecida[1].total_escaladas, 0);
 });
 
 Deno.test("resolvedor_entidade_d1: listarItensBuscaESitemap retorna croquis, grupos, setores e escaladas com slug canonico e ignora botoes", async () => {
@@ -248,8 +259,22 @@ Deno.test("resolvedor_entidade_d1: listarItensBuscaESitemap retorna croquis, gru
     grupo_uid: null,
   });
 
+  banco.inserirEntidade({
+    uid: "ORFA_IGNORADA1",
+    tipo: "escalada",
+    croqui_uid: "CROQUI_INEXIST",
+    nome: "Via Órfã",
+    escalada_grau: null,
+    escalada_tipo: null,
+    setor_uid: null,
+    grupo_uid: null,
+  });
+
+  const consultasAntes = banco.totalConsultasExecutadas;
   const itens = await listarItensBuscaESitemap(banco);
+  assertEquals(banco.totalConsultasExecutadas - consultasAntes, 2);
   assertEquals(itens.some((i) => i.uid === "BOTAO_IGNORADO"), false);
+  assertEquals(itens.some((i) => i.uid === "ORFA_IGNORADA1"), false);
   assertEquals(itens.length, 5);
 
   const itemVia = itens.find((i) => i.uid === "ESCALA12345678");

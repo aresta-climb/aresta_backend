@@ -18,8 +18,10 @@ Worker em borda (Cloudflare Worker + Cloudflare D1) responsável por atender tan
    - Sem `?lang=` (negociação por `Accept-Language`), redirecionam com `302 Found`, `Cache-Control: private, max-age=300` e `Vary: Accept-Language` para evitar envenenamento do cache compartilhado da borda.
    - `/.well-known/assetlinks.json`, `/.well-known/apple-app-site-association` e `/og/<id_slug>.webp` permanecem respondendo `200 OK` diretamente em `aresta.cc`.
    - Como o Workers Caching (`"cache": { "enabled": true }`) utiliza `(entrypoint, versão, pathname + search)` sem `hostname` na chave de cache, acessos a `[/<lang>]/croquis*` fora do host canônico `arestaclimb.com` (`www.arestaclimb.com`, `aresta.cc`, `www.aresta.cc`) redirecionam `301` com `Cache-Control: private, max-age=86400` (`BYPASS` no cache compartilhado da borda) para impedir colisão/loop de cache por host.
-3. **Cache Key sem Query String + Telemetria Umami Client-Side**:
-   - Com a Cache Rule ativa na zona `arestaclimb.com` (*Eligible for cache* + *Ignore query string*), o HTML SSR é entregue em `~15ms` diretamente da borda da Cloudflare CDN com zero invocações do Worker, enquanto o script no navegador lê `window.location.search` para registrar os parâmetros CGI/UTM no Umami e repassá-los ao link mobile `aresta://`.
+3. **Cache Key sem Query String, Persistência Entre Deploys (`cross_version_cache`) e Eficiência no D1**:
+   - Com a Cache Rule ativa na zona `arestaclimb.com` cobrindo `/croquis*` e os 8 prefixos `/<lang>/croquis*` (*Eligible for cache* + *Ignore query string*) e `"cross_version_cache": true` no Workers Cache, o HTML SSR permanece quente mesmo entre deploys de rotina e é entregue em `~15ms` diretamente da borda da Cloudflare CDN, enquanto atualizações de dados continuam usando purga seletiva via `POST /croquis/purgar-cache` e o script no navegador lê `window.location.search` para Umami e `aresta://`.
+   - As consultas ao D1 utilizam índices compostos (`(croqui_uid, tipo)`, `(setor_uid, tipo)` e `(grupo_uid, tipo)`), totais pré-computados de `v4/indice.binarypb` na listagem `/croquis` e no caminho rápido `0 rows_read` de `/croquis/sitemap.xml`, além de join em memória em `/croquis/busca.json` e sub-sitemaps por idioma.
+   - Crawlers ruidosos sem valor de busca (`Epochal-Search`, `MJ12bot`, `SemrushBot`) são bloqueados em `robots.txt` e via WAF Custom Rule na zona `arestaclimb.com`.
 
 ---
 
