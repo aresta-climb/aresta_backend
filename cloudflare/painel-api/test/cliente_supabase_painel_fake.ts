@@ -52,7 +52,6 @@ export class ClienteSupabasePainelFake implements InterfaceClienteSupabasePainel
   public estadoOrquestradorClima: EstadoOrquestradorClimaPainel | null = {
     ultima_atualizacao_por_fonte: {},
     saude_fontes: {},
-    cache_estado_tempo_real: {},
     atualizado_em: "2026-12-26T00:00:00Z",
   };
 

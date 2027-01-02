@@ -590,8 +590,7 @@ function validarRequisicaoIngestaoSaudeClima(
       !STATUS_FONTE_CLIMA_VALIDOS.has(f.status) ||
       typeof f.coletou !== "boolean" ||
       !ehStringOuNuloOpcional(f.rodada_utc) ||
-      !ehStringOuNuloOpcional(f.detalhe) ||
-      !ehNumeroNaoNegativoOpcional(f.bytes_mes)
+      !ehStringOuNuloOpcional(f.detalhe)
     ) {
       return null;
     }
@@ -600,7 +599,6 @@ function validarRequisicaoIngestaoSaudeClima(
       coletou: f.coletou,
       ...(f.rodada_utc !== undefined ? { rodada_utc: f.rodada_utc as string | null } : {}),
       ...(f.detalhe !== undefined ? { detalhe: f.detalhe as string | null } : {}),
-      ...(f.bytes_mes !== undefined ? { bytes_mes: f.bytes_mes as number | null } : {}),
     };
   }
 
