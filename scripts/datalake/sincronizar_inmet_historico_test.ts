@@ -133,25 +133,25 @@ Deno.test("sincronizar_inmet_historico: calcula anos alvo (jan/fev inclui ano an
   }`;
 
   try {
-    // Cenário 1 (jan/2026): 2025.zip existe, 2026.zip retorna 404 -> persiste 2025 antes de falhar em 2026!
+    // Cenário 1 (jan/2026): 2025.zip existe, 2026.zip retorna 404 pela 1ª vez (virada de ano) ->
+    // sincroniza 2025.zip e registra 2026 como pendente de publicação sem falhar nem poluir Sentry!
     modo2026 = "404";
-    await assertRejects(
-      () =>
-        sincronizarHistoricoInmet({
-          clienteR2: r2,
-          clienteDrive: drive,
-          bucketHistorico: BUCKET,
-          pastaRaizDriveId: raiz.id,
-          agora: new Date("2026-01-02T07:00:00.000Z"),
-          urlBaseInmet: base,
-          relatorSentry: sentry,
-          dsnSentry: "https://pub@o1.ingest.sentry.io/1",
-        }),
-      Error,
-      "HTTP 404",
-    );
+    const res1 = await sincronizarHistoricoInmet({
+      clienteR2: r2,
+      clienteDrive: drive,
+      bucketHistorico: BUCKET,
+      pastaRaizDriveId: raiz.id,
+      agora: new Date("2026-01-02T07:00:00.000Z"),
+      urlBaseInmet: base,
+      relatorSentry: sentry,
+      dsnSentry: "https://pub@o1.ingest.sentry.io/1",
+    });
+    assertEquals(res1.anosConsultados, [2025, 2026]);
+    assertEquals(res1.anosBaixados, [2025]);
+    assertEquals(res1.anosInalterados, []);
+    assertEquals(res1.anosPendentesPublicacao, [2026]);
     assertEquals(getsExecutados, 1);
-    assertEquals(sentry.eventos[0].servico, SERVICO_SENTRY_INMET);
+    assertEquals(sentry.eventos.length, 0);
 
     // 2025.zip já foi salvo no estado! Na 2ª execução com 2026.zip disponível, 2025 não baixa de novo!
     modo2026 = "ok";
@@ -167,6 +167,7 @@ Deno.test("sincronizar_inmet_historico: calcula anos alvo (jan/fev inclui ano an
     });
     assertEquals(res2.anosBaixados, [2026]);
     assertEquals(res2.anosInalterados, [2025]);
+    assertEquals(res2.anosPendentesPublicacao, []);
     assertEquals(getsExecutados, 2);
 
     // 3ª execução sem mudanças -> 0 novos GETs e 0 novos uploads!
@@ -183,8 +184,48 @@ Deno.test("sincronizar_inmet_historico: calcula anos alvo (jan/fev inclui ano an
     });
     assertEquals(res3.anosBaixados, []);
     assertEquals(res3.anosInalterados, [2025, 2026]);
+    assertEquals(res3.anosPendentesPublicacao, []);
     assertEquals(getsExecutados, 2);
     assertEquals(drive.uploadsExecutados, uploadsAntes);
+
+    // Regressão Fail-Fast: se 2026.zip já havia sido publicado antes e depois retorna 404 em janeiro -> DEVE falhar e alertar Sentry!
+    modo2026 = "404";
+    await assertRejects(
+      () =>
+        sincronizarHistoricoInmet({
+          clienteR2: r2,
+          clienteDrive: drive,
+          bucketHistorico: BUCKET,
+          pastaRaizDriveId: raiz.id,
+          agora: new Date("2026-01-05T07:00:00.000Z"),
+          urlBaseInmet: base,
+          relatorSentry: sentry,
+          dsnSentry: "https://pub@o1.ingest.sentry.io/1",
+        }),
+      Error,
+      "HTTP 404",
+    );
+    assertEquals(sentry.eventos.length, 1);
+    assertEquals(sentry.eventos[0].servico, SERVICO_SENTRY_INMET);
+    modo2026 = "ok";
+
+    // Regressão Fail-Fast: ano nunca publicado retornando 404 a partir de março -> DEVE falhar e alertar Sentry!
+    await assertRejects(
+      () =>
+        sincronizarHistoricoInmet({
+          clienteR2: r2,
+          clienteDrive: drive,
+          bucketHistorico: BUCKET,
+          pastaRaizDriveId: raiz.id,
+          agora: new Date("2027-03-01T07:00:00.000Z"),
+          urlBaseInmet: base,
+          relatorSentry: sentry,
+          dsnSentry: "https://pub@o1.ingest.sentry.io/1",
+        }),
+      Error,
+      "HTTP 404",
+    );
+    assertEquals(sentry.eventos.length, 2);
 
     // Estado preservou atualização concorrente externa (2026-12-11) sem lost update!
     const estadoFinal = JSON.parse(
@@ -258,7 +299,10 @@ Deno.test("sincronizar_inmet_historico (Caos): rejeita HEAD 200 sem metadados, H
   let falhouEocd = false;
   try {
     // Começa com PK\x03\x04 mas truncado sem EOCD PK\x05\x06!
-    validarIntegridadeZip(new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1, 2, 3]), null);
+    validarIntegridadeZip(
+      new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1, 2, 3]),
+      null,
+    );
   } catch {
     falhouEocd = true;
   }
