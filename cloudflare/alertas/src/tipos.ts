@@ -561,3 +561,54 @@ export interface InterfaceFilaRetentativas {
   remover(id: string): Promise<void>;
 }
 
+/**
+ * Subconjunto compatível de objeto R2 lido pelo Worker `aresta-alertas-worker`.
+ */
+export interface ObjetoR2LeituraCompativel {
+  arrayBuffer(): Promise<ArrayBuffer>;
+  uploaded?: Date;
+}
+
+/**
+ * Contrato mínimo somente leitura do binding R2 `DINAMICO_BUCKET` (`aresta-dinamico`).
+ */
+export interface BucketR2SomenteLeituraCompativel {
+  get(chave: string): Promise<ObjetoR2LeituraCompativel | null>;
+}
+
+/**
+ * Motivos determinísticos que disparam a execução do GCP Cloud Run Job de failover/smoke.
+ */
+export type MotivoFailoverCloudRun =
+  | "github_dispatch_falhou"
+  | "github_atrasado_ou_falhou"
+  | "smoke_semanal";
+
+/**
+ * Parâmetros para acionar uma execução do GCP Cloud Run Job via API REST v2 (`:run`).
+ */
+export interface OpcoesExecutarCloudRunJob {
+  serviceAccountJson: string;
+  projectId: string;
+  region: string;
+  jobName: string;
+  motivo: MotivoFailoverCloudRun;
+}
+
+/**
+ * Resultado determinístico do acionamento de um GCP Cloud Run Job.
+ */
+export interface ResultadoExecutarCloudRunJob {
+  sucesso: boolean;
+  statusHttp: number;
+  operacaoNome?: string;
+  erro?: string;
+}
+
+/**
+ * Contrato de fronteira para acionamento do GCP Cloud Run Job (`aresta-pipelines-producao`).
+ */
+export interface InterfaceClienteCloudRunJobs {
+  executarJob(opcoes: OpcoesExecutarCloudRunJob): Promise<ResultadoExecutarCloudRunJob>;
+}
+

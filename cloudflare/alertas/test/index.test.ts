@@ -6,8 +6,19 @@ import {
   assertRejects,
   assertStringIncludes,
 } from "@std/assert";
+import {
+  codificarEstadoConsensoClima,
+  type EstadoConsensoClima,
+} from "../../../aresta_api/proto/generated/ts/dinamico.ts";
 import { RelatorSentryFake } from "../../../supabase/functions/compartilhado/relator_sentry_fake.ts";
 import { RelatorSentryCronsFake } from "../../../supabase/functions/compartilhado/sentry_crons_fake.ts";
+import { BucketR2LeituraFake } from "./bucket_r2_leitura_fake.ts";
+import { ClienteCloudRunJobsFake } from "./cliente_cloud_run_jobs_fake.ts";
+import {
+  CHAVE_ESTADO_CONSENSO_R2,
+  CRON_SMOKE_SEMANAL_CLOUD_RUN,
+  SLUG_MONITOR_SMOKE_SEMANAL_CLOUD_RUN,
+} from "../src/vigia_workflows_recorrentes.ts";
 import {
   ClienteDiscordFake,
   ClienteGithubAppFake,
@@ -4258,38 +4269,87 @@ Deno.test("ClienteGithubAppHttp: obterStatusWorkflowRecorrente consulta estado e
   assertEquals(resRede.statusHttp, 0);
 });
 
-Deno.test("Cron 30 min (7,37 * * * *): dispara workflow_dispatch determinístico do aresta_pipelines e reporta erro ao Sentry", async () => {
-  const githubFake = new ClienteGithubAppFake();
+Deno.test("Cron 30 min (7,37 * * * *): orquestra os 5 ramos de failover Cloud Run, smoke semanal e alerta fatal em falha dupla", async () => {
+  const hashValido = "b".repeat(64);
+  const criarBytesEstado = (
+    geradoEm: string,
+    overrides: Partial<EstadoConsensoClima> = {},
+  ): Uint8Array =>
+    codificarEstadoConsensoClima({
+      gerado_em: geradoEm,
+      data_inicial_local: "2026-12-31",
+      inclui_weathernext_3: true,
+      degradado: false,
+      total_pilares_ativos: 12,
+      fontes_ausentes: [],
+      saude_fontes: [],
+      shards: [
+        {
+          shard_id: 0,
+          caminho_relativo_versionado: `v2/consenso/shards/s00.binarypb?v=${hashValido}`,
+        },
+      ],
+      resumos_picos: [],
+      ...overrides,
+    });
+
+  // Quinta-feira 2026-12-31 14:37:00Z (fora da janela de smoke semanal de terça 09:07 UTC)
+  let agoraSimuladoMs = Date.parse("2026-12-31T14:37:00Z");
+  const githubFake = new ClienteGithubAppFake(() => agoraSimuladoMs);
+  const cloudRunFake = new ClienteCloudRunJobsFake();
+  const bucketDinamicoFake = new BucketR2LeituraFake();
   const relatorSentryFake = new RelatorSentryFake();
   const relatorCronsFake = new RelatorSentryCronsFake();
+  const discordFake = new ClienteDiscordFake();
+  const ntfyFake = new ClienteNtfyFake();
   const filaFake = new FilaRetentativasFake();
 
   const env: AmbienteAlertas = {
-    SENTRY_WEBHOOK_SECRET: "segredo-sentry",
-    GITHUB_WEBHOOK_SECRET: "segredo-github",
-    RESEND_API_KEY: "re_test",
-    filaRetentativas: filaFake,
-    clienteGithubApp: githubFake,
-    relatorSentry: relatorSentryFake,
-    relatorSentryCrons: relatorCronsFake,
+    ...criarAmbientePadrao(undefined, new ClienteResendFake(), discordFake),
+    CANAL_ALERTAS_ATIVO: "discord",
     SENTRY_DSN: "https://pub@o1.ingest.sentry.io/1",
     ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID: "cid",
     ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY: "pk",
     ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID: "1",
+    GCP_CLOUD_RUN_PROJECT_ID: "app-escalada-croquis",
+    GCP_CLOUD_RUN_REGION: "us-central1",
+    GCP_CLOUD_RUN_JOB_PIPELINES: "aresta-pipelines-producao",
+    GCP_ALERTAS_CLOUD_RUN_SA_JSON: '{"client_email":"sa@proj.iam.gserviceaccount.com","private_key":"pk"}',
+    DINAMICO_BUCKET: bucketDinamicoFake,
+    filaRetentativas: filaFake,
+    clienteGithubApp: githubFake,
+    clienteCloudRunJobs: cloudRunFake,
+    clienteDiscord: discordFake,
+    clienteNtfy: ntfyFake,
+    relatorSentry: relatorSentryFake,
+    relatorSentryCrons: relatorCronsFake,
+    agoraMsFn: () => agoraSimuladoMs,
   };
 
-  // Cron de 5 min NÃO dispara workflow_dispatch e usa o slug base do monitor Sentry Crons
+  // Estado fresco (30 min <= 45 min)
+  bucketDinamicoFake.definirObjeto(
+    CHAVE_ESTADO_CONSENSO_R2,
+    criarBytesEstado("2026-12-31T14:07:00Z"),
+  );
+
+  // 0. Cron de 5 min NÃO dispara workflow_dispatch nem Cloud Run e usa o slug base
   await executarCronAlertas(env, { cron: "*/5 * * * *" });
   assertEquals(githubFake.disparosWorkflow.length, 0);
+  assertEquals(cloudRunFake.execucoesSolicitadas.length, 0);
   assertEquals(relatorCronsFake.checkIns[0].monitorSlug, "aresta-alertas-worker");
   assertEquals(relatorCronsFake.checkIns[0].expressaoCron, "*/5 * * * *");
 
-  // Cron de 30 min dispara coletar-datalake-estendido.yml na main e usa slug dedicado no Sentry Crons
-  await executarCronAlertas(env, { cron: "7,37 * * * *" });
+  // 1. RAMO SAUDÁVEL (<= 45 min): dispara GitHub Actions (204) sem acionar Cloud Run nem Sentry
+  await (worker as any).scheduled(
+    { cron: "7,37 * * * *", scheduledTime: agoraSimuladoMs },
+    env,
+    { waitUntil: () => {} },
+  );
   assertEquals(githubFake.disparosWorkflow.length, 1);
   assertEquals(githubFake.disparosWorkflow[0].repositorio, "aresta-climb/aresta_pipelines");
   assertEquals(githubFake.disparosWorkflow[0].arquivoWorkflow, "coletar-datalake-estendido.yml");
   assertEquals(githubFake.disparosWorkflow[0].ref, "main");
+  assertEquals(cloudRunFake.execucoesSolicitadas.length, 0);
   assertEquals(relatorSentryFake.eventos.length, 0);
   const checkIn30m = relatorCronsFake.checkIns.find((c) => c.expressaoCron === "7,37 * * * *");
   assertEquals(checkIn30m?.monitorSlug, "aresta-alertas-worker-disparo-datalake-30m");
@@ -4299,12 +4359,149 @@ Deno.test("Cron 30 min (7,37 * * * *): dispara workflow_dispatch determinístico
   const checkInVigia = relatorCronsFake.checkIns.find((c) => c.expressaoCron === "0 13 * * *");
   assertEquals(checkInVigia?.monitorSlug, "aresta-alertas-worker-vigia-workflows");
 
-  // Em falha HTTP 403/500 do dispatch, reporta erro ao Sentry sem derrubar o cron
-  githubFake.definirFalhaDisparoWorkflow("HTTP 403: Resource not accessible by integration", 403);
-  await executarCronAlertas(env, { cron: "7,37 * * * *" });
+  // 2. RAMO FALHA NO DISPATCH GITHUB (<= 45 min + HTTP 403/500): aciona failover Cloud Run + erro no Sentry
+  githubFake.definirFalhaDisparoWorkflow("HTTP 503: GitHub indisponível", 503);
+  await (worker as any).scheduled(
+    { cron: "7,37 * * * *", scheduledTime: agoraSimuladoMs },
+    env,
+    { waitUntil: () => {} },
+  );
+  assertEquals(githubFake.disparosWorkflow.length, 2);
+  assertEquals(cloudRunFake.execucoesSolicitadas.length, 1);
+  assertEquals(cloudRunFake.execucoesSolicitadas[0].motivo, "github_dispatch_falhou");
   assertEquals(relatorSentryFake.eventos.length, 1);
-  assertEquals(relatorSentryFake.eventos[0].tags?.etapa, "disparo_workflows_30m");
-  assertEquals(relatorSentryFake.eventos[0].tags?.status_http, "403");
+  assertEquals(relatorSentryFake.eventos[0].nivel, "error");
+  assertEquals(relatorSentryFake.eventos[0].fingerprint, [
+    "failover-cloud-run-pipelines",
+    "github_dispatch_falhou",
+  ]);
+  assertEquals(relatorSentryFake.eventos[0].tags?.motivo, "github_dispatch_falhou");
+  assertEquals(relatorSentryFake.eventos[0].tags?.idade_consenso_min, "30");
+  assertEquals(relatorSentryFake.eventos[0].tags?.executor, "gcp_cloud_run");
+  assertEquals(discordFake.mensagensEnviadas.length, 0);
+
+  // 2b. Sem credencial GitHub configurada no ramo <= 45 min: NÃO retorna silenciosamente -> aciona failover Cloud Run!
+  githubFake.definirFalhaDisparoWorkflow(null);
+  const envSemGithub: AmbienteAlertas = {
+    ...env,
+    ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID: undefined,
+    ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY: undefined,
+    ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID: undefined,
+    clienteGithubApp: undefined,
+  };
+  await executarCronAlertas(envSemGithub, { cron: "7,37 * * * *", scheduledTime: agoraSimuladoMs });
+  assertEquals(cloudRunFake.execucoesSolicitadas.length, 2);
+  assertEquals(cloudRunFake.execucoesSolicitadas[1].motivo, "github_dispatch_falhou");
+  assertEquals(relatorSentryFake.eventos.length, 2);
+
+  // 3. RAMO ATRASADO (> 45 min): pula GitHub Actions e aciona Cloud Run diretamente + erro no Sentry
+  bucketDinamicoFake.definirObjeto(
+    CHAVE_ESTADO_CONSENSO_R2,
+    criarBytesEstado("2026-12-31T13:45:00Z"), // 52 min atrás
+  );
+  const disparosAntesAtrasado = githubFake.disparosWorkflow.length;
+  await executarCronAlertas(env, { cron: "7,37 * * * *", scheduledTime: agoraSimuladoMs });
+  assertEquals(githubFake.disparosWorkflow.length, disparosAntesAtrasado); // pulou GitHub!
+  assertEquals(cloudRunFake.execucoesSolicitadas.length, 3);
+  assertEquals(cloudRunFake.execucoesSolicitadas[2].motivo, "github_atrasado_ou_falhou");
+  assertEquals(relatorSentryFake.eventos.length, 3);
+  assertEquals(relatorSentryFake.eventos[2].fingerprint, [
+    "failover-cloud-run-pipelines",
+    "github_atrasado_ou_falhou",
+  ]);
+  assertEquals(relatorSentryFake.eventos[2].tags?.idade_consenso_min, "52");
+
+  // 3b. Estado ausente (404) ou erro R2 ou binding ausente -> pula GitHub e aciona Cloud Run direto
+  bucketDinamicoFake.removerObjeto(CHAVE_ESTADO_CONSENSO_R2);
+  await executarCronAlertas(env, { cron: "7,37 * * * *", scheduledTime: agoraSimuladoMs });
+  assertEquals(githubFake.disparosWorkflow.length, disparosAntesAtrasado);
+  assertEquals(cloudRunFake.execucoesSolicitadas.length, 4);
+  assertEquals(relatorSentryFake.eventos[3].tags?.idade_consenso_min, "ausente");
+
+  bucketDinamicoFake.erroLeitura = new Error("R2 503");
+  await executarCronAlertas(env, { cron: "7,37 * * * *", scheduledTime: agoraSimuladoMs });
+  assertEquals(cloudRunFake.execucoesSolicitadas.length, 5);
+  bucketDinamicoFake.erroLeitura = null;
+
+  // 4. RAMO SMOKE SEMANAL (terça-feira 2026-12-29 09:07 UTC): aciona Cloud Run direto sem erro Sentry + check-in ok
+  // Separação de relógios: scheduledTime identifica terça 09:07 UTC mesmo sem agoraMsFn (ou com agoraMsFn na terça)
+  const tercaSmokeMs = Date.parse("2026-12-29T09:07:00Z");
+  agoraSimuladoMs = tercaSmokeMs;
+  const eventosAntesSmoke = relatorSentryFake.eventos.length;
+  await (worker as any).scheduled(
+    { cron: "7,37 * * * *", scheduledTime: tercaSmokeMs },
+    env,
+    { waitUntil: () => {} },
+  );
+  assertEquals(githubFake.disparosWorkflow.length, disparosAntesAtrasado); // pulou GitHub!
+  assertEquals(cloudRunFake.execucoesSolicitadas.length, 6);
+  assertEquals(cloudRunFake.execucoesSolicitadas[5].motivo, "smoke_semanal");
+  assertEquals(relatorSentryFake.eventos.length, eventosAntesSmoke); // 0 erros em smoke OK!
+  const checkInsSmokeOk = relatorCronsFake.checkIns.filter(
+    (c) => c.monitorSlug === SLUG_MONITOR_SMOKE_SEMANAL_CLOUD_RUN,
+  );
+  assertEquals(checkInsSmokeOk.map((c) => c.status), ["in_progress", "ok"]);
+  assertEquals(checkInsSmokeOk[0].expressaoCron, CRON_SMOKE_SEMANAL_CLOUD_RUN);
+
+  // 4b. Falha no smoke semanal -> check-in error + evento Sentry fingerprint ["smoke-semanal-cloud-run-falha"]
+  cloudRunFake.deveFalhar = true;
+  cloudRunFake.statusFalha = 500;
+  cloudRunFake.mensagemFalha = "Cloud Run timeout";
+  await executarCronAlertas(env, { cron: "7,37 * * * *", scheduledTime: tercaSmokeMs });
+  assertEquals(relatorSentryFake.eventos.length, eventosAntesSmoke + 1);
+  assertEquals(relatorSentryFake.eventos.at(-1)?.nivel, "error");
+  assertEquals(relatorSentryFake.eventos.at(-1)?.fingerprint, ["smoke-semanal-cloud-run-falha"]);
+  const checkInsSmokePosFalha = relatorCronsFake.checkIns.filter(
+    (c) => c.monitorSlug === SLUG_MONITOR_SMOKE_SEMANAL_CLOUD_RUN,
+  );
+  assertEquals(checkInsSmokePosFalha.at(-1)?.status, "error");
+
+  // 5. RAMO FALHA DUPLA (fora do smoke + estado atrasado/GitHub falho + Cloud Run falho) -> Sentry fatal + incidentes_prod prioridade 5
+  agoraSimuladoMs = Date.parse("2026-12-31T14:37:00Z");
+  bucketDinamicoFake.definirObjeto(
+    CHAVE_ESTADO_CONSENSO_R2,
+    criarBytesEstado("2026-12-31T13:00:00Z"), // 97 min atrás
+  );
+  await executarCronAlertas(env, { cron: "7,37 * * * *", scheduledTime: agoraSimuladoMs });
+  assertEquals(relatorSentryFake.eventos.at(-1)?.nivel, "fatal");
+  assertEquals(relatorSentryFake.eventos.at(-1)?.fingerprint, [
+    "failover-cloud-run-pipelines-falha-dupla",
+    "github_atrasado_ou_falhou",
+  ]);
+  assertEquals(relatorSentryFake.eventos.at(-1)?.tags?.falha_dupla, "true");
+  assertEquals(discordFake.mensagensEnviadas.length, 1);
+  assertEquals(ntfyFake.notificacoesEnviadas.length, 1);
+  assertEquals(ntfyFake.notificacoesEnviadas[0].topico, "incidentes-prod");
+  assertEquals(ntfyFake.notificacoesEnviadas[0].prioridade, 5);
+
+  // 5b. Separação de relógios: scheduledTime (14:37Z = 30 min) vs agoraMsFn (14:55Z = 48 min > 45 min) -> usa agoraMsFn para idade!
+  cloudRunFake.deveFalhar = false;
+  bucketDinamicoFake.definirObjeto(
+    CHAVE_ESTADO_CONSENSO_R2,
+    criarBytesEstado("2026-12-31T14:07:00Z"),
+  );
+  const disparosAntesSkew = githubFake.disparosWorkflow.length;
+  agoraSimuladoMs = Date.parse("2026-12-31T14:55:00Z"); // 48 min real > 45 min
+  await executarCronAlertas(env, {
+    cron: "7,37 * * * *",
+    scheduledTime: Date.parse("2026-12-31T14:37:00Z"), // slot agendado há 18 min (30 min do consenso)
+  });
+  assertEquals(githubFake.disparosWorkflow.length, disparosAntesSkew); // pulou GitHub pois idade real é 48 min!
+  assertEquals(relatorSentryFake.eventos.at(-1)?.tags?.idade_consenso_min, "48");
+
+  // 5c. Falha dupla também quando DINAMICO_BUCKET está ausente sem credenciais Cloud Run (sem fallback silencioso)
+  const envSemBucketNemSa: AmbienteAlertas = {
+    ...env,
+    DINAMICO_BUCKET: undefined,
+    GCP_ALERTAS_CLOUD_RUN_SA_JSON: undefined,
+    clienteCloudRunJobs: undefined,
+  };
+  await executarCronAlertas(envSemBucketNemSa, {
+    cron: "7,37 * * * *",
+    scheduledTime: agoraSimuladoMs,
+  });
+  assertEquals(relatorSentryFake.eventos.at(-1)?.nivel, "fatal");
+  assertEquals(ntfyFake.notificacoesEnviadas.length, 2);
 });
 
 Deno.test("ClienteGithubAppHttp: dispararWorkflowDispatch envia POST /dispatches (204) e trata erros HTTP/rede", async () => {

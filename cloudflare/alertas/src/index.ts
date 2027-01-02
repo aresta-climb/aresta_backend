@@ -32,6 +32,8 @@ import {
 import {
   AcaoIssueSentryGithub,
   AcaoNtfy,
+  BucketR2SomenteLeituraCompativel,
+  InterfaceClienteCloudRunJobs,
   InterfaceClienteDiscord,
   InterfaceClienteGithubApp,
   InterfaceClienteNtfy,
@@ -40,6 +42,7 @@ import {
   InterfaceClienteWaha,
   InterfaceFilaRetentativas,
   ItemFilaRetentativa,
+  MotivoFailoverCloudRun,
   OpcoesAtualizarStatusSentry,
   OpcoesCriarIssueGithub,
   OpcoesDispararWorkflowGithub,
@@ -61,6 +64,7 @@ import {
   ResultadoEnvioNtfy,
   ResultadoEnvioResend,
   ResultadoEnvioWaha,
+  ResultadoExecutarCloudRunJob,
   ResultadoFecharIssuesOperacionais,
   ResultadoListarIssuesAbertasSentry,
   ResultadoObterEventoRecenteSentry,
@@ -69,14 +73,20 @@ import {
   ResultadoRegistrarOuPromoverIssueSentry,
   ResultadoSincronizarEstadoIssueGithub,
 } from "./tipos.ts";
+import { ClienteCloudRunJobsHttp } from "./cliente_cloud_run_jobs.ts";
 import {
   atingiuMinimoFalhasConsecutivasCancelamento,
+  avaliarFrescorEstadoConsenso,
   avaliarSaudeWorkflowRecorrente,
   CATALOGO_DISPAROS_WORKFLOWS_30M,
   CATALOGO_WORKFLOWS_RECORRENTES,
+  CHAVE_ESTADO_CONSENSO_R2,
   CRON_DISPARO_DATALAKE_30M,
+  CRON_SMOKE_SEMANAL_CLOUD_RUN,
   CRON_VIGIA_WORKFLOWS_RECORRENTES,
+  ehJanelaSmokeSemanalCloudRun,
   extrairNomeArquivoWorkflow,
+  SLUG_MONITOR_SMOKE_SEMANAL_CLOUD_RUN,
 } from "./vigia_workflows_recorrentes.ts";
 import {
   CoordenadorAlertasDurableObject as CoordenadorAlertasDurableObjectBase,
@@ -153,6 +163,11 @@ export interface AmbienteAlertas {
   SENTRY_DSN?: string;
   SENTRY_ENVIRONMENT?: string;
   SENTRY_CRONS_MONITOR_SLUG?: string;
+  GCP_CLOUD_RUN_PROJECT_ID?: string;
+  GCP_CLOUD_RUN_REGION?: string;
+  GCP_CLOUD_RUN_JOB_PIPELINES?: string;
+  GCP_ALERTAS_CLOUD_RUN_SA_JSON?: string;
+  DINAMICO_BUCKET?: BucketR2SomenteLeituraCompativel;
   JANELA_SUPRESSAO_DUPLICATA_SENTRY_MS?: number;
   FILA_RETENTATIVAS_ALERTAS?: KvNamespaceCompativel;
   COORDENADOR_ALERTAS_DO?: NamespaceDurableObjectCompativel;
@@ -162,6 +177,7 @@ export interface AmbienteAlertas {
   clienteWaha?: InterfaceClienteWaha;
   clienteResend?: InterfaceClienteResend;
   clienteGithubApp?: InterfaceClienteGithubApp;
+  clienteCloudRunJobs?: InterfaceClienteCloudRunJobs;
   clienteSentry?: InterfaceClienteSentry;
   verificadorLojas?: InterfaceVerificadorLojasPublicacao;
   filaRetentativas?: InterfaceFilaRetentativas;
@@ -3504,21 +3520,271 @@ async function auditarWorkflowsRecorrentes(
   };
 }
 
+const GCP_CLOUD_RUN_PROJECT_PADRAO = "app-escalada-croquis";
+const GCP_CLOUD_RUN_REGION_PADRAO = "us-central1";
+const GCP_CLOUD_RUN_JOB_PIPELINES_PADRAO = "aresta-pipelines-producao";
+
+async function acionarCloudRunPipelines(
+  env: AmbienteAlertas,
+  motivo: MotivoFailoverCloudRun,
+): Promise<ResultadoExecutarCloudRunJob> {
+  const serviceAccountJson = env.GCP_ALERTAS_CLOUD_RUN_SA_JSON?.trim() || "";
+  if (!serviceAccountJson && !env.clienteCloudRunJobs) {
+    return {
+      sucesso: false,
+      statusHttp: 0,
+      erro: "Credencial GCP_ALERTAS_CLOUD_RUN_SA_JSON não configurada.",
+    };
+  }
+
+  const clienteCloudRun = env.clienteCloudRunJobs ??
+    new ClienteCloudRunJobsHttp(env.fetchFn, undefined, env.agoraMsFn);
+  return await clienteCloudRun.executarJob({
+    serviceAccountJson,
+    projectId: env.GCP_CLOUD_RUN_PROJECT_ID?.trim() || GCP_CLOUD_RUN_PROJECT_PADRAO,
+    region: env.GCP_CLOUD_RUN_REGION?.trim() || GCP_CLOUD_RUN_REGION_PADRAO,
+    jobName: env.GCP_CLOUD_RUN_JOB_PIPELINES?.trim() || GCP_CLOUD_RUN_JOB_PIPELINES_PADRAO,
+    motivo,
+  });
+}
+
+async function lerBytesEstadoConsensoR2(
+  env: AmbienteAlertas,
+): Promise<
+  | { ok: true; bytes: Uint8Array | null }
+  | { ok: false; erro: string }
+> {
+  if (!env.DINAMICO_BUCKET) {
+    return {
+      ok: false,
+      erro: "Binding R2 DINAMICO_BUCKET ausente no Worker aresta-alertas-worker.",
+    };
+  }
+  try {
+    const objeto = await env.DINAMICO_BUCKET.get(CHAVE_ESTADO_CONSENSO_R2);
+    if (!objeto) {
+      return { ok: true, bytes: null };
+    }
+    return { ok: true, bytes: new Uint8Array(await objeto.arrayBuffer()) };
+  } catch (erro: unknown) {
+    const detalhe = erro instanceof Error ? erro.message : String(erro);
+    return {
+      ok: false,
+      erro: `Falha ao ler ${CHAVE_ESTADO_CONSENSO_R2} no R2 DINAMICO_BUCKET: ${detalhe}`,
+    };
+  }
+}
+
 /**
- * Dispara deterministicamente via `workflow_dispatch` os workflows contínuos de 30 min
- * (`CATALOGO_DISPAROS_WORKFLOWS_30M`), reportando qualquer falha ao Sentry sem derrubar o cron.
+ * Orquestra o disparo a cada 30 min (`7,37 * * * *`) do pipeline de consenso climático (`PMA-0068`):
+ * 1. Smoke semanal (terça `09:00..09:29 UTC`): aciona Cloud Run Job diretamente com check-in Sentry Crons.
+ * 2. Consenso fresco (`<= 45 min`): dispara GitHub Actions `workflow_dispatch`.
+ * 3. Falha no dispatch GitHub: failover imediato ao Cloud Run Job + erro ao Sentry.
+ * 4. Consenso atrasado (`> 45 min`), ausente, corrompido ou R2 indisponível: pula GitHub e aciona Cloud Run + Sentry.
+ * 5. Falha dupla (Cloud Run também falha): evento `fatal` no Sentry + notificação crítica em `incidentes_prod`.
  */
 export async function dispararWorkflowsAgendados30m(
   env: AmbienteAlertas,
+  opcoes?: { instanteAgendadoMs?: number; agoraMs?: number },
 ): Promise<{ disparados: number; falhas: number }> {
-  const clienteGithub = obterClienteGithubApp(env);
-  if (!clienteGithub?.dispararWorkflowDispatch) {
-    return { disparados: 0, falhas: 0 };
+  const agoraMs = opcoes?.agoraMs ?? (env.agoraMsFn ? env.agoraMsFn() : Date.now());
+  const instanteAgendadoMs = opcoes?.instanteAgendadoMs ?? agoraMs;
+  const ambiente = env.SENTRY_ENVIRONMENT?.trim() || "producao";
+
+  // Ramo 1: Smoke semanal às terças-feiras 09:07 UTC (09:00..09:29 UTC) diretamente no Cloud Run Job
+  if (ehJanelaSmokeSemanalCloudRun(instanteAgendadoMs)) {
+    const inicioSmokeMs = env.agoraMsFn ? env.agoraMsFn() : Date.now();
+    const checkInSmokeId = gerarIdCheckInSentry();
+    await enviarCheckInSentryCrons(
+      {
+        dsn: env.SENTRY_DSN,
+        monitorSlug: SLUG_MONITOR_SMOKE_SEMANAL_CLOUD_RUN,
+        checkInId: checkInSmokeId,
+        status: "in_progress",
+        ambiente,
+        expressaoCron: CRON_SMOKE_SEMANAL_CLOUD_RUN,
+      },
+      env.relatorSentryCrons,
+    );
+
+    const resSmoke = await acionarCloudRunPipelines(env, "smoke_semanal");
+    const duracaoSmokeSeg = Math.max(
+      0,
+      (env.agoraMsFn ? env.agoraMsFn() : Date.now()) - inicioSmokeMs,
+    ) / 1000;
+
+    if (resSmoke.sucesso) {
+      await enviarCheckInSentryCrons(
+        {
+          dsn: env.SENTRY_DSN,
+          monitorSlug: SLUG_MONITOR_SMOKE_SEMANAL_CLOUD_RUN,
+          checkInId: checkInSmokeId,
+          status: "ok",
+          ambiente,
+          duracaoSegundos: duracaoSmokeSeg,
+        },
+        env.relatorSentryCrons,
+      );
+      return { disparados: 1, falhas: 0 };
+    }
+
+    await enviarCheckInSentryCrons(
+      {
+        dsn: env.SENTRY_DSN,
+        monitorSlug: SLUG_MONITOR_SMOKE_SEMANAL_CLOUD_RUN,
+        checkInId: checkInSmokeId,
+        status: "error",
+        ambiente,
+        duracaoSegundos: duracaoSmokeSeg,
+      },
+      env.relatorSentryCrons,
+    );
+    await relatarErroSentry(
+      new Error(
+        `Smoke semanal do GCP Cloud Run Job falhou: ${resSmoke.erro ?? `HTTP ${resSmoke.statusHttp}`}`,
+      ),
+      {
+        dsn: env.SENTRY_DSN,
+        servico: "aresta-alertas-worker",
+        ambiente,
+        nivel: "error",
+        fingerprint: ["smoke-semanal-cloud-run-falha"],
+        tags: {
+          motivo: "smoke_semanal",
+          executor: "gcp_cloud_run",
+          status_http: String(resSmoke.statusHttp),
+        },
+        extras: {
+          erro: resSmoke.erro,
+        },
+      },
+      env.relatorSentry ?? relatorSentryPadrao,
+    );
+    return { disparados: 0, falhas: 1 };
   }
 
+  const executarFailoverComObservabilidade = async (
+    motivo: "github_dispatch_falhou" | "github_atrasado_ou_falhou",
+    idadeConsensoTag: string,
+    detalheOrigem: string,
+  ): Promise<boolean> => {
+    const resCloudRun = await acionarCloudRunPipelines(env, motivo);
+    if (resCloudRun.sucesso) {
+      await relatarErroSentry(
+        new Error(
+          `Failover do consenso climático acionado no GCP Cloud Run Job (${motivo}): ${detalheOrigem}`,
+        ),
+        {
+          dsn: env.SENTRY_DSN,
+          servico: "aresta-alertas-worker",
+          ambiente,
+          nivel: "error",
+          fingerprint: ["failover-cloud-run-pipelines", motivo],
+          tags: {
+            motivo,
+            idade_consenso_min: idadeConsensoTag,
+            executor: "gcp_cloud_run",
+          },
+          extras: {
+            detalhe_origem: detalheOrigem,
+            operacao_cloud_run: resCloudRun.operacaoNome,
+          },
+        },
+        env.relatorSentry ?? relatorSentryPadrao,
+      );
+      return true;
+    }
+
+    // Ramo 5: Falha dupla (GitHub/estado indisponível + Cloud Run falhou) -> Sentry fatal + incidentes_prod P5
+    const mensagemFatal =
+      `Falha dupla no pipeline de consenso climático (${motivo}): origem=[${detalheOrigem}] | cloud_run=[${resCloudRun.erro ?? `HTTP ${resCloudRun.statusHttp}`}]`;
+    await relatarErroSentry(
+      new Error(mensagemFatal),
+      {
+        dsn: env.SENTRY_DSN,
+        servico: "aresta-alertas-worker",
+        ambiente,
+        nivel: "fatal",
+        fingerprint: ["failover-cloud-run-pipelines-falha-dupla", motivo],
+        tags: {
+          motivo,
+          idade_consenso_min: idadeConsensoTag,
+          executor: "gcp_cloud_run",
+          falha_dupla: "true",
+          status_http: String(resCloudRun.statusHttp),
+        },
+        extras: {
+          detalhe_origem: detalheOrigem,
+          erro_cloud_run: resCloudRun.erro,
+        },
+      },
+      env.relatorSentry ?? relatorSentryPadrao,
+    );
+    await despacharNotificacaoComFallback(
+      {
+        categoria: "incidentes_prod",
+        prioridadeNtfy: 5,
+        assuntoFallback: "[FALHA CRÍTICA] Failover Cloud Run do Consenso Climático falhou",
+        texto: [
+          "🚨 *[PROD • FATAL] Falha dupla no disparo do consenso climático (`aresta_pipelines`)*",
+          `• *Motivo:* \`${motivo}\``,
+          `• *Idade do consenso no R2:* \`${idadeConsensoTag}\``,
+          `• *Origem:* ${detalheOrigem}`,
+          `• *Falha Cloud Run:* ${resCloudRun.erro ?? `HTTP ${resCloudRun.statusHttp}`}`,
+        ].join("\n"),
+      },
+      env,
+    );
+    return false;
+  };
+
+  // Avalia frescor e integridade de v2/meta/estado_consenso.binarypb no R2 (usando relógio real agoraMs)
+  const leituraR2 = await lerBytesEstadoConsensoR2(env);
+  if (!leituraR2.ok) {
+    const okFailover = await executarFailoverComObservabilidade(
+      "github_atrasado_ou_falhou",
+      "erro_r2",
+      leituraR2.erro,
+    );
+    return okFailover ? { disparados: 1, falhas: 0 } : { disparados: 0, falhas: 1 };
+  }
+
+  const avaliacao = avaliarFrescorEstadoConsenso(leituraR2.bytes, agoraMs);
+  const idadeTag = avaliacao.idadeMinutos === null
+    ? avaliacao.motivo
+    : String(avaliacao.idadeMinutos);
+
+  // Ramo 4: Consenso atrasado (> 45 min), ausente ou corrompido -> pula GitHub Actions e aciona Cloud Run direto
+  if (!avaliacao.fresco) {
+    const detalhe = avaliacao.detalheErro ??
+      `Consenso com idade ${avaliacao.idadeMinutos} min (gerado_em=${avaliacao.geradoEmIso})`;
+    const okFailover = await executarFailoverComObservabilidade(
+      "github_atrasado_ou_falhou",
+      idadeTag,
+      detalhe,
+    );
+    return okFailover ? { disparados: 1, falhas: 0 } : { disparados: 0, falhas: 1 };
+  }
+
+  // Ramos 2 e 3: Consenso fresco (<= 45 min) -> dispara GitHub Actions; em falha ou ausência de credencial, failover imediato
+  const clienteGithub = obterClienteGithubApp(env);
   let disparados = 0;
   let falhas = 0;
   for (const wf of CATALOGO_DISPAROS_WORKFLOWS_30M) {
+    if (!clienteGithub?.dispararWorkflowDispatch) {
+      const okFailover = await executarFailoverComObservabilidade(
+        "github_dispatch_falhou",
+        idadeTag,
+        `Cliente GitHub App não configurado para ${wf.repositorio}/${wf.arquivoWorkflow}.`,
+      );
+      if (okFailover) {
+        disparados += 1;
+      } else {
+        falhas += 1;
+      }
+      continue;
+    }
+
     const res = await clienteGithub.dispararWorkflowDispatch({
       clientId: env.ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID || "",
       privateKey: env.ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY || "",
@@ -3531,30 +3797,17 @@ export async function dispararWorkflowsAgendados30m(
       disparados += 1;
       continue;
     }
-    falhas += 1;
-    await relatarErroSentry(
-      new Error(
-        `Falha ao disparar workflow_dispatch ${wf.repositorio}/${wf.arquivoWorkflow} (${wf.ref}): HTTP ${res.statusHttp}`,
-      ),
-      {
-        dsn: env.SENTRY_DSN,
-        servico: "aresta-alertas-worker",
-        nivel: "error",
-        fingerprint: ["disparo-workflow-30m-falha", wf.repositorio, wf.arquivoWorkflow],
-        tags: {
-          etapa: "disparo_workflows_30m",
-          repositorio: wf.repositorio,
-          status_http: String(res.statusHttp),
-        },
-        extras: {
-          repositorio: wf.repositorio,
-          arquivoWorkflow: wf.arquivoWorkflow,
-          ref: wf.ref,
-          erro: res.erro,
-        },
-      },
-      env.relatorSentry ?? relatorSentryPadrao,
+
+    const okFailover = await executarFailoverComObservabilidade(
+      "github_dispatch_falhou",
+      idadeTag,
+      `workflow_dispatch ${wf.repositorio}/${wf.arquivoWorkflow} (${wf.ref}) retornou HTTP ${res.statusHttp}: ${res.erro ?? "erro desconhecido"}`,
     );
+    if (okFailover) {
+      disparados += 1;
+    } else {
+      falhas += 1;
+    }
   }
   return { disparados, falhas };
 }
@@ -3583,8 +3836,14 @@ export function resolverSlugMonitorSentryCron(
  */
 export async function executarCronAlertas(
   env: AmbienteAlertas,
-  controller?: { cron?: string },
+  controller?: { cron?: string; scheduledTime?: number },
 ): Promise<void> {
+  const agoraMs = env.agoraMsFn ? env.agoraMsFn() : Date.now();
+  const instanteAgendadoMs =
+    typeof controller?.scheduledTime === "number" &&
+      Number.isFinite(controller.scheduledTime)
+      ? controller.scheduledTime
+      : agoraMs;
   const inicioMs = Date.now();
   const monitorSlugBase = env.SENTRY_CRONS_MONITOR_SLUG?.trim() || "aresta-alertas-worker";
   const ambiente = env.SENTRY_ENVIRONMENT?.trim() || "producao";
@@ -3607,7 +3866,7 @@ export async function executarCronAlertas(
   try {
     await processarFilaRetentativas(env);
     if (controller?.cron === CRON_DISPARO_DATALAKE_30M) {
-      await dispararWorkflowsAgendados30m(env);
+      await dispararWorkflowsAgendados30m(env, { instanteAgendadoMs, agoraMs });
     }
     if (controller?.cron === CRON_VIGIA_WORKFLOWS_RECORRENTES) {
       await auditarWorkflowsRecorrentes(env);

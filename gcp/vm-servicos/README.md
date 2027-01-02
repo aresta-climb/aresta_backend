@@ -13,9 +13,9 @@ flowchart TD
   CFD --> WAHA["waha\n(384 MiB)"]
   CFD --> CADDY["open-meteo-proxy\nCaddy 2 + Zstd/Gzip (64 MiB)"]
   CADDY -->|"IP dedicado GCP\nAccept-Encoding: identity"| OM["api.open-meteo.com"]
-  MON["monitor-saude\nDeno 2.1 (96 MiB)"] -->|"Rede docker-socket-interno\n(internal: true) :2375"| DSP["docker-socket-proxy\nSomente leitura CONTAINERS=1, PING=1 (32 MiB)"]
+  MON["monitor-saude\nDeno 2.9 (96 MiB)"] -->|"Rede docker-socket-interno\n(internal: true) :2375"| DSP["docker-socket-proxy\nSomente leitura CONTAINERS=1, PING=1 (32 MiB)"]
   DSP -->|"Socket Docker\n(sem escrita)"| HOST["Host Linux + Docker"]
-  MON -->|"HEAD 5 min (frescor <= 30 min)"| CDN["CDN Dinâmica\ndinamico.arestaclimb.com"]
+  MON -->|"HEAD 5 min (indice <= 30 min\nconsenso <= 75 min)"| CDN["CDN Dinâmica\ndinamico.arestaclimb.com"]
   MON -->|"Check-ins 5 min + Alertas\npor transição / 6h"| SENTRY["Sentry + Sentry Crons"]
   MON -->|"POST 5 min autenticado\n(opcional via token)"| PAINEL["Painel Aresta\npainel.arestaclimb.com"]
 ```
@@ -26,7 +26,7 @@ flowchart TD
 | --- | --- | --- | --- |
 | `waha` | `devlikeapro/waha:noweb-2026.11.1` | `384 MiB` | Ponte opcional WhatsApp (protegida por Cloudflare Access Email OTP + Service Token) |
 | `ntfy` | `binwiederhier/ntfy:v2.39.0` | `128 MiB` | Servidor próprio de push mobile (`ntfy.arestaclimb.com`, `read-only` aberto para leitura pública e escrita autenticada) |
-| `monitor-saude` | `Dockerfile.monitor` (`denoland/deno:alpine-2.1.4`) | `96 MiB` | Monitor de RAM, disco, carga sustentada (`load 5m > 2.0`), contêineres (via `docker-socket-proxy` HTTP na rede interna) e sentinela externo do índice dinâmico (`HEAD dinamico.arestaclimb.com/v1/indice.binarypb`) com Sentry Crons (`vm-servicos-saude`) |
+| `monitor-saude` | `Dockerfile.monitor` (`denoland/deno:alpine-2.9.10`) | `96 MiB` | Monitor de RAM, disco, carga sustentada (`load 5m > 2.0`), contêineres (via `docker-socket-proxy` HTTP na rede interna) e sentinela externo da CDN (`HEAD dinamico.arestaclimb.com/v1/indice.binarypb` `<= 30 min` e `HEAD dinamico.arestaclimb.com/v2/meta/estado_consenso.binarypb` `<= 75 min`) com Sentry Crons (`vm-servicos-saude`) |
 | `open-meteo-proxy` | `caddy:2.11.9-alpine` | `64 MiB` | Proxy reverso autenticado (`/v1/forecast` → `api.open-meteo.com` e `/v1/ensemble` → `ensemble-api.open-meteo.com`) com compressão Zstd (`zstd`), fallback `gzip` e `healthcheck` em `/health` |
 | `cloudflared` | `cloudflare/cloudflared:2026.12.2` | `64 MiB` | Túnel Cloudflare Zero Trust (sem portas públicas na VM) |
 | `docker-socket-proxy` | `tecnativa/docker-socket-proxy:v0.5.0` | `32 MiB` | Proxy HTTP dual-stack IPv4/IPv6 somente leitura (`CONTAINERS=1`, `PING=1`, `POST=0`) sob `read_only: true` com `tmpfs` em `/run` e `/tmp`, `healthcheck` em `/_ping` e isolado na rede `docker-socket-interno` (`internal: true`) |

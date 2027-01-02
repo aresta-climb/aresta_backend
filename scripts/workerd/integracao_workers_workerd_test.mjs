@@ -540,6 +540,7 @@ describe("Integração Real em Workerd/Miniflare — 8 Cloudflare Workers", () =
 
       const instancia = await iniciarWorkerEmWorkerd("alertas", {
         kvNamespaces: ["FILA_RETENTATIVAS_ALERTAS"],
+        r2Buckets: ["DINAMICO_BUCKET"],
         durableObjects: {
           COORDENADOR_ALERTAS_DO: {
             className: "CoordenadorAlertasDurableObject",
@@ -600,6 +601,18 @@ describe("Integração Real em Workerd/Miniflare — 8 Cloudflare Workers", () =
         await kv.put("retentativa:workerd-smoke", JSON.stringify({ ok: true }));
         const lido = await kv.get("retentativa:workerd-smoke");
         assert.equal(lido, JSON.stringify({ ok: true }));
+
+        const r2Dinamico = await instancia.mf.getR2Bucket("DINAMICO_BUCKET");
+        await r2Dinamico.put(
+          "v2/meta/estado_consenso.binarypb",
+          new Uint8Array([1, 2, 3, 4]),
+        );
+        const objConsenso = await r2Dinamico.get("v2/meta/estado_consenso.binarypb");
+        assert.ok(objConsenso);
+        assert.deepEqual(
+          new Uint8Array(await objConsenso.arrayBuffer()),
+          new Uint8Array([1, 2, 3, 4]),
+        );
       } finally {
         await instancia.encerrar();
       }

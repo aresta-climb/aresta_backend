@@ -2,6 +2,12 @@
 // Copyright (C) 2026 Aresta Contributors
 
 import {
+  ROTA_OBTER_ESTADO_CONSENSO_META,
+} from "../../../aresta_api/openapi/generated/ts/clima_dinamico.ts";
+import {
+  decodificarEstadoConsensoClima,
+} from "../../../aresta_api/proto/generated/ts/dinamico.ts";
+import {
   ResultadoObterStatusWorkflowGithub,
   ResumoExecucaoWorkflowGithub,
 } from "./tipos.ts";
@@ -17,6 +23,212 @@ export const CRON_VIGIA_WORKFLOWS_RECORRENTES = "0 13 * * *";
  * os coletores contínuos de alta cadência que sofrem atraso/descarte no `on.schedule` do GitHub.
  */
 export const CRON_DISPARO_DATALAKE_30M = "7,37 * * * *";
+
+/**
+ * Chave R2 canônica do manifesto de estado do consenso climático (`v2/meta/estado_consenso.binarypb`),
+ * derivada diretamente de `aresta_api` (sem duplicação manual de rota).
+ */
+export const CHAVE_ESTADO_CONSENSO_R2 = ROTA_OBTER_ESTADO_CONSENSO_META.replace(
+  /^\/+/,
+  "",
+);
+
+/**
+ * Idade máxima tolerada (`45 min`) para `v2/meta/estado_consenso.binarypb` antes de pular o
+ * GitHub Actions e acionar failover direto para o GCP Cloud Run Job.
+ */
+export const LIMITE_IDADE_CONSENSO_FAILOVER_MIN = 45;
+
+/**
+ * Tolerância máxima de adiantamento de relógio (*clock skew* futuro) aceita em `gerado_em`.
+ */
+export const TOLERANCIA_CLOCK_SKEW_FUTURO_MS = 5 * 60_000;
+
+/**
+ * Quórum mínimo de pilares NWP ativos exigido pela PMA-0068 no manifesto `EstadoConsensoClima`.
+ */
+export const QUORUM_MINIMO_PILARES_CONSENSO = 4;
+
+/**
+ * Expressão cron e slug Sentry Crons dedicados ao smoke semanal do Cloud Run Job (terça `09:07 UTC`).
+ */
+export const CRON_SMOKE_SEMANAL_CLOUD_RUN = "7 9 * * 2";
+export const SLUG_MONITOR_SMOKE_SEMANAL_CLOUD_RUN = "smoke-semanal-cloud-run";
+
+const REGEX_DATA_LOCAL_ISO = /^\d{4}-\d{2}-\d{2}$/;
+
+function ehDataLocalIsoValida(dataIso: string): boolean {
+  if (!REGEX_DATA_LOCAL_ISO.test(dataIso)) {
+    return false;
+  }
+  const ts = Date.parse(`${dataIso}T00:00:00Z`);
+  return Number.isFinite(ts) && new Date(ts).toISOString().slice(0, 10) === dataIso;
+}
+const REGEX_SHARD_COM_WN3 =
+  /^v2\/consenso\/shards\/s([0-9]{2,})\.binarypb\?v=[0-9a-f]{64}$/;
+
+/**
+ * Motivo determinístico da avaliação de frescor e integridade de `v2/meta/estado_consenso.binarypb`.
+ */
+export type MotivoAvaliacaoFrescorConsenso =
+  | "ok"
+  | "atrasado"
+  | "ausente"
+  | "corrompido";
+
+/**
+ * Resultado da avaliação de frescor e integridade estrutural de `EstadoConsensoClima`.
+ */
+export interface AvaliacaoFrescorEstadoConsenso {
+  fresco: boolean;
+  motivo: MotivoAvaliacaoFrescorConsenso;
+  idadeMinutos: number | null;
+  geradoEmIso: string | null;
+  detalheErro?: string;
+}
+
+/**
+ * Identifica a janela semanal de smoke do GCP Cloud Run Job (terça-feira `09:00..09:29 UTC`),
+ * cobrindo o disparo `:07` mesmo sob jitter do agendador sem jamais colidir com `:37`.
+ */
+export function ehJanelaSmokeSemanalCloudRun(instanteAgendadoMs: number): boolean {
+  const data = new Date(instanteAgendadoMs);
+  return data.getUTCDay() === 2 && data.getUTCHours() === 9 && data.getUTCMinutes() < 30;
+}
+
+/**
+ * Decodifica e valida estruturalmente `v2/meta/estado_consenso.binarypb` contra truncamento,
+ * variante trocada (`sem_wn3`), quórum insuficiente, `gerado_em` futuro excessivo e atraso `> 45 min`.
+ */
+export function avaliarFrescorEstadoConsenso(
+  bytes: Uint8Array | null,
+  agoraMs: number,
+  limiteMinutos: number = LIMITE_IDADE_CONSENSO_FAILOVER_MIN,
+): AvaliacaoFrescorEstadoConsenso {
+  if (!bytes || bytes.byteLength === 0) {
+    return {
+      fresco: false,
+      motivo: "ausente",
+      idadeMinutos: null,
+      geradoEmIso: null,
+      detalheErro: "Objeto v2/meta/estado_consenso.binarypb ausente ou vazio no R2.",
+    };
+  }
+
+  let estado: ReturnType<typeof decodificarEstadoConsensoClima>;
+  try {
+    estado = decodificarEstadoConsensoClima(bytes);
+  } catch (erro: unknown) {
+    const detalhe = erro instanceof Error ? erro.message : String(erro);
+    return {
+      fresco: false,
+      motivo: "corrompido",
+      idadeMinutos: null,
+      geradoEmIso: null,
+      detalheErro: `Falha ao decodificar EstadoConsensoClima: ${detalhe}`,
+    };
+  }
+
+  const geradoEmIso = (estado.gerado_em || "").trim();
+  const geradoMs = Date.parse(geradoEmIso);
+  if (!geradoEmIso || !Number.isFinite(geradoMs)) {
+    return {
+      fresco: false,
+      motivo: "corrompido",
+      idadeMinutos: null,
+      geradoEmIso: null,
+      detalheErro: "Campo gerado_em ausente ou ISO-8601 inválido em EstadoConsensoClima.",
+    };
+  }
+
+  if (geradoMs - agoraMs > TOLERANCIA_CLOCK_SKEW_FUTURO_MS) {
+    return {
+      fresco: false,
+      motivo: "corrompido",
+      idadeMinutos: null,
+      geradoEmIso,
+      detalheErro: `gerado_em no futuro acima da tolerância (${geradoEmIso}).`,
+    };
+  }
+
+  if (estado.inclui_weathernext_3 !== true) {
+    return {
+      fresco: false,
+      motivo: "corrompido",
+      idadeMinutos: null,
+      geradoEmIso,
+      detalheErro: "EstadoConsensoClima inválido: inclui_weathernext_3 deve ser true.",
+    };
+  }
+
+  if (!ehDataLocalIsoValida((estado.data_inicial_local || "").trim())) {
+    return {
+      fresco: false,
+      motivo: "corrompido",
+      idadeMinutos: null,
+      geradoEmIso,
+      detalheErro: "Campo data_inicial_local ausente ou inválido em EstadoConsensoClima.",
+    };
+  }
+
+  if (estado.total_pilares_ativos < QUORUM_MINIMO_PILARES_CONSENSO) {
+    return {
+      fresco: false,
+      motivo: "corrompido",
+      idadeMinutos: null,
+      geradoEmIso,
+      detalheErro: `Quórum insuficiente em EstadoConsensoClima (${estado.total_pilares_ativos} < ${QUORUM_MINIMO_PILARES_CONSENSO}).`,
+    };
+  }
+
+  if (estado.shards.length === 0) {
+    return {
+      fresco: false,
+      motivo: "corrompido",
+      idadeMinutos: null,
+      geradoEmIso,
+      detalheErro: "Lista shards vazia em EstadoConsensoClima (possível truncamento).",
+    };
+  }
+
+  const idsShards = new Set<number>();
+  for (const shard of estado.shards) {
+    if (idsShards.has(shard.shard_id)) {
+      return {
+        fresco: false,
+        motivo: "corrompido",
+        idadeMinutos: null,
+        geradoEmIso,
+        detalheErro: `shard_id duplicado (${shard.shard_id}) em EstadoConsensoClima.`,
+      };
+    }
+    idsShards.add(shard.shard_id);
+
+    const match = REGEX_SHARD_COM_WN3.exec(shard.caminho_relativo_versionado);
+    if (!match || Number(match[1]) !== shard.shard_id) {
+      return {
+        fresco: false,
+        motivo: "corrompido",
+        idadeMinutos: null,
+        geradoEmIso,
+        detalheErro:
+          `caminho_relativo_versionado inválido para shard ${shard.shard_id}: ${shard.caminho_relativo_versionado}`,
+      };
+    }
+  }
+
+  const idadeMinutos = Math.max(
+    0,
+    Math.round(((agoraMs - geradoMs) / 60_000) * 10) / 10,
+  );
+  const fresco = idadeMinutos <= limiteMinutos;
+  return {
+    fresco,
+    motivo: fresco ? "ok" : "atrasado",
+    idadeMinutos,
+    geradoEmIso,
+  };
+}
 
 /**
  * Definição de um workflow disparado deterministicamente via `workflow_dispatch` a cada 30 min.

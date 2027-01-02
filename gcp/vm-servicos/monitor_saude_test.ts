@@ -2,6 +2,11 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { assertEquals, assertRejects, assertThrows } from "@std/assert";
+import {
+  ROTA_OBTER_ESTADO_CONSENSO_META,
+  ROTA_OBTER_INDICE_DINAMICO,
+  URL_SERVIDOR_PADRAO,
+} from "../../aresta_api/openapi/generated/ts/clima_dinamico.ts";
 import { ClienteSentryVmFake } from "./cliente_sentry_vm_fake.ts";
 import { ClienteIngestaoPainelFake } from "./cliente_ingestao_painel_fake.ts";
 import {
@@ -24,12 +29,14 @@ import {
   executarCicloMonitoramento,
   executarTickSeguro,
   INTERVALO_BATIMENTO_PERSISTENCIA_MS,
+  LIMITE_IDADE_ESTADO_CONSENSO_PADRAO_MIN,
   LIMITE_IDADE_INDICE_DINAMICO_PADRAO_MIN,
   LIMITE_LOAD_5M_PADRAO,
   MAX_TENTATIVAS_DOCKER_API_PADRAO,
   type MetricasVm,
   TIMEOUT_DOCKER_API_PADRAO_MS,
   URL_DOCKER_API_PADRAO,
+  URL_ESTADO_CONSENSO_PADRAO,
   URL_INDICE_DINAMICO_PADRAO,
 } from "./monitor_saude.ts";
 
@@ -442,6 +449,7 @@ Deno.test("monitor_saude: carregarConfiguracaoMonitorEnv aplica padroes e falha 
     discoPct: 80,
     load5m: 1.5,
     idadeIndiceDinamicoMin: 25,
+    idadeEstadoConsensoMin: 75,
   });
   assertEquals(cfgCustom.urlIndiceDinamico, "https://dinamico.teste.local/v1/indice.binarypb");
   assertEquals(cfgCustom.containersEsperados, ["ntfy", "open-meteo-proxy"]);
@@ -1062,4 +1070,172 @@ Deno.test("monitor_saude: envia snapshot autenticado ao Painel Aresta e deduplic
     return undefined;
   });
   assertEquals(cfgComToken.ingestaoPainelToken, "tok-prod");
+});
+
+Deno.test("monitor_saude: vigia frescor independente de v2/meta/estado_consenso.binarypb (> 75 min) com paridade canônica em aresta_api", async () => {
+  assertEquals(
+    URL_INDICE_DINAMICO_PADRAO,
+    `${URL_SERVIDOR_PADRAO}${ROTA_OBTER_INDICE_DINAMICO}`,
+  );
+  assertEquals(
+    URL_ESTADO_CONSENSO_PADRAO,
+    `${URL_SERVIDOR_PADRAO}${ROTA_OBTER_ESTADO_CONSENSO_META}`,
+  );
+  assertEquals(LIMITE_IDADE_ESTADO_CONSENSO_PADRAO_MIN, 75);
+
+  const cfgPadrao = carregarConfiguracaoMonitorEnv((k) =>
+    k === "SENTRY_DSN" ? "https://chave@o123.ingest.sentry.io/456" : undefined
+  );
+  assertEquals(cfgPadrao.urlEstadoConsenso, URL_ESTADO_CONSENSO_PADRAO);
+  assertEquals(cfgPadrao.limites.idadeEstadoConsensoMin, 75);
+
+  const cfgCustom = carregarConfiguracaoMonitorEnv((k) => {
+    if (k === "SENTRY_DSN") return "https://chave@o123.ingest.sentry.io/456";
+    if (k === "MONITOR_URL_ESTADO_CONSENSO") {
+      return "https://dinamico.arestaclimb.com/v2/meta/estado_consenso.binarypb?alt=1";
+    }
+    if (k === "MONITOR_LIMITE_IDADE_CONSENSO_MIN") return "90";
+    return undefined;
+  });
+  assertEquals(
+    cfgCustom.urlEstadoConsenso,
+    "https://dinamico.arestaclimb.com/v2/meta/estado_consenso.binarypb?alt=1",
+  );
+  assertEquals(cfgCustom.limites.idadeEstadoConsensoMin, 90);
+
+  const metricasBase: MetricasVm = {
+    memoria: { totalKb: 1000, disponivelKb: 700, percentualUso: 30 },
+    disco: { totalKb: 1000, usadoKb: 300, disponivelKb: 700, percentualUso: 30 },
+    carga: { media1m: 0.2, media5m: 0.2, media15m: 0.2 },
+    containers: { saudaveis: ["ntfy"], degradados: [] },
+    pipelineDinamico: {
+      url: URL_INDICE_DINAMICO_PADRAO,
+      disponivel: true,
+      statusHttp: 200,
+      ultimoModificadoIso: "2026-12-31T14:00:00.000Z",
+      idadeMinutos: 5,
+      erro: null,
+    },
+  };
+
+  assertEquals(
+    avaliarSaudeVm({
+      ...metricasBase,
+      pipelineConsenso: {
+        url: URL_ESTADO_CONSENSO_PADRAO,
+        disponivel: true,
+        statusHttp: 200,
+        ultimoModificadoIso: "2026-12-31T13:00:00.000Z",
+        idadeMinutos: 75,
+        erro: null,
+      },
+    }),
+    [],
+  );
+
+  const alertasAtrasado = avaliarSaudeVm({
+    ...metricasBase,
+    pipelineConsenso: {
+      url: URL_ESTADO_CONSENSO_PADRAO,
+      disponivel: true,
+      statusHttp: 200,
+      ultimoModificadoIso: "2026-12-31T12:40:00.000Z",
+      idadeMinutos: 76.5,
+      erro: null,
+    },
+  });
+  assertEquals(alertasAtrasado.length, 1);
+  assertEquals(alertasAtrasado[0].chave, "pipeline_consenso_parado");
+  assertEquals(alertasAtrasado[0].nivel, "error");
+  assertEquals(alertasAtrasado[0].tags.recurso, "pipeline_consenso");
+  assertEquals(alertasAtrasado[0].extras.idade_minutos, 76.5);
+  assertEquals(alertasAtrasado[0].extras.limite_idade_min, 75);
+
+  const alertasIndisp = avaliarSaudeVm({
+    ...metricasBase,
+    pipelineConsenso: {
+      url: URL_ESTADO_CONSENSO_PADRAO,
+      disponivel: false,
+      statusHttp: 404,
+      ultimoModificadoIso: null,
+      idadeMinutos: null,
+      erro: "HTTP 404",
+    },
+  });
+  assertEquals(alertasIndisp.length, 1);
+  assertEquals(alertasIndisp[0].chave, "pipeline_consenso_parado");
+  assertEquals(alertasIndisp[0].extras.erro, "HTTP 404");
+
+  const dirProc = await Deno.makeTempDir({ prefix: "proc_vm_consenso_" });
+  const urlsConsultadas: string[] = [];
+  const agora = Date.parse("2026-12-31T14:30:00.000Z");
+  try {
+    await Deno.writeTextFile(
+      `${dirProc}/meminfo`,
+      "MemTotal: 1000000 kB\nMemAvailable: 700000 kB\n",
+    );
+    await Deno.writeTextFile(`${dirProc}/loadavg`, "0.15 0.10 0.05 1/90 123\n");
+    const metricas = await coletarMetricasHostVm(
+      {
+        caminhoProc: dirProc,
+        caminhoRaizDisco: "/",
+        dockerApiUrl: "http://docker-socket-proxy:2375",
+        socketDocker: "/var/run/docker.sock",
+        containersEsperados: ["ntfy"],
+        urlIndiceDinamico: URL_INDICE_DINAMICO_PADRAO,
+        urlEstadoConsenso: URL_ESTADO_CONSENSO_PADRAO,
+      },
+      {
+        executarDf: () =>
+          Promise.resolve(
+            "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 10000 3000 7000 30% /\n",
+          ),
+        fetchDockerApi: () =>
+          Promise.resolve(
+            new Response(
+              JSON.stringify([{ Names: ["/ntfy"], State: "running", Status: "Up 1h" }]),
+              { status: 200 },
+            ),
+          ),
+        fetchPipeline: (input) => {
+          const url = String(input);
+          urlsConsultadas.push(url);
+          const lastModified = url.includes("estado_consenso")
+            ? "Thu, 31 Dec 2026 13:00:00 GMT"
+            : "Thu, 31 Dec 2026 14:25:00 GMT";
+          return Promise.resolve(
+            new Response(null, { status: 200, headers: { "Last-Modified": lastModified } }),
+          );
+        },
+        agoraMs: () => agora,
+      },
+    );
+    assertEquals(
+      urlsConsultadas.sort(),
+      [URL_INDICE_DINAMICO_PADRAO, URL_ESTADO_CONSENSO_PADRAO].sort(),
+    );
+    assertEquals(metricas.pipelineDinamico?.disponivel, true);
+    assertEquals(metricas.pipelineDinamico?.idadeMinutos, 5);
+    assertEquals(metricas.pipelineConsenso?.disponivel, true);
+    assertEquals(metricas.pipelineConsenso?.idadeMinutos, 90);
+
+    const sentryFake = new ClienteSentryVmFake();
+    const controlador = new ControladorAlertasTransicao();
+    const resCiclo = await executarCicloMonitoramento({
+      dsnSentry: "https://chave@o123.ingest.sentry.io/456",
+      clienteSentry: sentryFake,
+      controladorAlertas: controlador,
+      agoraMs: () => agora,
+      coletarMetricas: () => Promise.resolve(metricas),
+    });
+    assertEquals(resCiclo.alertasAtivos.map((a) => a.chave), ["pipeline_consenso_parado"]);
+    assertEquals(resCiclo.alertasEnviados, 1);
+    assertEquals(sentryFake.eventos[0].fingerprint, [
+      "vm-servicos-saude",
+      "pipeline_consenso_parado",
+    ]);
+    assertEquals(sentryFake.checkIns.map((c) => c.status), ["in_progress", "ok"]);
+  } finally {
+    await Deno.remove(dirProc, { recursive: true });
+  }
 });
