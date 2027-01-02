@@ -2,12 +2,14 @@
 // SPDX-License-Identifier: MPL-2.0
 
 /**
- * Emissor de telemetria histórica das 13 fontes climáticas para o Painel Aresta
- * (`POST /api/v1/painel/ingestao/saude-clima`, PEA-0044), consumindo 100% do contrato
- * canônico em `aresta_api/openapi/generated/ts/painel.ts`.
+ * Emissor de telemetria histórica de saúde climática para o Painel Aresta
+ * (`POST /api/v1/painel/ingestao/saude-clima`, PEA-0044 + PMA-0068), consumindo
+ * 100% do contrato canônico em `aresta_api/openapi/generated/ts/painel.ts`.
  *
- * Opera em modo não-bloqueante em relação à publicação climática: qualquer falha HTTP
- * ou de rede é reportada explicitamente ao Sentry sem abortar o tick já publicado.
+ * Emite sempre as 4 fontes em tempo real/alerta coletadas pela Edge Function e
+ * anexa exclusivamente os pilares NWP efetivamente presentes em
+ * `EstadoConsensoClima.saude_fontes` (sem fabricar `"indisponivel"` para fontes
+ * ausentes ou geridas por outros manifestos do `aresta_pipelines`).
  */
 
 import {
@@ -16,6 +18,10 @@ import {
   ROTA_INGERIR_SAUDE_CLIMA,
   URL_SERVIDOR_PADRAO,
 } from "../../../aresta_api/openapi/generated/ts/painel.ts";
+import {
+  type EstadoConsensoClima,
+  StatusSaudeFonteDinamica_Enum,
+} from "../../../aresta_api/proto/generated/ts/dinamico.ts";
 import {
   type InterfaceRelatorSentry,
   relatarErroSentry,
@@ -27,21 +33,23 @@ import {
 
 export const TIMEOUT_INGESTAO_SAUDE_CLIMA_MS = 5_000;
 
-/** Catálogo das 12 fontes climáticas coletadas na Edge Function (`weathernext_3` reportado via R2 pelo `aresta_pipelines`). */
-export const FONTES_CLIMA_PAINEL_EDGE_12 = [
+/** Catálogo das 4 fontes climáticas em tempo real/alerta coletadas na Edge Function de 10 min. */
+export const FONTES_CLIMA_PAINEL_EDGE_4 = [
   "cemaden",
   "rainviewer",
   "nasa_firms_inpe",
-  "pardig",
   "inmet_avisos",
-  "open_meteo_ecmwf_ifs",
-  "open_meteo_ecmwf_aifs",
-  "open_meteo_gfs",
-  "open_meteo_icon",
-  "open_meteo_ukmo",
-  "met_norway",
-  "open_meteo_gem",
 ] as const;
+
+/** Mapeamento dos pilares NWP presentes em `EstadoConsensoClima.saude_fontes` para IDs do Painel Aresta. */
+export const MAPA_PILAR_CONSENSO_PARA_PAINEL: Readonly<Record<string, string>> = {
+  ecmwf_ifs: "open_meteo_ecmwf_ifs",
+  ecmwf_aifs025_single: "open_meteo_ecmwf_aifs",
+  ncep_gfs013: "open_meteo_gfs",
+  dwd_icon_unificado: "open_meteo_icon",
+  ukmo_global_deterministic_10km: "open_meteo_ukmo",
+  weathernext_3: "weathernext_3",
+};
 
 export interface EntradaPayloadSaudeClimaPainel {
   geradoEm: string;
@@ -51,7 +59,9 @@ export interface EntradaPayloadSaudeClimaPainel {
   /** Fontes que efetivamente coletaram dados novos neste tick (exclui ticks ociosos/304/propagados). */
   fontesComColetaNoTick?: ReadonlySet<string>;
   ultimaAtualizacaoPorFonte: Readonly<Record<string, string>>;
-  ultimoQuadroPardigUtc?: string | null;
+  estadoConsenso?: EstadoConsensoClima | null;
+  /** `true` quando `estadoConsenso.gerado_em` avançou neste tick em relação ao último registrado. */
+  consensoAtualizadoNoTick?: boolean;
   ufsFalhasCemaden: ReadonlyArray<string>;
 }
 
@@ -74,9 +84,19 @@ export interface ResultadoEnvioSaudeClimaPainel {
   erro: string | null;
 }
 
+function mapearStatusProtoParaLog(
+  status: number,
+): EstadoFonteClimaLog["status"] {
+  if (status === StatusSaudeFonteDinamica_Enum.OK) return "ok";
+  if (status === StatusSaudeFonteDinamica_Enum.PARCIAL) return "parcial";
+  if (status === StatusSaudeFonteDinamica_Enum.DEGRADADA) return "falha";
+  return "indisponivel";
+}
+
 /**
  * Monta o payload canônico `RequisicaoIngestaoSaudeClima` a partir do estado real
- * do tick de `atualizar-dados-dinamicos`, sanitizando carimbos internos do Sentry.
+ * do tick de `atualizar-dados-dinamicos` e dos pilares presentes em `EstadoConsensoClima`,
+ * sanitizando carimbos internos do Sentry.
  */
 export function montarPayloadSaudeClimaPainel(
   entrada: EntradaPayloadSaudeClimaPainel,
@@ -84,11 +104,9 @@ export function montarPayloadSaudeClimaPainel(
   const saudeJson = entrada.saudeAtual.paraJson();
   const fontes: Record<string, EstadoFonteClimaLog> = {};
 
-  for (const fonteId of FONTES_CLIMA_PAINEL_EDGE_12) {
+  for (const fonteId of FONTES_CLIMA_PAINEL_EDGE_4) {
     const reg = saudeJson[fonteId];
-    const rodadaUtc = fonteId === "pardig"
-      ? (entrada.ultimoQuadroPardigUtc ?? null)
-      : (entrada.ultimaAtualizacaoPorFonte[fonteId] ?? null);
+    const rodadaUtc = entrada.ultimaAtualizacaoPorFonte[fonteId] ?? null;
     const detalheLimpo = limparCarimboAlertaSentry(reg?.detalhe);
     const coletou = entrada.fontesComColetaNoTick
       ? entrada.fontesComColetaNoTick.has(fonteId)
@@ -97,6 +115,19 @@ export function montarPayloadSaudeClimaPainel(
     fontes[fonteId] = {
       status: reg?.status ?? "indisponivel",
       coletou,
+      rodada_utc: rodadaUtc,
+      detalhe: detalheLimpo.length > 0 ? detalheLimpo : null,
+    };
+  }
+
+  for (const pilar of entrada.estadoConsenso?.saude_fontes ?? []) {
+    const fontePainel = MAPA_PILAR_CONSENSO_PARA_PAINEL[pilar.fonte_id];
+    if (!fontePainel) continue;
+    const detalheLimpo = limparCarimboAlertaSentry(pilar.detalhe);
+    const rodadaUtc = pilar.ultima_coleta_valida_em || null;
+    fontes[fontePainel] = {
+      status: mapearStatusProtoParaLog(pilar.status),
+      coletou: Boolean(entrada.consensoAtualizadoNoTick),
       rodada_utc: rodadaUtc,
       detalhe: detalheLimpo.length > 0 ? detalheLimpo : null,
     };
@@ -122,7 +153,7 @@ export function montarPayloadSaudeClimaPainel(
 }
 
 /**
- * Envia o snapshot de saúde das 13 fontes ao `aresta-painel-api`.
+ * Envia o snapshot de saúde climática ao `aresta-painel-api`.
  * Quando `PAINEL_INGESTAO_CLIMA_TOKEN` não estiver definido, retorna sem disparar rede.
  */
 export async function enviarSaudeClimaPainel(

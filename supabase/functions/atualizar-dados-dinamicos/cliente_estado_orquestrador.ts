@@ -3,21 +3,12 @@
 
 /**
  * Cliente PostgREST/RPC exclusivo de `service_role` para as tabelas privadas do pipeline
- * climático (`PEA-0017` + `PEA-0040`): `public.estado_orquestrador_clima`,
- * `public.estado_celulas_clima`, `public.pontos_calibracao_privados` e
- * `public.cache_cadastro_cemaden`.
+ * climático (`PEA-0017` + `PEA-0040` + `PMA-0068`): `public.estado_orquestrador_clima`,
+ * `public.pontos_calibracao_privados` e `public.cache_cadastro_cemaden`.
  */
 
-import type {
-  SerieCelulaPrevisaoR2,
-  SeriePrevisaoHistoricoR2,
-} from "../../../aresta_api/openapi/generated/ts/clima_dinamico.ts";
 import type { AlertaOficialInmet } from "../../../aresta_api/proto/generated/ts/dinamico.ts";
-import type { CacheMetNorwayCelula } from "./coletor_previsao_met_norway.ts";
-import type {
-  BackoffFonte,
-  IdFontePrevisaoPublica,
-} from "./registro_fontes_clima.ts";
+import type { BackoffFonte } from "./registro_fontes_clima.ts";
 import type {
   BolhaChuvaJson,
   BolhaIncendioJson,
@@ -30,15 +21,10 @@ export const TAMANHO_PAGINA_ESTADO_CELULAS = 1_000;
 
 export const ROTA_ESTADO_ORQUESTRADOR_CLIMA =
   "/rest/v1/estado_orquestrador_clima";
-export const ROTA_ESTADO_CELULAS_CLIMA = "/rest/v1/estado_celulas_clima";
 export const ROTA_PONTOS_CALIBRACAO_PRIVADOS =
   "/rest/v1/pontos_calibracao_privados";
 export const ROTA_RPC_SALVAR_ESTADO_ORQUESTRADOR =
   "/rest/v1/rpc/salvar_estado_orquestrador_clima";
-export const ROTA_RPC_UPSERT_ESTADO_CELULAS =
-  "/rest/v1/rpc/upsert_estado_celulas_clima";
-export const ROTA_RPC_LIMPAR_CELULAS_ORFAS =
-  "/rest/v1/rpc/limpar_celulas_orfas_clima";
 export const ROTA_CACHE_CADASTRO_CEMADEN =
   "/rest/v1/cache_cadastro_cemaden";
 export const ROTA_RPC_SALVAR_CACHE_CEMADEN =
@@ -86,25 +72,6 @@ export interface ResultadoAuditoriaInfraClima {
   falhas_cron: FalhaCronPgAuditoria[];
 }
 
-/** Linha granular de `public.estado_celulas_clima` (1 linha por par `(fonte_id, celula_id)` público). */
-export interface LinhaEstadoCelulaClima {
-  fonte_id: IdFontePrevisaoPublica;
-  celula_id: string;
-  grade_graus: number;
-  latitude_celula: number;
-  longitude_celula: number;
-  altitude_modelo_m: number | null;
-  rodada_modelo_utc: string | null;
-  atualizado_em?: string;
-  serie_120h: SeriePrevisaoHistoricoR2;
-}
-
-/** Mapa em memória `fonte_id -> (celula_id -> SerieCelulaPrevisaoR2)` carregado de `estado_celulas_clima`. */
-export type EstadoCelulasClimaPorFonte = Record<
-  string,
-  Record<string, SerieCelulaPrevisaoR2>
->;
-
 /** Registro ativo lido de `public.pontos_calibracao_privados` (`service_role` apenas). */
 export interface PontoCalibracaoPrivado {
   ponto_id: string;
@@ -133,15 +100,7 @@ export interface CacheEstadoTempoReal {
   altitudes_por_pico?: Record<string, number | null>;
   malha_viaria_verificada_em?: string;
   malha_viaria_hash_picos?: string;
-  /** Último `init_time` ISO-8601 UTC confirmado no R2 Privado do WeatherNext 3 (PEA-0035 / PEA-0040). */
-  ultimo_init_weathernext_utc?: string;
-  /** Mês UTC (`YYYY-MM`) do acumulador mensal de cota gratuita do BigQuery. */
-  mes_cota_bigquery_utc?: string;
-  /** Soma mensal de `totalBytesBilled` reportados pelo BigQuery em `mes_cota_bigquery_utc`. */
-  bytes_cobrados_bigquery_mes?: number;
-  /** Carimbo ISO-8601 do último alerta deduplicado de 80% de 1 TiB enviado ao Sentry. */
-  ultimo_alerta_cota_bigquery_em?: string;
-  /** Checksum SHA-256 publicado de `LICENCA.txt` na raiz de `dinamico.arestaclimb.com` (PEA-0037). */
+  /** Checksum SHA-256 publicado de `LICENCA.txt` na raiz de `dinamico.arestaclimb.com` (PEA-0037 / PMA-0068). */
   checksum_sha256_licenca_dinamico?: string;
   /** Último hash SHA-256 canônico (sem `coletado_em`) dos avisos INMET gravados em `v2/observacoes/inmet_avisos/`. */
   ultimo_hash_avisos_inmet_v2?: string;
@@ -155,15 +114,14 @@ export interface CacheEstadoTempoReal {
   ultima_data_catalogo_calibracao_v2_utc?: string;
   /** Último hash SHA-256 dos pontos privados ordenados gravados em `v2/calibracao/catalogo/`. */
   ultimo_hash_catalogo_calibracao_v2?: string;
-  /** Último `hashCatalogoPicos` para o qual a limpeza de células órfãs foi executada nas 7 fontes públicas. */
-  ultimo_hash_limpeza_celulas_orfas?: string;
-  /** Carimbo ISO-8601 de início do ciclo multi-tick em andamento do MET Norway (`<= 65` células HTTP por tick). */
-  met_norway_ciclo_iniciado_em?: string;
+  /** Último `gerado_em` observado em `v2/meta/estado_consenso.binarypb` (guarda pós-bootstrap e detecção de nova rodada). */
+  ultimo_consenso_gerado_em?: string;
+  /** Último `gerado_em` observado em `v2/meta/estado_consenso_sem_wn3.binarypb` (guarda pós-bootstrap). */
+  ultimo_consenso_sem_wn3_gerado_em?: string;
 }
 
-/** Metadados leves persistidos por pico em `estado_orquestrador_clima.estado_picos` (sem séries horárias, ~150 B/pico). */
+/** Metadados leves persistidos por pico em `estado_orquestrador_clima.estado_picos` (alertas INMET + comunidade ODbL 1.0). */
 export interface EstadoPicoPersistido {
-  checksum_sha256_previsao_publicado: string;
   /** Checksum SHA-256 exato dos bytes `.binarypb` publicados em `v1/picos/{pico_id}/comunidade.binarypb`. */
   checksum_sha256_comunidade_publicado?: string;
   /** Checksum SHA-256 determinístico do conteúdo comunitário (com `gerado_em = ""`) para evitar escrita redundante. */
@@ -182,8 +140,6 @@ export interface EstadoOrquestradorClima {
   ultima_data_arquivada_utc: string | null;
   backoff_por_fonte: Record<string, BackoffFonte>;
   saude_fontes: Record<string, EstadoFonteJson>;
-  /** Cache MET Norway indexado por `celula_id` (reutiliza a coluna SQL existente). */
-  cache_met_norway_por_pico: Record<string, CacheMetNorwayCelula>;
   cache_estado_tempo_real: CacheEstadoTempoReal;
   estado_picos: Record<string, EstadoPicoPersistido>;
 }
@@ -195,7 +151,6 @@ export function criarEstadoOrquestradorVazio(): EstadoOrquestradorClima {
     ultima_data_arquivada_utc: null,
     backoff_por_fonte: {},
     saude_fontes: {},
-    cache_met_norway_por_pico: {},
     cache_estado_tempo_real: {},
     estado_picos: {},
   };
@@ -210,7 +165,10 @@ function cabecalhosServiceRole(chaveServiceRole: string): Record<string, string>
   };
 }
 
-/** Projeta estritamente os campos leves permitidos de `EstadoPicoPersistido`, descartando eventual `series_por_fonte` legado. */
+/**
+ * Projeta estritamente os campos leves permitidos de `EstadoPicoPersistido`,
+ * descartando campos legados (`series_por_fonte` e `checksum_sha256_previsao_publicado`).
+ */
 function sanitizarEstadoPicosLido(
   bruto: unknown,
 ): Record<string, EstadoPicoPersistido> {
@@ -220,10 +178,6 @@ function sanitizarEstadoPicosLido(
     if (!item || typeof item !== "object") continue;
     const ep = item as Record<string, unknown>;
     const projetado: EstadoPicoPersistido = {
-      checksum_sha256_previsao_publicado:
-        typeof ep.checksum_sha256_previsao_publicado === "string"
-          ? ep.checksum_sha256_previsao_publicado
-          : "",
       atualizado_em: typeof ep.atualizado_em === "string" ? ep.atualizado_em : "",
       alertas_atualizados_em: typeof ep.alertas_atualizados_em === "string"
         ? ep.alertas_atualizados_em
@@ -279,15 +233,17 @@ export async function lerEstadoOrquestradorSupabase(
     ultima_data_arquivada_utc: linha.ultima_data_arquivada_utc ?? null,
     backoff_por_fonte: linha.backoff_por_fonte ?? vazio.backoff_por_fonte,
     saude_fontes: linha.saude_fontes ?? vazio.saude_fontes,
-    cache_met_norway_por_pico: linha.cache_met_norway_por_pico ??
-      vazio.cache_met_norway_por_pico,
     cache_estado_tempo_real: linha.cache_estado_tempo_real ??
       vazio.cache_estado_tempo_real,
     estado_picos: sanitizarEstadoPicosLido(linha.estado_picos),
   };
 }
 
-/** Persiste atomicamente o estado consolidado do orquestrador via RPC transacional. */
+/**
+ * Persiste atomicamente o estado consolidado do orquestrador via RPC transacional,
+ * zerando colunas legadas migradas para `aresta_pipelines` (`p_ultimo_quadro_pardig_utc: null`
+ * e `p_cache_met_norway_por_pico: {}`).
+ */
 export async function salvarEstadoOrquestradorSupabase(
   supabaseUrl: string,
   chaveServiceRole: string,
@@ -301,11 +257,11 @@ export async function salvarEstadoOrquestradorSupabase(
       headers: cabecalhosServiceRole(chaveServiceRole),
       body: JSON.stringify({
         p_ultima_atualizacao_por_fonte: estado.ultima_atualizacao_por_fonte,
-        p_ultimo_quadro_pardig_utc: estado.ultimo_quadro_pardig_utc,
+        p_ultimo_quadro_pardig_utc: null,
         p_ultima_data_arquivada_utc: estado.ultima_data_arquivada_utc,
         p_backoff_por_fonte: estado.backoff_por_fonte,
         p_saude_fontes: estado.saude_fontes,
-        p_cache_met_norway_por_pico: estado.cache_met_norway_por_pico,
+        p_cache_met_norway_por_pico: {},
         p_cache_estado_tempo_real: estado.cache_estado_tempo_real,
         p_estado_picos: sanitizarEstadoPicosLido(estado.estado_picos),
       }),
@@ -318,143 +274,6 @@ export async function salvarEstadoOrquestradorSupabase(
     );
   }
   await resp.body?.cancel();
-}
-
-/**
- * Lê todas as linhas de `public.estado_celulas_clima` usando paginação determinística
- * (`Range` de `1.000` itens, evitando truncamento silencioso de `max_rows = 1000` no PostgREST)
- * e reidratando explicitamente `latitude_celula`, `longitude_celula` e `altitude_modelo_m`
- * das colunas SQL em cada `SerieCelulaPrevisaoR2`.
- */
-export async function lerEstadoCelulasClimaSupabase(
-  supabaseUrl: string,
-  chaveServiceRole: string,
-  timeoutMs: number = TIMEOUT_ORQUESTRADOR_SUPABASE_MS,
-): Promise<EstadoCelulasClimaPorFonte> {
-  const resultado: EstadoCelulasClimaPorFonte = {};
-  let inicio = 0;
-
-  while (true) {
-    const fim = inicio + TAMANHO_PAGINA_ESTADO_CELULAS - 1;
-    const resp = await fetch(
-      `${supabaseUrl}${ROTA_ESTADO_CELULAS_CLIMA}?select=fonte_id,celula_id,grade_graus,latitude_celula,longitude_celula,altitude_modelo_m,rodada_modelo_utc,serie_120h&order=fonte_id.asc,celula_id.asc`,
-      {
-        headers: {
-          ...cabecalhosServiceRole(chaveServiceRole),
-          "Range-Unit": "items",
-          Range: `${inicio}-${fim}`,
-        },
-        signal: AbortSignal.timeout(timeoutMs),
-      },
-    );
-    if (!resp.ok && resp.status !== 206) {
-      throw new Error(
-        `Leitura de ${ROTA_ESTADO_CELULAS_CLIMA} falhou: HTTP ${resp.status} ${await resp.text()}`,
-      );
-    }
-    const pagina = (await resp.json()) as Array<Partial<LinhaEstadoCelulaClima>>;
-    if (!Array.isArray(pagina)) {
-      throw new Error(
-        `Resposta inesperada de ${ROTA_ESTADO_CELULAS_CLIMA}: esperado array JSON.`,
-      );
-    }
-
-    for (const linha of pagina) {
-      if (
-        typeof linha.fonte_id !== "string" ||
-        typeof linha.celula_id !== "string" ||
-        typeof linha.latitude_celula !== "number" ||
-        typeof linha.longitude_celula !== "number" ||
-        !linha.serie_120h ||
-        typeof linha.serie_120h !== "object"
-      ) {
-        continue;
-      }
-      const porCelula = resultado[linha.fonte_id] ??
-        (resultado[linha.fonte_id] = {});
-      const altitudeModelo =
-        typeof linha.altitude_modelo_m === "number" &&
-          Number.isFinite(linha.altitude_modelo_m)
-          ? linha.altitude_modelo_m
-          : null;
-      porCelula[linha.celula_id] = {
-        ...(linha.serie_120h as SeriePrevisaoHistoricoR2),
-        fonte_id: linha.fonte_id as SerieCelulaPrevisaoR2["fonte_id"],
-        latitude_celula: linha.latitude_celula,
-        longitude_celula: linha.longitude_celula,
-        altitude_modelo_m: altitudeModelo,
-      };
-    }
-
-    if (pagina.length < TAMANHO_PAGINA_ESTADO_CELULAS) {
-      break;
-    }
-    inicio += TAMANHO_PAGINA_ESTADO_CELULAS;
-  }
-
-  return resultado;
-}
-
-/** Grava em lote as células públicas atualizadas de uma fonte via RPC `upsert_estado_celulas_clima`. */
-export async function upsertEstadoCelulasClimaSupabase(
-  supabaseUrl: string,
-  chaveServiceRole: string,
-  linhas: ReadonlyArray<LinhaEstadoCelulaClima>,
-  timeoutMs: number = TIMEOUT_ORQUESTRADOR_SUPABASE_MS,
-): Promise<number> {
-  if (linhas.length === 0) return 0;
-  const resp = await fetch(
-    `${supabaseUrl}${ROTA_RPC_UPSERT_ESTADO_CELULAS}`,
-    {
-      method: "POST",
-      headers: cabecalhosServiceRole(chaveServiceRole),
-      body: JSON.stringify({ p_linhas: [...linhas] }),
-      signal: AbortSignal.timeout(timeoutMs),
-    },
-  );
-  if (!resp.ok) {
-    throw new Error(
-      `RPC ${ROTA_RPC_UPSERT_ESTADO_CELULAS} falhou (${resp.status}): ${await resp.text()}`,
-    );
-  }
-  const texto = (await resp.text()).trim();
-  const total = texto.length > 0 ? Number(texto) : linhas.length;
-  return Number.isFinite(total) ? total : linhas.length;
-}
-
-/** Remove células órfãs de `fonteId` em `estado_celulas_clima` preservando exclusivamente `celulasValidas`. */
-export async function limparCelulasOrfasClimaSupabase(
-  supabaseUrl: string,
-  chaveServiceRole: string,
-  fonteId: IdFontePrevisaoPublica,
-  celulasValidas: ReadonlyArray<string>,
-  timeoutMs: number = TIMEOUT_ORQUESTRADOR_SUPABASE_MS,
-): Promise<number> {
-  if (celulasValidas.length === 0) {
-    throw new Error(
-      `celulasValidas não pode ser vazio ao limpar células órfãs de '${fonteId}'.`,
-    );
-  }
-  const resp = await fetch(
-    `${supabaseUrl}${ROTA_RPC_LIMPAR_CELULAS_ORFAS}`,
-    {
-      method: "POST",
-      headers: cabecalhosServiceRole(chaveServiceRole),
-      body: JSON.stringify({
-        p_fonte_id: fonteId,
-        p_celulas_validas: [...celulasValidas],
-      }),
-      signal: AbortSignal.timeout(timeoutMs),
-    },
-  );
-  if (!resp.ok) {
-    throw new Error(
-      `RPC ${ROTA_RPC_LIMPAR_CELULAS_ORFAS} falhou (${resp.status}): ${await resp.text()}`,
-    );
-  }
-  const texto = (await resp.text()).trim();
-  const total = texto.length > 0 ? Number(texto) : 0;
-  return Number.isFinite(total) ? total : 0;
 }
 
 /** Lê todos os pontos ativos de `public.pontos_calibracao_privados` (`service_role` apenas, com paginação `Range`). */

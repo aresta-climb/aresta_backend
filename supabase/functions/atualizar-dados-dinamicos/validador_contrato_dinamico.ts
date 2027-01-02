@@ -14,10 +14,9 @@ import {
   FonteDeslocamentoChuva_Enum,
   type IndiceDinamico,
   NivelAlertaInmet_Enum,
-  type PrevisaoPicoDetalhada,
-  type ResumoDiaPrevisao,
+  type ResumoConsensoPicoMapa,
+  type ResumoDiaConsensoMapa,
   type SaudeFonteDinamica,
-  type SeriePrevisaoFonte,
   StatusMedicaoChuvaDinamico_Enum,
   StatusSaudeFonteDinamica_Enum,
   TipoArtefatoDinamico_Enum,
@@ -26,9 +25,18 @@ import {
 const REGEX_PICO_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const REGEX_SHA256_HEX = /^[0-9a-f]{64}$/;
 const REGEX_DATA_LOCAL = /^\d{4}-\d{2}-\d{2}$/;
+const REGEX_SHARD_CONSENSO =
+  /^v2\/consenso\/(sem_wn3\/)?shards\/s([0-9]{2,})\.binarypb\?v=([0-9a-f]{64})$/;
 
 function ehTimestampIsoValido(texto: string): boolean {
   return texto.length > 0 && Number.isFinite(Date.parse(texto));
+}
+
+function ehDataCalendarioValida(dataIso: string): boolean {
+  if (!REGEX_DATA_LOCAL.test(dataIso)) return false;
+  const ms = Date.parse(`${dataIso}T00:00:00Z`);
+  if (!Number.isFinite(ms)) return false;
+  return new Date(ms).toISOString().slice(0, 10) === dataIso;
 }
 
 function validarCoordenadaWgs84(lat: number, lon: number, contexto: string): void {
@@ -55,7 +63,7 @@ function validarAnelGeo(paresLonLat: ReadonlyArray<number>, contexto: string): v
   }
 }
 
-function validarCaminhoRelativoSeguro(caminho: string): string {
+function validarCaminhoRelativoSeguro(caminho: string): void {
   if (
     caminho.length === 0 ||
     caminho.includes("://") ||
@@ -77,7 +85,6 @@ function validarCaminhoRelativoSeguro(caminho: string): string {
   if (nomeArquivo.toLowerCase().endsWith(".tmp")) {
     throw new Error(`Nome de arquivo reservado (.tmp) em caminho_relativo: "${caminho}".`);
   }
-  return nomeArquivo;
 }
 
 function validarBolhaChuva(bolha: BolhaChuvaDinamica): void {
@@ -188,46 +195,6 @@ function validarSaudeFonte(fonte: SaudeFonteDinamica): void {
   }
 }
 
-function validarResumoDiaPrevisao(dia: ResumoDiaPrevisao, picoId: string): void {
-  if (!REGEX_DATA_LOCAL.test(dia.data_local) || !ehTimestampIsoValido(dia.data_local)) {
-    throw new Error(
-      `data_local inválida em ResumoDiaPrevisao [pico=${picoId}, data=${dia.data_local}].`,
-    );
-  }
-  if (
-    dia.total_modelos < 0 ||
-    dia.modelos_com_chuva < 0 ||
-    dia.modelos_com_chuva > dia.total_modelos
-  ) {
-    throw new Error(
-      `Contagem de modelos inválida em ResumoDiaPrevisao [pico=${picoId}, data=${dia.data_local}].`,
-    );
-  }
-  const camposChuva: ReadonlyArray<[string, number]> = [
-    ["chuva_min_mm", dia.chuva_min_mm],
-    ["chuva_mediana_mm", dia.chuva_mediana_mm],
-    ["chuva_max_mm", dia.chuva_max_mm],
-  ];
-  for (const [campo, valor] of camposChuva) {
-    if (!Number.isNaN(valor) && (!Number.isFinite(valor) || valor < 0)) {
-      throw new Error(
-        `Valor de chuva inválido em ResumoDiaPrevisao [pico=${picoId}, data=${dia.data_local}, campo=${campo}, valor=${valor}].`,
-      );
-    }
-  }
-  const camposTemp: ReadonlyArray<[string, number]> = [
-    ["temp_min_c", dia.temp_min_c],
-    ["temp_max_c", dia.temp_max_c],
-  ];
-  for (const [campo, valor] of camposTemp) {
-    if (!Number.isNaN(valor) && !Number.isFinite(valor)) {
-      throw new Error(
-        `Valor de temperatura infinito em ResumoDiaPrevisao [pico=${picoId}, data=${dia.data_local}, campo=${campo}].`,
-      );
-    }
-  }
-}
-
 function validarAlertaInmet(alerta: AlertaOficialInmet, picoId: string): void {
   if (
     alerta.id_aviso.length === 0 ||
@@ -247,61 +214,140 @@ function validarAlertaInmet(alerta: AlertaOficialInmet, picoId: string): void {
   }
 }
 
-function validarFaixaVetorFloat(
-  vetor: ReadonlyArray<number>,
-  campo: string,
-  min: number | null,
-  max: number | null,
-  picoId: string,
-  fonteId: string,
-): void {
-  for (const valor of vetor) {
-    if (Number.isNaN(valor)) continue;
-    if (!Number.isFinite(valor)) {
-      throw new Error(
-        `Valor infinito em SeriePrevisaoFonte [pico=${picoId}, fonte=${fonteId}, campo=${campo}].`,
-      );
-    }
-    if ((min !== null && valor < min) || (max !== null && valor > max)) {
-      throw new Error(
-        `Valor fora da faixa física em SeriePrevisaoFonte [pico=${picoId}, fonte=${fonteId}, campo=${campo}, valor=${valor}].`,
-      );
-    }
+function validarChuvaOpcional(valor: number, contexto: string): void {
+  if (Number.isNaN(valor)) return;
+  if (!Number.isFinite(valor) || valor < 0) {
+    throw new Error(`Valor de chuva inválido em ${contexto}: ${valor}.`);
   }
 }
 
-function validarSeriePrevisao(serie: SeriePrevisaoFonte, picoId: string): void {
+function validarProbabilidadeOpcional(valor: number, contexto: string): void {
+  if (Number.isNaN(valor)) return;
+  if (!Number.isFinite(valor) || valor < 0 || valor > 1) {
+    throw new Error(`Probabilidade fora de [0, 1] em ${contexto}: ${valor}.`);
+  }
+}
+
+function validarTemperaturaOpcional(valor: number, contexto: string): void {
+  if (Number.isNaN(valor)) return;
+  if (!Number.isFinite(valor)) {
+    throw new Error(`Temperatura infinita em ${contexto}.`);
+  }
+}
+
+function validarResumoDiaConsensoMapa(
+  dia: ResumoDiaConsensoMapa,
+  croquiUid: string,
+  indiceDia: number,
+): void {
+  const ctx = `ResumoDiaConsensoMapa [croqui=${croquiUid}, dia=${indiceDia}]`;
+  validarProbabilidadeOpcional(dia.prob_chuva_2mm, `${ctx}.prob_chuva_2mm`);
+  validarChuvaOpcional(dia.chuva_mm, `${ctx}.chuva_mm`);
+  validarProbabilidadeOpcional(dia.prob_raio_25km_n2, `${ctx}.prob_raio_25km_n2`);
+  validarTemperaturaOpcional(dia.temp_min_c, `${ctx}.temp_min_c`);
+  validarTemperaturaOpcional(dia.temp_max_c, `${ctx}.temp_max_c`);
   if (
-    serie.fonte_id.length === 0 ||
-    serie.passo_horas <= 0 ||
-    serie.horizonte_horas < 0 ||
-    serie.resolucao_nativa_horas <= 0 ||
-    !ehTimestampIsoValido(serie.coletado_em) ||
-    !ehTimestampIsoValido(serie.inicio_utc)
+    Number.isFinite(dia.temp_min_c) &&
+    Number.isFinite(dia.temp_max_c) &&
+    dia.temp_min_c > dia.temp_max_c
   ) {
     throw new Error(
-      `Metadados inválidos em SeriePrevisaoFonte [pico=${picoId}, fonte=${serie.fonte_id}].`,
+      `temp_min_c (${dia.temp_min_c}) > temp_max_c (${dia.temp_max_c}) em ${ctx}.`,
     );
   }
-  for (const codigo of serie.codigo_wmo) {
-    if (codigo !== -1 && (codigo < 0 || codigo > 99)) {
+}
+
+function validarConsensoIndice(indice: IndiceDinamico): void {
+  // Invariante biunívoca de bootstrap vazio: consenso_gerado_em === "" <=> todos os campos vazios
+  if (indice.consenso_gerado_em.length === 0) {
+    if (
+      indice.consenso_data_inicial_local.length > 0 ||
+      indice.consenso_degradado ||
+      indice.shards_consenso.length > 0 ||
+      indice.consensos_picos.length > 0
+    ) {
       throw new Error(
-        `codigo_wmo fora do intervalo válido em SeriePrevisaoFonte [pico=${picoId}, fonte=${serie.fonte_id}, valor=${codigo}].`,
+        "Estado parcial de consenso inválido em IndiceDinamico: consenso_gerado_em vazio exige todos os campos de consenso vazios.",
       );
     }
+    return;
   }
-  validarFaixaVetorFloat(serie.temp_c, "temp_c", null, null, picoId, serie.fonte_id);
-  validarFaixaVetorFloat(serie.ponto_orvalho_c, "ponto_orvalho_c", null, null, picoId, serie.fonte_id);
-  validarFaixaVetorFloat(serie.umidade_pct, "umidade_pct", 0, 100, picoId, serie.fonte_id);
-  validarFaixaVetorFloat(serie.chuva_mm, "chuva_mm", 0, null, picoId, serie.fonte_id);
-  validarFaixaVetorFloat(serie.prob_chuva_pct, "prob_chuva_pct", 0, 100, picoId, serie.fonte_id);
-  validarFaixaVetorFloat(serie.vento_kmh, "vento_kmh", 0, null, picoId, serie.fonte_id);
-  validarFaixaVetorFloat(serie.rajada_kmh, "rajada_kmh", 0, null, picoId, serie.fonte_id);
-  validarFaixaVetorFloat(serie.vento_dir_graus, "vento_dir_graus", 0, 360, picoId, serie.fonte_id);
-  validarFaixaVetorFloat(serie.radiacao_solar_wm2, "radiacao_solar_wm2", 0, null, picoId, serie.fonte_id);
-  validarFaixaVetorFloat(serie.indice_uv, "indice_uv", 0, null, picoId, serie.fonte_id);
-  validarFaixaVetorFloat(serie.indice_uv_ceu_limpo, "indice_uv_ceu_limpo", 0, null, picoId, serie.fonte_id);
-  validarFaixaVetorFloat(serie.neblina_pct, "neblina_pct", 0, 100, picoId, serie.fonte_id);
+
+  if (!ehTimestampIsoValido(indice.consenso_gerado_em)) {
+    throw new Error(
+      `Timestamp consenso_gerado_em inválido em IndiceDinamico: "${indice.consenso_gerado_em}".`,
+    );
+  }
+  if (!ehDataCalendarioValida(indice.consenso_data_inicial_local)) {
+    throw new Error(
+      `consenso_data_inicial_local inválida em IndiceDinamico: "${indice.consenso_data_inicial_local}".`,
+    );
+  }
+
+  const shardsDeclarados = new Set<number>();
+  let varianteEsperadaSemWn3: boolean | null = null;
+  for (const shard of indice.shards_consenso) {
+    if (shardsDeclarados.has(shard.shard_id)) {
+      throw new Error(`shard_id duplicado em shards_consenso: ${shard.shard_id}.`);
+    }
+    const match = REGEX_SHARD_CONSENSO.exec(shard.caminho_relativo_versionado);
+    if (!match) {
+      throw new Error(
+        `caminho_relativo_versionado inválido em shards_consenso [shard=${shard.shard_id}]: "${shard.caminho_relativo_versionado}".`,
+      );
+    }
+    const ehSemWn3 = Boolean(match[1]);
+    if (varianteEsperadaSemWn3 === null) {
+      varianteEsperadaSemWn3 = ehSemWn3;
+    } else if (varianteEsperadaSemWn3 !== ehSemWn3) {
+      throw new Error(
+        `Mistura de prefixos com_wn3 e sem_wn3 detectada em shards_consenso [shard=${shard.shard_id}].`,
+      );
+    }
+    const numeroArquivo = Number(match[2]);
+    if (numeroArquivo !== shard.shard_id) {
+      throw new Error(
+        `Número do arquivo diverge de shard_id em shards_consenso: arquivo=s${match[2]}, shard_id=${shard.shard_id}.`,
+      );
+    }
+    shardsDeclarados.add(shard.shard_id);
+  }
+
+  const uidsVistos = new Set<string>();
+  for (const pico of indice.consensos_picos) {
+    validarResumoConsensoPico(pico, shardsDeclarados, uidsVistos);
+  }
+}
+
+function validarResumoConsensoPico(
+  pico: ResumoConsensoPicoMapa,
+  shardsDeclarados: ReadonlySet<number>,
+  uidsVistos: Set<string>,
+): void {
+  if (!REGEX_PICO_ID.test(pico.croqui_uid)) {
+    throw new Error(`croqui_uid inválido em consensos_picos: "${pico.croqui_uid}".`);
+  }
+  if (uidsVistos.has(pico.croqui_uid)) {
+    throw new Error(`croqui_uid duplicado em consensos_picos: "${pico.croqui_uid}".`);
+  }
+  if (!shardsDeclarados.has(pico.shard_id)) {
+    throw new Error(
+      `shard_id ${pico.shard_id} não declarado em shards_consenso para croqui_uid="${pico.croqui_uid}".`,
+    );
+  }
+  uidsVistos.add(pico.croqui_uid);
+
+  validarChuvaOpcional(
+    pico.chuva_passada_24h_mm,
+    `ResumoConsensoPicoMapa [croqui=${pico.croqui_uid}].chuva_passada_24h_mm`,
+  );
+  validarChuvaOpcional(
+    pico.chuva_passada_72h_mm,
+    `ResumoConsensoPicoMapa [croqui=${pico.croqui_uid}].chuva_passada_72h_mm`,
+  );
+  for (let i = 0; i < pico.dias.length; i++) {
+    validarResumoDiaConsensoMapa(pico.dias[i], pico.croqui_uid, i);
+  }
 }
 
 /** Valida integralmente `IndiceDinamico` sob Fail-Fast antes da publicação no R2 público. */
@@ -339,54 +385,31 @@ export function validarIndiceDinamicoParaPublicacao(indice: IndiceDinamico): voi
         `alerta_inmet_maximo INDEFINIDO em ResumoDinamicoPico [pico=${resumo.pico_id}].`,
       );
     }
-    for (const dia of resumo.dias_previsao) {
-      validarResumoDiaPrevisao(dia, resumo.pico_id);
+    for (const alerta of resumo.alertas_inmet) {
+      validarAlertaInmet(alerta, resumo.pico_id);
     }
 
     const tiposVistos = new Set<number>();
-    const nomesVistos = new Set<string>();
     for (const artefato of resumo.arquivos) {
-      if (
-        artefato.tipo !== TipoArtefatoDinamico_Enum.PREVISAO &&
-        artefato.tipo !== TipoArtefatoDinamico_Enum.COMUNIDADE
-      ) {
+      if (artefato.tipo !== TipoArtefatoDinamico_Enum.COMUNIDADE) {
         throw new Error(
-          `TipoArtefatoDinamico inválido em ArtefatoDinamicoPico [pico=${resumo.pico_id}].`,
+          `TipoArtefatoDinamico inválido em ArtefatoDinamicoPico [pico=${resumo.pico_id}]: esperado COMUNIDADE.`,
         );
       }
-      const nomeArquivo = validarCaminhoRelativoSeguro(artefato.caminho_relativo);
+      validarCaminhoRelativoSeguro(artefato.caminho_relativo);
       if (!REGEX_SHA256_HEX.test(artefato.checksum_sha256)) {
         throw new Error(
           `checksum_sha256 inválido em ArtefatoDinamicoPico [pico=${resumo.pico_id}, checksum=${artefato.checksum_sha256}].`,
         );
       }
-      if (nomesVistos.has(nomeArquivo) || tiposVistos.has(artefato.tipo)) {
+      if (tiposVistos.has(artefato.tipo)) {
         throw new Error(
-          `Artefato duplicado em ResumoDinamicoPico [pico=${resumo.pico_id}, arquivo=${nomeArquivo}].`,
+          `Artefato duplicado em ResumoDinamicoPico [pico=${resumo.pico_id}, tipo=${artefato.tipo}].`,
         );
       }
-      nomesVistos.add(nomeArquivo);
       tiposVistos.add(artefato.tipo);
     }
   }
-}
 
-/** Valida integralmente `PrevisaoPicoDetalhada` sob Fail-Fast antes da publicação no R2 público. */
-export function validarPrevisaoPicoParaPublicacao(
-  previsao: PrevisaoPicoDetalhada,
-): void {
-  if (!REGEX_PICO_ID.test(previsao.pico_id)) {
-    throw new Error(`pico_id inseguro em PrevisaoPicoDetalhada: "${previsao.pico_id}".`);
-  }
-  if (!ehTimestampIsoValido(previsao.gerado_em)) {
-    throw new Error(
-      `Timestamp gerado_em inválido em PrevisaoPicoDetalhada [pico=${previsao.pico_id}].`,
-    );
-  }
-  for (const alerta of previsao.alertas_inmet) {
-    validarAlertaInmet(alerta, previsao.pico_id);
-  }
-  for (const serie of previsao.series) {
-    validarSeriePrevisao(serie, previsao.pico_id);
-  }
+  validarConsensoIndice(indice);
 }

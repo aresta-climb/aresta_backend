@@ -38,16 +38,26 @@ Deno.test("publicador_comunidade_dinamico: TEXTO_LICENCA_DINAMICO e garantirLice
   );
   assertStringIncludes(TEXTO_LICENCA_DINAMICO, "comunidade.binarypb");
   assertStringIncludes(TEXTO_LICENCA_DINAMICO, "comunidade.yaml");
-  assertStringIncludes(TEXTO_LICENCA_DINAMICO, "previsao.");
-  assertStringIncludes(TEXTO_LICENCA_DINAMICO, "indice.");
+  assertFalse(TEXTO_LICENCA_DINAMICO.includes("previsao."));
+  assertStringIncludes(TEXTO_LICENCA_DINAMICO, "v1/indice.");
+  assertStringIncludes(TEXTO_LICENCA_DINAMICO, "v1/sem_wn3/indice.");
+  assertStringIncludes(TEXTO_LICENCA_DINAMICO, "v2/consenso/*");
   for (const fonte of [
-    "ECMWF/Open-Meteo",
-    "MET Norway",
+    "ECMWF IFS/AIFS",
+    "Open-Meteo",
+    "NOAA/NCEP GFS/AIGFS/GEFS/HGEFS",
+    "DWD ICON/AICON",
+    "UKMO Global 10 km",
+    "MET Norway (CC BY 4.0)",
+    "Google DeepMind WeatherNext 3",
+    "Google DeepMind PARDIG-NRT",
+    "CPTEC/INPE MERGE",
+    "NASA GPM IMERG",
+    "NOAA GOES-19 GLM",
     "CEMADEN",
     "INMET",
     "RainViewer",
     "NASA FIRMS/INPE",
-    "PARDIG",
   ]) {
     assertStringIncludes(TEXTO_LICENCA_DINAMICO, fonte);
   }
@@ -373,13 +383,11 @@ Deno.test("publicador_comunidade_dinamico: pagina >1000 linhas, publica binarypb
   const sentry = new RelatorSentryFake();
   const estado = criarEstadoOrquestradorVazio();
   estado.estado_picos["br_mg_cipo"] = {
-    checksum_sha256_previsao_publicado: "1".repeat(64),
     atualizado_em: "2026-12-24T06:00:00Z",
     alertas_atualizados_em: "",
     alertas_inmet: [],
   };
   estado.estado_picos["br_rj_zerado"] = {
-    checksum_sha256_previsao_publicado: "",
     checksum_sha256_comunidade_publicado: "2".repeat(64),
     checksum_sha256_comunidade_conteudo: "3".repeat(64),
     comunidade_atualizado_em: "2026-12-24T05:00:00Z",
@@ -388,7 +396,6 @@ Deno.test("publicador_comunidade_dinamico: pagina >1000 linhas, publica binarypb
     alertas_inmet: [],
   };
   estado.estado_picos["pico_removido_catalogo"] = {
-    checksum_sha256_previsao_publicado: "",
     checksum_sha256_comunidade_publicado: "4".repeat(64),
     checksum_sha256_comunidade_conteudo: "5".repeat(64),
     atualizado_em: "",

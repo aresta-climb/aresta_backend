@@ -378,6 +378,104 @@ Deno.test("publicador_r2_sigv4: assina DELETE com SigV4 payload vazio aceitando 
       "HTTP 500",
     );
   } finally {
+    servidor.closeAllConnections?.();
+    servidor.close();
+  }
+});
+
+Deno.test("publicador_r2_sigv4: assina GET com SigV4 payload vazio retornando bytes em 200, null em 404 e falhando em 500", async () => {
+  const requisicoes: Array<{
+    metodo: string;
+    url: string;
+    headers: http.IncomingHttpHeaders;
+  }> = [];
+  let statusResposta = 200;
+  const payloadEsperado = new Uint8Array([0x0a, 0x05, 0x61, 0x62, 0x63]);
+
+  const servidor = http.createServer(async (req, res) => {
+    for await (const _ of req) {
+      // drena corpo vazio
+    }
+    requisicoes.push({
+      metodo: req.method ?? "",
+      url: req.url ?? "",
+      headers: req.headers,
+    });
+    res.setHeader("connection", "close");
+    if (statusResposta === 200) {
+      res.writeHead(200, {
+        "Content-Type": "application/x-protobuf",
+        ETag: '"etag-get-01"',
+      });
+      res.end(payloadEsperado);
+      return;
+    }
+    res.writeHead(statusResposta);
+    res.end(statusResposta >= 500 ? "InternalError" : "NoSuchKey");
+  });
+  await new Promise<void>((r) => servidor.listen(0, "127.0.0.1", r));
+  const porta = (servidor.address() as { port: number }).port;
+
+  try {
+    const publicador = new PublicadorR2SigV4({
+      accountId: "conta123",
+      accessKeyId: "AKIA_TESTE",
+      secretAccessKey: "SEGREDO_TESTE_R2",
+      urlBaseSobrescrita: `http://127.0.0.1:${porta}`,
+      relogio: () => new Date("2026-12-31T14:08:12.000Z"),
+    });
+
+    const hashVazio = await calcularSha256Hex(new Uint8Array(0));
+    const res200 = await publicador.baixarObjeto({
+      bucket: "aresta-dinamico",
+      chave: "v2/meta/estado_consenso.binarypb",
+    });
+    assert(res200 !== null);
+    assertEquals(res200.statusHttp, 200);
+    assertEquals(res200.etag, '"etag-get-01"');
+    assertEquals(res200.corpo, payloadEsperado);
+    assertEquals(requisicoes[0].metodo, "GET");
+    assertEquals(
+      requisicoes[0].url,
+      "/aresta-dinamico/v2/meta/estado_consenso.binarypb",
+    );
+    assertEquals(requisicoes[0].headers["x-amz-content-sha256"], hashVazio);
+    const sigEsperada = calcularAssinaturaSigV4Independente({
+      secretAccessKey: "SEGREDO_TESTE_R2",
+      metodo: "GET",
+      caminhoCanonico: "/aresta-dinamico/v2/meta/estado_consenso.binarypb",
+      headersAssinados: [
+        ["host", `127.0.0.1:${porta}`],
+        ["x-amz-content-sha256", hashVazio],
+        ["x-amz-date", "20261231T140812Z"],
+      ],
+      amzDate: "20261231T140812Z",
+      corpo: new Uint8Array(0),
+    });
+    assertStringIncludes(
+      String(requisicoes[0].headers["authorization"] ?? ""),
+      `Signature=${sigEsperada}`,
+    );
+
+    statusResposta = 404;
+    const res404 = await publicador.baixarObjeto({
+      bucket: "aresta-dinamico",
+      chave: "v2/meta/estado_consenso_sem_wn3.binarypb",
+    });
+    assertEquals(res404, null);
+
+    statusResposta = 500;
+    await assertRejects(
+      () =>
+        publicador.baixarObjeto({
+          bucket: "aresta-dinamico",
+          chave: "v2/meta/estado_consenso.binarypb",
+        }),
+      Error,
+      "HTTP 500",
+    );
+  } finally {
+    servidor.closeAllConnections?.();
     servidor.close();
   }
 });

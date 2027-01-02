@@ -1,14 +1,13 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
 // SPDX-License-Identifier: MPL-2.0
 
-import { assertEquals, assertFalse, assertStringIncludes } from "@std/assert";
+import { assertEquals, assertStringIncludes } from "@std/assert";
 import {
   CategoriaAlertaComunidade_Enum,
   type ComunidadePico,
   FonteDeslocamentoChuva_Enum,
   type IndiceDinamico,
   NivelAlertaInmet_Enum,
-  type PrevisaoPicoDetalhada,
   StatusMedicaoChuvaDinamico_Enum,
   StatusSaudeFonteDinamica_Enum,
   TipoArtefatoDinamico_Enum,
@@ -17,7 +16,6 @@ import {
 import {
   serializarComunidadePicoParaYaml,
   serializarIndiceDinamicoParaYaml,
-  serializarPrevisaoPicoParaYaml,
   serializarYaml,
 } from "./serializador_yaml.ts";
 
@@ -66,7 +64,7 @@ Deno.test("serializador_yaml: serializa escalares, null/NaN, arrays compactos, a
   assertEquals(serializarYaml("simples"), "simples\n");
 });
 
-Deno.test("serializador_yaml: converte IndiceDinamico em YAML legível com nomes de enums e ausência honesta em null", () => {
+Deno.test("serializador_yaml: converte IndiceDinamico com alertas INMET e consenso ONNX (NaN -> null) em YAML legível", () => {
   const indice: IndiceDinamico = {
     gerado_em: "2026-12-19T15:00:00Z",
     bolhas_chuva: [
@@ -143,7 +141,7 @@ Deno.test("serializador_yaml: converte IndiceDinamico em YAML legível com nomes
         detalhe: "ok",
       },
       {
-        fonte_id: "pardig",
+        fonte_id: "cemaden",
         status: StatusSaudeFonteDinamica_Enum.PARCIAL,
         verificado_em: "2026-12-19T15:00:00Z",
         ultima_coleta_valida_em: "2026-12-19T14:00:00Z",
@@ -157,7 +155,7 @@ Deno.test("serializador_yaml: converte IndiceDinamico em YAML legível com nomes
         detalhe: "HTTP 503",
       },
       {
-        fonte_id: "met_norway",
+        fonte_id: "nasa_firms_inpe",
         status: StatusSaudeFonteDinamica_Enum.INDISPONIVEL,
         verificado_em: "2026-12-19T15:00:00Z",
         ultima_coleta_valida_em: "",
@@ -169,8 +167,8 @@ Deno.test("serializador_yaml: converte IndiceDinamico em YAML legível com nomes
         pico_id: "cipo",
         arquivos: [
           {
-            tipo: TipoArtefatoDinamico_Enum.PREVISAO,
-            caminho_relativo: "v1/picos/cipo/previsao.binarypb",
+            tipo: TipoArtefatoDinamico_Enum.COMUNIDADE,
+            caminho_relativo: "v1/picos/cipo/comunidade.binarypb",
             checksum_sha256: "abc123",
           },
           {
@@ -181,25 +179,58 @@ Deno.test("serializador_yaml: converte IndiceDinamico em YAML legível com nomes
         ],
         atualizado_em: "2026-12-19T15:00:00Z",
         alerta_inmet_maximo: NivelAlertaInmet_Enum.GRANDE_PERIGO,
-        dias_previsao: [
+        alertas_inmet: [
           {
-            data_local: "2026-12-19",
-            modelos_com_chuva: 4,
-            total_modelos: 7,
-            chuva_min_mm: 0,
-            chuva_mediana_mm: 2.5,
-            chuva_max_mm: 10.2,
-            temp_min_c: 18,
-            temp_max_c: 28,
+            id_aviso: "av1",
+            nivel: NivelAlertaInmet_Enum.PERIGO_POTENCIAL,
+            evento: "Chuvas Intensas",
+            inicio_utc: "2026-12-19T14:00:00Z",
+            fim_utc: "2026-12-20T14:00:00Z",
+            descricao: "Chuva forte",
+            riscos: ["Alagamentos"],
           },
           {
-            data_local: "2026-12-20",
-            modelos_com_chuva: 0,
-            total_modelos: 0,
-            chuva_min_mm: Number.NaN,
-            chuva_mediana_mm: Number.NaN,
-            chuva_max_mm: Number.NaN,
-            temp_min_c: Number.NaN,
+            id_aviso: "av2",
+            nivel: NivelAlertaInmet_Enum.PERIGO,
+            evento: "Tempestade",
+            inicio_utc: "2026-12-19T14:00:00Z",
+            fim_utc: "2026-12-20T14:00:00Z",
+            descricao: "",
+            riscos: [],
+          },
+          {
+            id_aviso: "av3",
+            nivel: NivelAlertaInmet_Enum.NENHUM,
+            evento: "Informativo",
+            inicio_utc: "",
+            fim_utc: "",
+            descricao: "",
+            riscos: [],
+          },
+        ],
+      },
+    ],
+    consenso_gerado_em: "2026-12-19T14:30:00Z",
+    consenso_data_inicial_local: "2026-12-19",
+    consenso_degradado: false,
+    shards_consenso: [
+      {
+        shard_id: 0,
+        caminho_relativo_versionado: `v2/consenso/shards/s00.binarypb?v=${"a".repeat(64)}`,
+      },
+    ],
+    consensos_picos: [
+      {
+        croqui_uid: "UID_CIPO_01",
+        shard_id: 0,
+        chuva_passada_24h_mm: 2.5,
+        chuva_passada_72h_mm: Number.NaN,
+        dias: [
+          {
+            prob_chuva_2mm: 0.4,
+            chuva_mm: 3.2,
+            prob_raio_25km_n2: Number.NaN,
+            temp_min_c: 18,
             temp_max_c: Number.NaN,
           },
         ],
@@ -220,89 +251,23 @@ Deno.test("serializador_yaml: converte IndiceDinamico em YAML legível com nomes
   assertStringIncludes(yaml, "status: PARCIAL");
   assertStringIncludes(yaml, "status: INDISPONIVEL");
   assertStringIncludes(yaml, "alerta_inmet_maximo: GRANDE_PERIGO");
-  assertStringIncludes(yaml, "tipo: PREVISAO");
-  assertStringIncludes(yaml, "tipo: INDEFINIDO");
-  assertStringIncludes(yaml, "caminho_relativo: v1/picos/cipo/previsao.binarypb");
-  assertStringIncludes(yaml, "checksum_sha256: abc123");
-  assertStringIncludes(yaml, "chuva_mediana_mm: null");
-  assertStringIncludes(yaml, "picos_sob_radar: [cipo]");
-});
-
-Deno.test("serializador_yaml: converte PrevisaoPicoDetalhada omitindo variáveis não fornecidas e traduzindo WMO -1 e NaN para null", () => {
-  const previsao: PrevisaoPicoDetalhada = {
-    pico_id: "cipo",
-    gerado_em: "2026-12-19T15:00:00Z",
-    alertas_inmet: [
-      {
-        id_aviso: "av1",
-        nivel: NivelAlertaInmet_Enum.PERIGO_POTENCIAL,
-        evento: "Chuvas Intensas",
-        inicio_utc: "2026-12-19T14:00:00Z",
-        fim_utc: "2026-12-20T14:00:00Z",
-        descricao: "Chuva entre 20 e 30 mm/h",
-        riscos: ["Alagamentos"],
-      },
-      {
-        id_aviso: "av2",
-        nivel: NivelAlertaInmet_Enum.PERIGO,
-        evento: "Tempestade",
-        inicio_utc: "2026-12-19T14:00:00Z",
-        fim_utc: "2026-12-20T14:00:00Z",
-        descricao: "",
-        riscos: [],
-      },
-      {
-        id_aviso: "av3",
-        nivel: NivelAlertaInmet_Enum.NENHUM,
-        evento: "Sem aviso",
-        inicio_utc: "2026-12-19T14:00:00Z",
-        fim_utc: "2026-12-20T14:00:00Z",
-        descricao: "",
-        riscos: [],
-      },
-    ],
-    series: [
-      {
-        fonte_id: "open_meteo_gfs",
-        nome_fonte: "GFS",
-        coletado_em: "2026-12-19T15:00:00Z",
-        rodada_modelo_utc: "",
-        inicio_utc: "2026-12-19T15:00:00Z",
-        passo_horas: 1,
-        horizonte_horas: 2,
-        resolucao_nativa_horas: 1,
-        temp_c: [24.5, Number.NaN],
-        ponto_orvalho_c: [],
-        umidade_pct: [70, 75],
-        chuva_mm: [0, 1.4],
-        prob_chuva_pct: [],
-        vento_kmh: [10, 12],
-        rajada_kmh: [],
-        vento_dir_graus: [],
-        radiacao_solar_wm2: [],
-        codigo_wmo: [3, -1],
-        indice_uv: [8.2, 6.1],
-        indice_uv_ceu_limpo: [],
-        neblina_pct: [],
-      },
-    ],
-  };
-
-  const yaml = new TextDecoder().decode(serializarPrevisaoPicoParaYaml(previsao));
-  assertStringIncludes(yaml, "pico_id: cipo\n");
   assertStringIncludes(yaml, "nivel: PERIGO_POTENCIAL");
   assertStringIncludes(yaml, "nivel: PERIGO\n");
   assertStringIncludes(yaml, "nivel: NENHUM");
-  assertStringIncludes(yaml, "temp_c: [24.5, null]");
-  assertStringIncludes(yaml, "codigo_wmo: [3, null]");
-  assertStringIncludes(yaml, "indice_uv: [8.2, 6.1]");
-  assertStringIncludes(yaml, "rodada_modelo_utc: null");
-  assertFalse(yaml.includes("ponto_orvalho_c:"));
-  assertFalse(yaml.includes("neblina_pct:"));
+  assertStringIncludes(yaml, "tipo: COMUNIDADE");
+  assertStringIncludes(yaml, "tipo: INDEFINIDO");
+  assertStringIncludes(yaml, 'consenso_gerado_em: "2026-12-19T14:30:00Z"');
+  assertStringIncludes(yaml, "consenso_data_inicial_local: 2026-12-19");
+  assertStringIncludes(yaml, "consenso_degradado: false");
+  assertStringIncludes(yaml, "croqui_uid: UID_CIPO_01");
+  assertStringIncludes(yaml, "chuva_passada_72h_mm: null");
+  assertStringIncludes(yaml, "prob_raio_25km_n2: null");
+  assertStringIncludes(yaml, "temp_max_c: null");
+  assertStringIncludes(yaml, "picos_sob_radar: [cipo]");
 });
 
-Deno.test("serializador_yaml: traduz TipoArtefatoDinamico.COMUNIDADE no índice e serializa ComunidadePico preservando delta_grau = 0 vs null", () => {
-  const indice: IndiceDinamico = {
+Deno.test("serializador_yaml: serializa IndiceDinamico em bootstrap sem consenso e ComunidadePico preservando delta_grau = 0 vs null", () => {
+  const indiceVazio: IndiceDinamico = {
     gerado_em: "2026-12-24T12:00:00Z",
     bolhas_chuva: [],
     bolhas_incendio: [],
@@ -314,7 +279,7 @@ Deno.test("serializador_yaml: traduz TipoArtefatoDinamico.COMUNIDADE no índice 
         pico_id: "br_mg_cipo",
         atualizado_em: "",
         alerta_inmet_maximo: NivelAlertaInmet_Enum.NENHUM,
-        dias_previsao: [],
+        alertas_inmet: [],
         arquivos: [
           {
             tipo: TipoArtefatoDinamico_Enum.COMUNIDADE,
@@ -324,9 +289,18 @@ Deno.test("serializador_yaml: traduz TipoArtefatoDinamico.COMUNIDADE no índice 
         ],
       },
     ],
+    consenso_gerado_em: "",
+    consenso_data_inicial_local: "",
+    consenso_degradado: false,
+    shards_consenso: [],
+    consensos_picos: [],
   };
-  const yamlIndice = new TextDecoder().decode(serializarIndiceDinamicoParaYaml(indice));
+  const yamlIndice = new TextDecoder().decode(serializarIndiceDinamicoParaYaml(indiceVazio));
   assertStringIncludes(yamlIndice, "tipo: COMUNIDADE\n");
+  assertStringIncludes(yamlIndice, "consenso_gerado_em: null\n");
+  assertStringIncludes(yamlIndice, "consenso_data_inicial_local: null\n");
+  assertStringIncludes(yamlIndice, "shards_consenso: []\n");
+  assertStringIncludes(yamlIndice, "consensos_picos: []\n");
 
   const comunidade: ComunidadePico = {
     pico_id: "br_mg_cipo",

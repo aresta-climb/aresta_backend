@@ -6,68 +6,153 @@ import {
   type RequisicaoIngestaoSaudeClima,
   ROTA_INGERIR_SAUDE_CLIMA,
 } from "../../../aresta_api/openapi/generated/ts/painel.ts";
+import {
+  type EstadoConsensoClima,
+  StatusSaudeFonteDinamica_Enum,
+} from "../../../aresta_api/proto/generated/ts/dinamico.ts";
 import { RelatorSentryFake } from "../compartilhado/relator_sentry_fake.ts";
 import {
   enviarSaudeClimaPainel,
-  FONTES_CLIMA_PAINEL_EDGE_12,
+  FONTES_CLIMA_PAINEL_EDGE_4,
   montarPayloadSaudeClimaPainel,
 } from "./emissor_saude_clima_painel.ts";
 import { RegistroSaudeFontes } from "./saude_fontes.ts";
 
-Deno.test("emissor_saude_clima_painel: monta payload canonico com as 12 fontes da Edge Function, coleta real vs ociosa, limpa carimbos Sentry e UFs CEMADEN", () => {
+Deno.test("emissor_saude_clima_painel: emite 4 fontes da Edge Function mais apenas pilares presentes em EstadoConsensoClima sem fabricar indisponiveis", () => {
   const agora = new Date("2026-12-26T10:03:12Z");
   const saude = new RegistroSaudeFontes(() => agora);
   saude.registrarParcial(
     "cemaden",
     "UF MG indisponível [falhas_consecutivas=2] [alerta_sentry_em=2026-12-26T09:50:00Z]",
   );
-  saude.registrarSucesso("open_meteo_ecmwf_ifs", "12 células coletadas");
-  saude.registrarSucesso("pardig", "nenhum quadro novo");
+  saude.registrarSucesso("rainviewer", "12 tiles");
+
+  const consenso: EstadoConsensoClima = {
+    gerado_em: "2026-12-26T10:00:00Z",
+    data_inicial_local: "2026-12-26",
+    inclui_weathernext_3: true,
+    degradado: false,
+    total_pilares_ativos: 12,
+    fontes_ausentes: [],
+    saude_fontes: [
+      {
+        fonte_id: "ecmwf_ifs",
+        status: StatusSaudeFonteDinamica_Enum.OK,
+        verificado_em: "2026-12-26T10:00:00Z",
+        ultima_coleta_valida_em: "2026-12-26T06:00:00Z",
+        detalhe: "rodada 06Z",
+      },
+      {
+        fonte_id: "ncep_gfs013",
+        status: StatusSaudeFonteDinamica_Enum.PARCIAL,
+        verificado_em: "2026-12-26T10:00:00Z",
+        ultima_coleta_valida_em: "2026-12-26T06:00:00Z",
+        detalhe: "atraso parcial",
+      },
+      {
+        fonte_id: "dwd_icon_unificado",
+        status: StatusSaudeFonteDinamica_Enum.DEGRADADA,
+        verificado_em: "2026-12-26T10:00:00Z",
+        ultima_coleta_valida_em: "",
+        detalhe: "falha upstream",
+      },
+      {
+        fonte_id: "weathernext_3",
+        status: StatusSaudeFonteDinamica_Enum.INDISPONIVEL,
+        verificado_em: "2026-12-26T10:00:00Z",
+        ultima_coleta_valida_em: "",
+        detalhe: "",
+      },
+      {
+        // Pilar do consenso não presente nas 13 fontes do Painel -> ignorado
+        fonte_id: "ncep_aigfs025",
+        status: StatusSaudeFonteDinamica_Enum.OK,
+        verificado_em: "2026-12-26T10:00:00Z",
+        ultima_coleta_valida_em: "2026-12-26T06:00:00Z",
+        detalhe: "ok",
+      },
+    ],
+    shards: [],
+    resumos_picos: [],
+  };
 
   const payload = montarPayloadSaudeClimaPainel({
     geradoEm: agora.toISOString(),
     duracaoMs: 4123.7,
     cpuMs: 382.2,
     saudeAtual: saude,
-    fontesComColetaNoTick: new Set(["cemaden", "open_meteo_ecmwf_ifs"]),
+    fontesComColetaNoTick: new Set(["cemaden"]),
     ultimaAtualizacaoPorFonte: {
       cemaden: "2026-12-26T10:03:00Z",
-      open_meteo_ecmwf_ifs: "2026-12-26T10:03:05Z",
-      pardig: "2026-12-26T10:03:12Z",
+      rainviewer: "2026-12-26T10:03:05Z",
     },
-    ultimoQuadroPardigUtc: "2026-12-26T09:45:00Z",
+    estadoConsenso: consenso,
+    consensoAtualizadoNoTick: true,
     ufsFalhasCemaden: ["mg", "SP", "mg", "invalida"],
   });
 
   assertEquals(payload.ts, "2026-12-26T10:03:12.000Z");
   assertEquals(payload.duracao_ms, 4124);
   assertEquals(payload.cpu_ms, 382);
-  assertEquals(Object.keys(payload.fontes).length, FONTES_CLIMA_PAINEL_EDGE_12.length);
+  // 4 da Edge Function + 4 pilares mapeados presentes (ecmwf_aifs/ukmo ausentes NÃO fabricados)
+  assertEquals(Object.keys(payload.fontes).length, FONTES_CLIMA_PAINEL_EDGE_4.length + 4);
   assertEquals(payload.fontes.cemaden, {
     status: "parcial",
     coletou: true,
     rodada_utc: "2026-12-26T10:03:00Z",
     detalhe: "UF MG indisponível",
   });
-  assertEquals(payload.fontes.open_meteo_ecmwf_ifs, {
-    status: "ok",
-    coletou: true,
-    rodada_utc: "2026-12-26T10:03:05Z",
-    detalhe: "12 células coletadas",
-  });
-  assertEquals(payload.fontes.pardig, {
+  assertEquals(payload.fontes.rainviewer, {
     status: "ok",
     coletou: false,
-    rodada_utc: "2026-12-26T09:45:00Z",
-    detalhe: "nenhum quadro novo",
+    rodada_utc: "2026-12-26T10:03:05Z",
+    detalhe: "12 tiles",
   });
-  assertEquals(payload.fontes.rainviewer, {
+  assertEquals(payload.fontes.nasa_firms_inpe, {
     status: "indisponivel",
     coletou: false,
     rodada_utc: null,
     detalhe: null,
   });
+  assertEquals(payload.fontes.open_meteo_ecmwf_ifs, {
+    status: "ok",
+    coletou: true,
+    rodada_utc: "2026-12-26T06:00:00Z",
+    detalhe: "rodada 06Z",
+  });
+  assertEquals(payload.fontes.open_meteo_gfs, {
+    status: "parcial",
+    coletou: true,
+    rodada_utc: "2026-12-26T06:00:00Z",
+    detalhe: "atraso parcial",
+  });
+  assertEquals(payload.fontes.open_meteo_icon, {
+    status: "falha",
+    coletou: true,
+    rodada_utc: null,
+    detalhe: "falha upstream",
+  });
+  assertEquals(payload.fontes.weathernext_3, {
+    status: "indisponivel",
+    coletou: true,
+    rodada_utc: null,
+    detalhe: null,
+  });
+  assertEquals("open_meteo_ecmwf_aifs" in payload.fontes, false);
+  assertEquals("pardig" in payload.fontes, false);
+  assertEquals("ncep_aigfs025" in payload.fontes, false);
   assertEquals(payload.ufs_falhas_cemaden, ["MG", "SP"]);
+
+  // Sem estadoConsenso (ex.: bootstrap 404): emite estritamente as 4 fontes da Edge Function
+  const payloadSemConsenso = montarPayloadSaudeClimaPainel({
+    geradoEm: agora.toISOString(),
+    duracaoMs: 100,
+    saudeAtual: saude,
+    ultimaAtualizacaoPorFonte: {},
+    estadoConsenso: null,
+    ufsFalhasCemaden: [],
+  });
+  assertEquals(Object.keys(payloadSemConsenso.fontes).sort(), [...FONTES_CLIMA_PAINEL_EDGE_4].sort());
 });
 
 Deno.test("emissor_saude_clima_painel: ignora silenciosamente sem token, envia POST autenticado em servidor HTTP local e reporta falhas HTTP/rede ao Sentry", async () => {
@@ -81,7 +166,6 @@ Deno.test("emissor_saude_clima_painel: ignora silenciosamente sem token, envia P
   });
   assertEquals(payload.cpu_ms, null);
 
-  // 1. Sem token -> não faz requisição nem alerta Sentry
   const sentrySemToken = new RelatorSentryFake();
   const resIgnorado = await enviarSaudeClimaPainel({
     token: "   ",
@@ -93,7 +177,6 @@ Deno.test("emissor_saude_clima_painel: ignora silenciosamente sem token, envia P
   assertEquals(resIgnorado.enviado, false);
   assertEquals(sentrySemToken.eventos.length, 0);
 
-  // 2. Servidor HTTP local real -> 201 OK e 502 erro reportado ao Sentry
   let modoErro = false;
   let rotaRecebida = "";
   let authRecebida = "";
@@ -139,7 +222,6 @@ Deno.test("emissor_saude_clima_painel: ignora silenciosamente sem token, envia P
     assertExists(corpoRecebido);
     assertEquals(sentryOk.eventos.length, 0);
 
-    // HTTP 502 -> reporta ao Sentry sem lançar exceção
     modoErro = true;
     const sentryErroHttp = new RelatorSentryFake();
     const resHttp = await enviarSaudeClimaPainel({
@@ -153,7 +235,6 @@ Deno.test("emissor_saude_clima_painel: ignora silenciosamente sem token, envia P
     assertEquals(resHttp.statusHttp, 502);
     assertEquals(sentryErroHttp.eventos.length, 1);
 
-    // Erro de rede -> reporta ao Sentry sem lançar exceção
     const sentryRede = new RelatorSentryFake();
     const resRede = await enviarSaudeClimaPainel({
       urlBase,

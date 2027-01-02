@@ -526,61 +526,7 @@ test(
 );
 
 test(
-  "reportarTransicoesSaudeSentry exige 2 falhas consecutivas para pardig antes de alertar",
-  async () => {
-    const sentryFake = new RelatorSentryFake();
-    const dsn = "https://chave@o1.ingest.sentry.io/999";
-    const t0 = new Date("2026-12-23T06:23:00.000Z");
-    const t1 = new Date("2026-12-23T06:33:00.000Z");
-
-    const saude1 = new RegistroSaudeFontes(() => t0);
-    saude1.registrarFalha(
-      "pardig",
-      new Error("PARDIG chunk precipitation (20261222T231500) HTTP 429"),
-    );
-
-    const enviados1 = await reportarTransicoesSaudeSentry({
-      saudeAtual: saude1,
-      saudeAnterior: {
-        pardig: {
-          status: "ok",
-          verificado_em: "2026-12-23T06:13:00.000Z",
-          detalhe: "1 quadros coletados",
-        },
-      },
-      relator: sentryFake,
-      dsn,
-      agora: t0,
-    });
-    assert.equal(enviados1, 0);
-    assert.equal(sentryFake.eventos.length, 0);
-    assert.match(
-      saude1.paraJson().pardig.detalhe ?? "",
-      /\[falhas_consecutivas=1\]/,
-    );
-
-    const saude2 = new RegistroSaudeFontes(() => t1);
-    saude2.registrarFalha(
-      "pardig",
-      new Error("PARDIG chunk precipitation (20261222T231500) HTTP 429"),
-    );
-
-    const enviados2 = await reportarTransicoesSaudeSentry({
-      saudeAtual: saude2,
-      saudeAnterior: saude1.paraJson(),
-      relator: sentryFake,
-      dsn,
-      agora: t1,
-    });
-    assert.equal(enviados2, 1);
-    assert.equal(sentryFake.eventos.length, 1);
-    assert.equal(sentryFake.eventos[0].tags["fonte"], "pardig");
-    assert.equal(sentryFake.eventos[0].tags["transicao"], "queda");
-  },
-);
-
-test(
-  "reportarTransicoesSaudeSentry exige 2 ciclos consecutivos degradados para pardig e arquivamento_r2_historico antes de alertar",
+  "reportarTransicoesSaudeSentry exige 2 ciclos consecutivos degradados para arquivamento_r2_historico antes de alertar",
   async () => {
     const sentryFake = new RelatorSentryFake();
     const dsn = "https://chave@o1.ingest.sentry.io/999";
@@ -588,24 +534,18 @@ test(
     const t1 = new Date("2026-12-24T12:13:00.000Z");
 
     const saude1 = new RegistroSaudeFontes(() => t0);
-    saude1.registrarFalha("pardig", new Error("GCS HTTP 503"));
     saude1.registrarParcial(
       "arquivamento_r2_historico",
-      "Dia 2026-12-23 fechado parcialmente",
+      "Falha transitória ao gravar micro-arquivo v2",
     );
 
     const enviados1 = await reportarTransicoesSaudeSentry({
       saudeAtual: saude1,
       saudeAnterior: {
-        pardig: {
-          status: "ok",
-          verificado_em: "2026-12-24T11:53:00.000Z",
-          detalhe: "nenhum quadro novo",
-        },
         arquivamento_r2_historico: {
           status: "ok",
           verificado_em: "2026-12-24T11:53:00.000Z",
-          detalhe: "nenhum dia elegível",
+          detalhe: "1 micro-arquivo v2 gravado",
         },
       },
       relator: sentryFake,
@@ -615,20 +555,14 @@ test(
     assert.equal(enviados1, 0);
     assert.equal(sentryFake.eventos.length, 0);
     assert.match(
-      saude1.paraJson().pardig.detalhe ?? "",
-      /\[falhas_consecutivas=1\]/,
-    );
-    assert.match(
       saude1.paraJson().arquivamento_r2_historico.detalhe ?? "",
       /\[falhas_consecutivas=1\]/,
     );
 
-    // No 2º ciclo consecutivo: pardig persiste falhando (alerta!), arquivamento recupera (não alerta)
     const saude2 = new RegistroSaudeFontes(() => t1);
-    saude2.registrarFalha("pardig", new Error("GCS HTTP 503"));
-    saude2.registrarSucesso(
+    saude2.registrarFalha(
       "arquivamento_r2_historico",
-      "nenhum dia elegível para fechamento",
+      new Error("R2 HTTP 503"),
     );
 
     const enviados2 = await reportarTransicoesSaudeSentry({
@@ -640,7 +574,7 @@ test(
     });
     assert.equal(enviados2, 1);
     assert.equal(sentryFake.eventos.length, 1);
-    assert.equal(sentryFake.eventos[0].tags["fonte"], "pardig");
+    assert.equal(sentryFake.eventos[0].tags["fonte"], "arquivamento_r2_historico");
     assert.equal(sentryFake.eventos[0].tags["transicao"], "queda");
   },
 );
@@ -728,102 +662,12 @@ test(
 );
 
 test(
-  "reportarTransicoesSaudeSentry exige 2 ciclos consecutivos reais para alertar qualquer modelo open_meteo_*",
-  async () => {
-    const modelosOpenMeteo = [
-      "open_meteo_ecmwf_ifs",
-      "open_meteo_ecmwf_aifs",
-      "open_meteo_gfs",
-      "open_meteo_icon",
-      "open_meteo_ukmo",
-      "open_meteo_gem",
-    ] as const;
-
-    const sentryFake = new RelatorSentryFake();
-    const dsn = "https://chave@o1.ingest.sentry.io/999";
-    const t0 = new Date("2026-12-27T05:53:00.000Z");
-    const tPropagado = new Date("2026-12-27T06:03:00.000Z");
-    const t1 = new Date("2026-12-27T06:53:00.000Z");
-
-    // 1ª falha/parcial isolada em cada modelo: absorvida sem abrir issue no Sentry
-    const saudeAnteriorOk: Record<
-      string,
-      { status: "ok"; verificado_em: string; detalhe: string }
-    > = {};
-    const saude1 = new RegistroSaudeFontes(() => t0);
-    for (const modelo of modelosOpenMeteo) {
-      saudeAnteriorOk[modelo] = {
-        status: "ok",
-        verificado_em: "2026-12-26T17:53:00.000Z",
-        detalhe: "67 células",
-      };
-      saude1.registrarParcial(
-        modelo,
-        "42/67 células coletadas (lote 1/3: Signal timed out.)",
-      );
-    }
-
-    const enviados1 = await reportarTransicoesSaudeSentry({
-      saudeAtual: saude1,
-      saudeAnterior: saudeAnteriorOk,
-      relator: sentryFake,
-      dsn,
-      agora: t0,
-    });
-    assert.equal(enviados1, 0);
-    assert.equal(sentryFake.eventos.length, 0);
-    for (const modelo of modelosOpenMeteo) {
-      assert.match(
-        saude1.paraJson()[modelo].detalhe ?? "",
-        /\[falhas_consecutivas=1\]/,
-      );
-    }
-
-    // Ciclo intermediário propagado (backoff/slot) não infla falhas_consecutivas nem dispara alerta
-    const saudeProp = new RegistroSaudeFontes(() => tPropagado);
-    saudeProp.propagarNaoExecutadas(saude1.paraJson(), [...modelosOpenMeteo]);
-    const enviadosProp = await reportarTransicoesSaudeSentry({
-      saudeAtual: saudeProp,
-      saudeAnterior: saude1.paraJson(),
-      relator: sentryFake,
-      dsn,
-      agora: tPropagado,
-    });
-    assert.equal(enviadosProp, 0);
-    assert.equal(sentryFake.eventos.length, 0);
-
-    // 2º ciclo real consecutivo degradado dispara alerta real para cada modelo persistente
-    const saude2 = new RegistroSaudeFontes(() => t1);
-    for (const modelo of modelosOpenMeteo) {
-      saude2.registrarParcial(
-        modelo,
-        "42/67 células coletadas (lote 1/3: Signal timed out.)",
-      );
-    }
-    const enviados2 = await reportarTransicoesSaudeSentry({
-      saudeAtual: saude2,
-      saudeAnterior: saudeProp.paraJson(),
-      relator: sentryFake,
-      dsn,
-      agora: t1,
-    });
-    assert.equal(enviados2, modelosOpenMeteo.length);
-    assert.equal(sentryFake.eventos.length, modelosOpenMeteo.length);
-    for (const ev of sentryFake.eventos) {
-      assert.equal(ev.tags["transicao"], "queda");
-      assert.equal(ev.extras["falhas_consecutivas"], 2);
-    }
-  },
-);
-
-test(
-  "reportarTransicoesSaudeSentry exige 2 ciclos consecutivos reais para queimadas, met_norway e rainviewer, mantendo alerta imediato em publicacao_r2_dinamico",
+  "reportarTransicoesSaudeSentry exige 2 ciclos consecutivos reais para queimadas e rainviewer, mantendo alerta imediato em publicacao_r2_dinamico",
   async () => {
     const fontesDoisCiclos = [
       "nasa_firms",
       "nasa_firms_inpe",
       "inpe_bdqueimadas",
-      "met_norway",
       "rainviewer",
     ] as const;
 

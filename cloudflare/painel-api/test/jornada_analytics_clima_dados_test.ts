@@ -24,7 +24,12 @@ import {
   ROTA_OBTER_OBJETO_DADOS_ABERTOS,
   ROTA_OBTER_SAUDE_CLIMA_PAINEL,
 } from "../../../aresta_api/openapi/generated/ts/painel.ts";
-import { codificarPrevisaoPicoDetalhada } from "../../../aresta_api/proto/generated/ts/dinamico.ts";
+import {
+  codificarEstadoConsensoClima,
+  codificarIndiceDinamico,
+  codificarShardConsensoClima,
+  StatusSaudeFonteDinamica_Enum,
+} from "../../../aresta_api/proto/generated/ts/dinamico.ts";
 import { codificarIndice } from "../../../aresta_api/proto/generated/ts/indice.ts";
 import { RelatorSentryFake } from "../../../supabase/functions/compartilhado/relator_sentry_fake.ts";
 import { ProvedorTokenGoogle } from "../src/autenticacao_google.ts";
@@ -113,12 +118,80 @@ Deno.test("jornada_analytics_clima_dados: fluxo E2E real dos 3 papeis (admin, de
   await r2Serving.put("v4/indice.binarypb", bytesIndiceServing);
 
   await r2Dinamico.put(
-    "v1/picos/br_mg_cipo/previsao.binarypb",
-    codificarPrevisaoPicoDetalhada({
-      pico_id: "br_mg_cipo",
+    "v1/indice.binarypb",
+    codificarIndiceDinamico({
       gerado_em: "2026-12-26T03:50:00Z",
-      series: [],
-      alertas_inmet: [],
+      bolhas_chuva: [],
+      bolhas_incendio: [],
+      chuva_24h_por_pico: [],
+      picos_sob_radar: [],
+      saude_fontes: [],
+      resumos_picos: [],
+      consenso_gerado_em: "2026-12-26T03:30:00Z",
+      consenso_data_inicial_local: "2026-12-26",
+      consenso_degradado: false,
+      shards_consenso: [
+        {
+          shard_id: 0,
+          caminho_relativo_versionado: `v2/consenso/shards/s00.binarypb?v=${"a".repeat(64)}`,
+        },
+      ],
+      consensos_picos: [
+        {
+          croqui_uid: "uid-cipo",
+          shard_id: 0,
+          chuva_passada_24h_mm: 0.5,
+          chuva_passada_72h_mm: 2.0,
+          dias: [],
+        },
+      ],
+    }),
+  );
+  await r2Dinamico.put(
+    "v2/consenso/shards/s00.binarypb",
+    codificarShardConsensoClima({
+      shard_id: 0,
+      gerado_em: "2026-12-26T03:30:00Z",
+      inclui_weathernext_3: true,
+      versao_modelos: "v2",
+      picos: [
+        {
+          croqui_uid: "uid-cipo",
+          gerado_em: "2026-12-26T03:30:00Z",
+          degradado: false,
+          chuva_passada_24h_mm: 0.5,
+          chuva_passada_48h_mm: 1.0,
+          chuva_passada_72h_mm: 2.0,
+          chuva_passada_120h_mm: 3.0,
+          chuva_passada_6h: [],
+          chuva_futura_6h: [],
+          chuva_futura_24h: [],
+          raios_futuros_6h: [],
+          raios_diurnos: [],
+        },
+      ],
+    }),
+  );
+  await r2Dinamico.put(
+    "v2/meta/estado_consenso.binarypb",
+    codificarEstadoConsensoClima({
+      gerado_em: "2026-12-26T03:30:00Z",
+      data_inicial_local: "2026-12-26",
+      inclui_weathernext_3: true,
+      degradado: false,
+      total_pilares_ativos: 12,
+      fontes_ausentes: [],
+      saude_fontes: [
+        {
+          fonte_id: "ecmwf_ifs",
+          status: StatusSaudeFonteDinamica_Enum.OK,
+          verificado_em: "2026-12-26T03:30:00Z",
+          ultima_coleta_valida_em: "2026-12-26T00:00:00Z",
+          detalhe: "ok",
+        },
+      ],
+      shards: [],
+      resumos_picos: [],
     }),
   );
 
@@ -343,7 +416,7 @@ Deno.test("jornada_analytics_clima_dados: fluxo E2E real dos 3 papeis (admin, de
     env,
   );
   assertEquals(rAtual.status, 200);
-  assertEquals((await rAtual.json()).dados.pico_id, "br_mg_cipo");
+  assertEquals((await rAtual.json()).dados.croqui_uid, "uid-cipo");
 
   const rHot = await processarRequisicaoPainel(
     new Request(
