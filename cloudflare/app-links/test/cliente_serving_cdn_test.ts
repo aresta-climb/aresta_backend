@@ -26,10 +26,20 @@ Deno.test("ClienteServingCdnHttp busca indice.binarypb, compilado.binarypb?v=<sh
       checksumSha256Thumbnail:
         "470aeac79c6fb93c1f0521b4bb5893477c221bf3a09f9b1a0131abf9f324e461",
       segundosUnix: 1764288000,
+      precomputados: {
+        totalGrupos: 2,
+        totalSetores: 8,
+        totalEscaladas: 95,
+      },
     },
     {
       id: "br_sem_hash",
       croquiUid: "CROQUI87654321",
+      precomputados: {
+        totalGrupos: 0,
+        totalSetores: 3,
+        totalEscaladas: 20,
+      },
     },
   ]);
   const bytesCroqui = construirBytesCroquiTeste({
@@ -78,6 +88,13 @@ Deno.test("ClienteServingCdnHttp busca indice.binarypb, compilado.binarypb?v=<sh
     snapshot.mapaChecksumThumbnailCurtoPorSlug.get("br_mg_cipo"),
     "470aeac79c6f"
   );
+  assertEquals(snapshot.mapaTotaisPorCroquiUid.get("CROQUI12345678"), {
+    totalGrupos: 2,
+    totalSetores: 8,
+    totalEscaladas: 95,
+  });
+  // Teto: 1 (/croquis) + (1+2+8+95) + (1+0+3+20) = 131
+  assertEquals(snapshot.tetoEntradasSitemap, 131);
 
   const pacote = await cliente.obterPacoteCroqui("br_mg_cipo");
   assertEquals(pacote.croqui?.uid, "CROQUI12345678");
@@ -102,7 +119,23 @@ Deno.test("ClienteServingCdnHttp lida com 404, idSlug vazio, ausência de hash n
   const cliente404 = new ClienteServingCdnHttp(() =>
     Promise.resolve(new Response(null, { status: 404 }))
   );
-  assertEquals((await cliente404.obterSnapshotIndice()).mapaLastmodPorCroquiUid.size, 0);
+  const snap404 = await cliente404.obterSnapshotIndice();
+  assertEquals(snap404.mapaLastmodPorCroquiUid.size, 0);
+  assertEquals(snap404.mapaTotaisPorCroquiUid.size, 0);
+  assertEquals(snap404.tetoEntradasSitemap, null);
+
+  // Índice parcial sem precomputados em um croqui -> tetoEntradasSitemap null
+  const bytesSemPrecomp = construirBytesIndiceTeste([
+    {
+      id: "br_sem_precomp",
+      croquiUid: "CROQUI_SEM_PRE",
+    },
+  ]);
+  const snapSemPrecomp = await new ClienteServingCdnHttp(() =>
+    Promise.resolve(new Response(new Uint8Array(bytesSemPrecomp), { status: 200 }))
+  ).obterSnapshotIndice();
+  assertEquals(snapSemPrecomp.tetoEntradasSitemap, null);
+  assertEquals(snapSemPrecomp.mapaTotaisPorCroquiUid.size, 0);
   assertEquals(await cliente404.obterPacoteCroqui("  "), {
     croqui: null,
     checksumThumbnailCurto: null,

@@ -123,15 +123,16 @@ Deno.test("banco_d1_fake: insere e consulta registros de catalogo_croquis e cata
   assertEquals(unificadoEntidade.results[0].nome, "Rapa Nui");
   assertEquals(unificadoEntidade.results[0].setor_uid, "SETOR123456789");
 
-  const agregados = await banco
-    .prepare("SELECT c.croqui_uid, SUM(CASE WHEN e.tipo = 'setor' THEN 1 ELSE 0 END) AS total_setores FROM catalogo_croquis c LEFT JOIN catalogo_aresta e ON e.croqui_uid = c.croqui_uid GROUP BY c.croqui_uid")
-    .all<{ croqui_uid: string; total_setores: number; total_escaladas: number }>();
-  assertEquals(agregados.results.map((r) => r.croqui_uid), [
+  const listaCroquis = await banco
+    .prepare(
+      "SELECT c.croqui_uid, c.id_slug, TRIM(c.nome) AS nome, TRIM(c.cidade) AS cidade, TRIM(c.estado) AS estado, c.latitude_e7, c.longitude_e7, TRIM(c.url_google_maps) AS url_google_maps FROM catalogo_croquis c ORDER BY COALESCE(NULLIF(TRIM(c.estado), ''), 'ZZ'), TRIM(c.nome) COLLATE NOCASE"
+    )
+    .all<{ croqui_uid: string; nome: string }>();
+  assertEquals(listaCroquis.results.map((r) => r.croqui_uid), [
     "CROQUI_MG_ALFA",
     "CROQUI12345678",
   ]);
-  assertEquals(agregados.results[1].total_setores, 2);
-  assertEquals(agregados.results[1].total_escaladas, 1);
+  assertEquals(listaCroquis.results[0].nome, "Arcos Bombonera");
 
   const subSetores = await banco
     .prepare("SELECT e.uid FROM catalogo_aresta e WHERE e.croqui_uid = ? AND e.tipo IN ('grupo', 'setor')")
@@ -159,10 +160,19 @@ Deno.test("banco_d1_fake: insere e consulta registros de catalogo_croquis e cata
     grupo_uid: null,
   });
 
-  const todosBusca = await banco
-    .prepare("SELECT c.croqui_uid AS uid, 'croqui' AS tipo FROM catalogo_croquis c UNION ALL SELECT e.uid AS uid, e.tipo AS tipo FROM catalogo_aresta e")
+  const todosCroquis = await banco
+    .prepare(
+      "SELECT c.croqui_uid, TRIM(c.nome) AS nome, TRIM(c.cidade) AS cidade, TRIM(c.estado) AS estado FROM catalogo_croquis c"
+    )
+    .all<{ croqui_uid: string }>();
+  assertEquals(todosCroquis.results.length, 2);
+
+  const todasEntidades = await banco
+    .prepare(
+      "SELECT e.uid, e.croqui_uid, e.tipo, TRIM(e.nome) AS nome, TRIM(e.escalada_grau) AS escalada_grau, TRIM(e.escalada_tipo) AS escalada_tipo FROM catalogo_aresta e WHERE e.tipo IN ('grupo', 'setor', 'escalada')"
+    )
     .all<{ uid: string }>();
-  assertEquals(todosBusca.results.length, 5);
+  assertEquals(todasEntidades.results.length, 4);
 });
 
 Deno.test("banco_d1_fake: retorna lista vazia para croquis, entidades inexistentes, orfas ou queries desconhecidas", async () => {

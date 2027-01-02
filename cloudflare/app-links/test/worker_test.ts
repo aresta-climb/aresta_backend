@@ -327,6 +327,9 @@ Deno.test("worker app-links: serve /.well-known/*, /robots.txt e /favicon.* com 
     CABECALHO_CACHE_REDIRECIONAMENTO_HOST_PRIVADO
   );
   const textoRobotsArestaCc = await resRobots.text();
+  assertStringIncludes(textoRobotsArestaCc, "User-agent: Epochal-Search\nDisallow: /");
+  assertStringIncludes(textoRobotsArestaCc, "User-agent: MJ12bot\nDisallow: /");
+  assertStringIncludes(textoRobotsArestaCc, "User-agent: SemrushBot\nDisallow: /");
   assertStringIncludes(textoRobotsArestaCc, "User-agent: *");
   assertStringIncludes(textoRobotsArestaCc, "Disallow: /cdn-cgi/");
 
@@ -499,6 +502,71 @@ Deno.test("worker vitrine: serve /croquis (diretorio + mapao), normaliza /croqui
     await resSubsitemapPt.text(),
     "<loc>https://arestaclimb.com/croquis/ESCALA12345678/mg-serra-do-cipo-rapa-nui</loc>"
   );
+});
+
+Deno.test("worker vitrine: usa precomputados de v4/indice.binarypb em /croquis e gera /croquis/sitemap.xml com 0 consultas D1 dentro do teto", async () => {
+  const banco = criarBancoComVia();
+  const clienteServing = new ClienteServingCdnFake();
+  clienteServing.definirIndiceBytes(
+    construirBytesIndiceTeste([
+      {
+        id: "br_mg_serra_do_cipo",
+        croquiUid: "CROQUI12345678",
+        segundosUnix: 1764288000,
+        precomputados: {
+          totalGrupos: 1,
+          totalSetores: 12,
+          totalEscaladas: 180,
+        },
+      },
+    ])
+  );
+
+  // 1. /croquis consulta apenas catalogo_croquis (1 query) e exibe totais precomputados da CDN
+  const resIndice = await processarRequisicao(
+    new Request("https://arestaclimb.com/croquis"),
+    { DB: banco, clienteServing }
+  );
+  assertEquals(resIndice.status, 200);
+  assertEquals(banco.totalConsultasExecutadas, 1);
+  const htmlIndice = await resIndice.text();
+  assertStringIncludes(htmlIndice, "12 setores");
+  assertStringIncludes(htmlIndice, "180 escaladas");
+
+  // 2. /croquis/sitemap.xml com teto <= 25000 nao executa nenhuma consulta no D1
+  const consultasAntes = banco.totalConsultasExecutadas;
+  const resSitemapRapido = await processarRequisicao(
+    new Request("https://arestaclimb.com/croquis/sitemap.xml"),
+    { DB: banco, clienteServing }
+  );
+  assertEquals(resSitemapRapido.status, 200);
+  assertEquals(banco.totalConsultasExecutadas, consultasAntes);
+  const xmlRapido = await resSitemapRapido.text();
+  assertStringIncludes(xmlRapido, "<sitemapindex");
+  assertStringIncludes(xmlRapido, "<lastmod>2025-11-28</lastmod>");
+  assertStringIncludes(xmlRapido, "<loc>https://arestaclimb.com/croquis/sitemap-pt.xml</loc>");
+
+  // 3. Se o teto ultrapassar 25.000 entradas, consulta o D1 para paginação exata
+  clienteServing.definirIndiceBytes(
+    construirBytesIndiceTeste([
+      {
+        id: "br_mg_serra_do_cipo",
+        croquiUid: "CROQUI12345678",
+        segundosUnix: 1764288000,
+        precomputados: {
+          totalGrupos: 1,
+          totalSetores: 100,
+          totalEscaladas: 26000,
+        },
+      },
+    ])
+  );
+  const resSitemapAcimaTeto = await processarRequisicao(
+    new Request("https://arestaclimb.com/croquis/sitemap.xml"),
+    { DB: banco, clienteServing }
+  );
+  assertEquals(resSitemapAcimaTeto.status, 200);
+  assertEquals(banco.totalConsultasExecutadas > consultasAntes, true);
 });
 
 Deno.test("worker vitrine: redireciona 301 quando falta slug ou slug antigo diverge e renderiza HTML SSR 200 quando slug bate com o canonico", async () => {

@@ -6,6 +6,7 @@ import { decodificarIndice } from "../../../aresta_api/proto/generated/ts/indice
 import {
   abreviarChecksumThumbnail,
   ClienteServingCdn,
+  construirSnapshotIndice,
   RespostaThumbnailOg,
   ResultadoPacoteCroquiServing,
   SnapshotIndiceServing,
@@ -73,6 +74,11 @@ export function construirBytesIndiceTeste(
     checksumSha256Croqui?: string;
     checksumSha256Thumbnail?: string;
     segundosUnix?: number;
+    precomputados?: {
+      totalEscaladas?: number;
+      totalSetores?: number;
+      totalGrupos?: number;
+    };
   }>
 ): Uint8Array {
   const resumos = entradas.map((e) => {
@@ -91,6 +97,19 @@ export function construirBytesIndiceTeste(
     }
     if (e.segundosUnix !== undefined) {
       partes.push(campoWireBytes(9, campoWireVarint(1, e.segundosUnix)));
+    }
+    if (e.precomputados) {
+      const partesPre: Uint8Array[] = [];
+      if (e.precomputados.totalEscaladas !== undefined) {
+        partesPre.push(campoWireVarint(1, e.precomputados.totalEscaladas));
+      }
+      if (e.precomputados.totalSetores !== undefined) {
+        partesPre.push(campoWireVarint(2, e.precomputados.totalSetores));
+      }
+      if (e.precomputados.totalGrupos !== undefined) {
+        partesPre.push(campoWireVarint(3, e.precomputados.totalGrupos));
+      }
+      partes.push(campoWireBytes(11, concatenarBytes(...partesPre)));
     }
     return campoWireBytes(2, concatenarBytes(...partes));
   });
@@ -347,21 +366,8 @@ export class ClienteServingCdnFake implements ClienteServingCdn {
     if (this.mensagemFalhaAtiva !== null) {
       return Promise.reject(new Error(this.mensagemFalhaAtiva));
     }
-    const mapaLastmod = new Map<string, string>();
-    if (this.bytesIndice) {
-      const indice = decodificarIndice(this.bytesIndice);
-      for (const r of indice.croquis) {
-        const uid = r.croqui_uid.trim();
-        const seg = r.timestamp_update?.seconds ?? 0;
-        if (uid && seg > 0) {
-          mapaLastmod.set(uid, new Date(seg * 1000).toISOString().slice(0, 10));
-        }
-      }
-    }
-    return Promise.resolve({
-      mapaLastmodPorCroquiUid: mapaLastmod,
-      mapaChecksumThumbnailCurtoPorSlug: this.obterMapaThumbnailsCurtos(),
-    });
+    const indice = this.bytesIndice ? decodificarIndice(this.bytesIndice) : null;
+    return Promise.resolve(construirSnapshotIndice(indice));
   }
 
   obterPacoteCroqui(idSlug: string): Promise<ResultadoPacoteCroquiServing> {

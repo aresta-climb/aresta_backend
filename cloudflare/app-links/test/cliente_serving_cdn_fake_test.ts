@@ -21,6 +21,8 @@ Deno.test("ClienteServingCdnFake retorna estruturas vazias e 404 por padrão", a
   const snap = await fake.obterSnapshotIndice();
   assertEquals(snap.mapaLastmodPorCroquiUid.size, 0);
   assertEquals(snap.mapaChecksumThumbnailCurtoPorSlug.size, 0);
+  assertEquals(snap.mapaTotaisPorCroquiUid.size, 0);
+  assertEquals(snap.tetoEntradasSitemap, null);
 
   const pacote = await fake.obterPacoteCroqui("inexistente");
   assertEquals(pacote, { croqui: null, checksumThumbnailCurto: null });
@@ -40,6 +42,11 @@ Deno.test("ClienteServingCdnFake decodifica índice, pacote croqui completo e mi
         checksumSha256Croqui: "aaaa1111bbbb2222cccc3333",
         checksumSha256Thumbnail: "f07945364407d969d520d40a",
         segundosUnix: 1764288000,
+        precomputados: {
+          totalGrupos: 1,
+          totalSetores: 4,
+          totalEscaladas: 30,
+        },
       },
       {
         id: "br_sem_data",
@@ -114,6 +121,12 @@ Deno.test("ClienteServingCdnFake decodifica índice, pacote croqui completo e mi
     snap.mapaChecksumThumbnailCurtoPorSlug.get("br_mg_cipo"),
     "f07945364407"
   );
+  assertEquals(snap.mapaTotaisPorCroquiUid.get("CROQUI12345678"), {
+    totalGrupos: 1,
+    totalSetores: 4,
+    totalEscaladas: 30,
+  });
+  assertEquals(snap.tetoEntradasSitemap, null);
 
   const pacote = await fake.obterPacoteCroqui("br_mg_cipo");
   assertEquals(pacote.croqui?.uid, "CROQUI12345678");

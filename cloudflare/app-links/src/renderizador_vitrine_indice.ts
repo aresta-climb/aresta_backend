@@ -53,10 +53,9 @@ interface EntradaSitemapElegivel {
   lastmod: string | null;
 }
 
-function coletarEntradasSitemapElegiveis(
-  itens: ItemEntradaSitemap[],
+function extrairMaiorLastmodGlobal(
   mapaLastmodPorCroquiUid?: ReadonlyMap<string, string>
-): { entradas: EntradaSitemapElegivel[]; maiorLastmodGlobal: string | null } {
+): string | null {
   let maiorLastmodGlobal: string | null = null;
   if (mapaLastmodPorCroquiUid) {
     for (const dataIso of mapaLastmodPorCroquiUid.values()) {
@@ -65,6 +64,14 @@ function coletarEntradasSitemapElegiveis(
       }
     }
   }
+  return maiorLastmodGlobal;
+}
+
+function coletarEntradasSitemapElegiveis(
+  itens: ItemEntradaSitemap[],
+  mapaLastmodPorCroquiUid?: ReadonlyMap<string, string>
+): { entradas: EntradaSitemapElegivel[]; maiorLastmodGlobal: string | null } {
+  const maiorLastmodGlobal = extrairMaiorLastmodGlobal(mapaLastmodPorCroquiUid);
 
   const entradas: EntradaSitemapElegivel[] = [
     { caminhoBase: "/croquis", lastmod: maiorLastmodGlobal },
@@ -84,30 +91,23 @@ function coletarEntradasSitemapElegiveis(
 }
 
 /**
- * Gera o `<sitemapindex>` principal (`GET /croquis/sitemap.xml`) listando os sub-sitemaps por
- * pathname para cada um dos 9 idiomas (`/croquis/sitemap-<lang>.xml`, paginados em `-p<N>.xml`
- * acima de `maxUrlsPorSubsitemap`), mantendo cada sub-sitemap dentro do teto de 50 MB / 50k URLs.
+ * Gera o `<sitemapindex>` principal (`GET /croquis/sitemap.xml`) diretamente a partir do
+ * número conhecido de páginas por idioma e do mapa de `<lastmod>`, sem exigir enumeração
+ * completa de entidades no D1.
  */
-export function renderizarSitemapIndiceVitrine(
-  itens: ItemEntradaSitemap[],
-  mapaLastmodPorCroquiUid?: ReadonlyMap<string, string>,
-  maxUrlsPorSubsitemap = MAX_URLS_POR_SUBSITEMAP
+export function renderizarSitemapIndicePorTotalPaginas(
+  totalPaginas: number,
+  mapaLastmodPorCroquiUid?: ReadonlyMap<string, string>
 ): string {
-  const { entradas, maiorLastmodGlobal } = coletarEntradasSitemapElegiveis(
-    itens,
-    mapaLastmodPorCroquiUid
-  );
-  const totalPaginas = Math.max(
-    1,
-    Math.ceil(entradas.length / maxUrlsPorSubsitemap)
-  );
+  const paginasValidas = Math.max(1, totalPaginas);
+  const maiorLastmodGlobal = extrairMaiorLastmodGlobal(mapaLastmodPorCroquiUid);
   const tagLastmod = maiorLastmodGlobal
     ? `\n    <lastmod>${escaparHtml(maiorLastmodGlobal)}</lastmod>`
     : "";
 
   const blocos: string[] = [];
   for (const meta of CATALOGO_IDIOMAS_OFICIAIS_ARESTA) {
-    for (let pagina = 1; pagina <= totalPaginas; pagina++) {
+    for (let pagina = 1; pagina <= paginasValidas; pagina++) {
       const sufixoPagina = pagina === 1 ? "" : `-p${pagina}`;
       const loc = `${DOMINIO_VITRINE_CANONICO}/croquis/sitemap-${meta.codigo_base}${sufixoPagina}.xml`;
       blocos.push(
@@ -117,6 +117,30 @@ export function renderizarSitemapIndiceVitrine(
   }
 
   return `<?xml version="1.0" encoding="UTF-8"?>\n<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${blocos.join("\n")}\n</sitemapindex>\n`;
+}
+
+/**
+ * Gera o `<sitemapindex>` principal (`GET /croquis/sitemap.xml`) listando os sub-sitemaps por
+ * pathname para cada um dos 9 idiomas (`/croquis/sitemap-<lang>.xml`, paginados em `-p<N>.xml`
+ * acima de `maxUrlsPorSubsitemap`), mantendo cada sub-sitemap dentro do teto de 50 MB / 50k URLs.
+ */
+export function renderizarSitemapIndiceVitrine(
+  itens: ItemEntradaSitemap[],
+  mapaLastmodPorCroquiUid?: ReadonlyMap<string, string>,
+  maxUrlsPorSubsitemap = MAX_URLS_POR_SUBSITEMAP
+): string {
+  const { entradas } = coletarEntradasSitemapElegiveis(
+    itens,
+    mapaLastmodPorCroquiUid
+  );
+  const totalPaginas = Math.max(
+    1,
+    Math.ceil(entradas.length / maxUrlsPorSubsitemap)
+  );
+  return renderizarSitemapIndicePorTotalPaginas(
+    totalPaginas,
+    mapaLastmodPorCroquiUid
+  );
 }
 
 /**
