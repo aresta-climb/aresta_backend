@@ -4,13 +4,12 @@
 /**
  * Serializador YAML 1.2 determinístico e sem dependências externas para espelhos
  * legíveis de depuração no bucket público Cloudflare R2 (`v1/indice.yaml` e
- * `v1/picos/{pico_id}/previsao.yaml`), seguindo o mesmo padrão de `aresta_db`.
+ * `v1/picos/{pico_id}/comunidade.yaml`), seguindo o mesmo padrão de `aresta_db`.
  *
  * Regras de legibilidade e honestidade:
  * - Enumerações Protobuf são traduzidas para nomes simbólicos (`RADAR`, `MEDIDO`, `OK`, `PERIGO`).
- * - Ausências (`NaN`, `Infinity`, `-1` em `codigo_wmo` e strings opcionais vazias) viram `null`.
- * - Vetores de escalares (como séries horárias de 120 h e anéis geográficos) usam estilo compacto
- *   em uma linha (`[v0, v1, ...]`) para manter os arquivos enxutos e fáceis de abrir no navegador.
+ * - Ausências (`NaN`, `Infinity` e strings opcionais vazias) viram `null`.
+ * - Vetores de escalares (como anéis geográficos) usam estilo compacto em uma linha (`[v0, v1, ...]`).
  */
 
 import {
@@ -19,8 +18,6 @@ import {
   FonteDeslocamentoChuva_Enum,
   type IndiceDinamico,
   NivelAlertaInmet_Enum,
-  type PrevisaoPicoDetalhada,
-  type SeriePrevisaoFonte,
   StatusMedicaoChuvaDinamico_Enum,
   StatusSaudeFonteDinamica_Enum,
   TipoArtefatoDinamico_Enum,
@@ -164,7 +161,6 @@ function nomeNivelAlertaInmet(codigo: number): string {
 }
 
 function nomeTipoArtefatoDinamico(codigo: number): string {
-  if (codigo === TipoArtefatoDinamico_Enum.PREVISAO) return "PREVISAO";
   if (codigo === TipoArtefatoDinamico_Enum.COMUNIDADE) return "COMUNIDADE";
   return "INDEFINIDO";
 }
@@ -242,81 +238,41 @@ export function serializarIndiceDinamicoParaYaml(
       pico_id: r.pico_id,
       atualizado_em: textoOuNulo(r.atualizado_em),
       alerta_inmet_maximo: nomeNivelAlertaInmet(r.alerta_inmet_maximo),
+      alertas_inmet: r.alertas_inmet.map((a) => ({
+        id_aviso: a.id_aviso,
+        nivel: nomeNivelAlertaInmet(a.nivel),
+        evento: a.evento,
+        inicio_utc: textoOuNulo(a.inicio_utc),
+        fim_utc: textoOuNulo(a.fim_utc),
+        descricao: textoOuNulo(a.descricao),
+        riscos: a.riscos,
+      })),
       arquivos: r.arquivos.map((a) => ({
         tipo: nomeTipoArtefatoDinamico(a.tipo),
         caminho_relativo: a.caminho_relativo,
         checksum_sha256: a.checksum_sha256,
       })),
-      dias_previsao: r.dias_previsao.map((d) => ({
-        data_local: d.data_local,
-        modelos_com_chuva: d.modelos_com_chuva,
-        total_modelos: d.total_modelos,
-        chuva_min_mm: numeroOuNulo(d.chuva_min_mm),
-        chuva_mediana_mm: numeroOuNulo(d.chuva_mediana_mm),
-        chuva_max_mm: numeroOuNulo(d.chuva_max_mm),
+    })),
+    consenso_gerado_em: textoOuNulo(indice.consenso_gerado_em),
+    consenso_data_inicial_local: textoOuNulo(indice.consenso_data_inicial_local),
+    consenso_degradado: indice.consenso_degradado,
+    shards_consenso: indice.shards_consenso.map((s) => ({
+      shard_id: s.shard_id,
+      caminho_relativo_versionado: s.caminho_relativo_versionado,
+    })),
+    consensos_picos: indice.consensos_picos.map((p) => ({
+      croqui_uid: p.croqui_uid,
+      shard_id: p.shard_id,
+      chuva_passada_24h_mm: numeroOuNulo(p.chuva_passada_24h_mm),
+      chuva_passada_72h_mm: numeroOuNulo(p.chuva_passada_72h_mm),
+      dias: p.dias.map((d) => ({
+        prob_chuva_2mm: numeroOuNulo(d.prob_chuva_2mm),
+        chuva_mm: numeroOuNulo(d.chuva_mm),
+        prob_raio_25km_n2: numeroOuNulo(d.prob_raio_25km_n2),
         temp_min_c: numeroOuNulo(d.temp_min_c),
         temp_max_c: numeroOuNulo(d.temp_max_c),
       })),
     })),
-  };
-
-  return new TextEncoder().encode(serializarYaml(objeto));
-}
-
-function converterSerieParaDebug(serie: SeriePrevisaoFonte): Record<string, unknown> {
-  const saida: Record<string, unknown> = {
-    fonte_id: serie.fonte_id,
-    nome_fonte: serie.nome_fonte,
-    coletado_em: serie.coletado_em,
-    rodada_modelo_utc: textoOuNulo(serie.rodada_modelo_utc),
-    inicio_utc: serie.inicio_utc,
-    passo_horas: serie.passo_horas,
-    horizonte_horas: serie.horizonte_horas,
-    resolucao_nativa_horas: serie.resolucao_nativa_horas,
-  };
-
-  const vetoresFloat: ReadonlyArray<[string, ReadonlyArray<number>]> = [
-    ["temp_c", serie.temp_c],
-    ["ponto_orvalho_c", serie.ponto_orvalho_c],
-    ["umidade_pct", serie.umidade_pct],
-    ["chuva_mm", serie.chuva_mm],
-    ["prob_chuva_pct", serie.prob_chuva_pct],
-    ["vento_kmh", serie.vento_kmh],
-    ["rajada_kmh", serie.rajada_kmh],
-    ["vento_dir_graus", serie.vento_dir_graus],
-    ["radiacao_solar_wm2", serie.radiacao_solar_wm2],
-    ["indice_uv", serie.indice_uv],
-    ["indice_uv_ceu_limpo", serie.indice_uv_ceu_limpo],
-    ["neblina_pct", serie.neblina_pct],
-  ];
-  for (const [nome, vetor] of vetoresFloat) {
-    if (vetor.length > 0) {
-      saida[nome] = vetor.map(numeroOuNulo);
-    }
-  }
-  if (serie.codigo_wmo.length > 0) {
-    saida.codigo_wmo = serie.codigo_wmo.map((c) => (c >= 0 ? c : null));
-  }
-  return saida;
-}
-
-/** Converte `PrevisaoPicoDetalhada` em bytes UTF-8 YAML legíveis para depuração em `v1/picos/{pico_id}/previsao.yaml`. */
-export function serializarPrevisaoPicoParaYaml(
-  previsao: PrevisaoPicoDetalhada,
-): Uint8Array {
-  const objeto = {
-    pico_id: previsao.pico_id,
-    gerado_em: previsao.gerado_em,
-    alertas_inmet: previsao.alertas_inmet.map((a) => ({
-      id_aviso: a.id_aviso,
-      nivel: nomeNivelAlertaInmet(a.nivel),
-      evento: a.evento,
-      inicio_utc: a.inicio_utc,
-      fim_utc: a.fim_utc,
-      descricao: textoOuNulo(a.descricao),
-      riscos: a.riscos,
-    })),
-    series: previsao.series.map(converterSerieParaDebug),
   };
 
   return new TextEncoder().encode(serializarYaml(objeto));

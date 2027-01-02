@@ -8,12 +8,17 @@ import type {
   MicroArquivoPrevisaoR2,
 } from "../../../aresta_api/openapi/generated/ts/clima_dinamico.ts";
 import {
+  codificarEstadoConsensoClima,
   codificarIndiceDinamico,
-  codificarPrevisaoPicoDetalhada,
+  codificarShardConsensoClima,
+  StatusSaudeFonteDinamica_Enum,
 } from "../../../aresta_api/proto/generated/ts/dinamico.ts";
 import { codificarIndice } from "../../../aresta_api/proto/generated/ts/indice.ts";
 import { empacotarTarUstar } from "../../../scripts/datalake/empacotador_tar_ustar.ts";
-import { FONTES_CLIMA_REGISTRADAS } from "../../../supabase/functions/atualizar-dados-dinamicos/registro_fontes_clima.ts";
+import {
+  FONTES_CLIMA_REGISTRADAS,
+  FONTES_MIGRADAS_PIPELINES,
+} from "../../../supabase/functions/atualizar-dados-dinamicos/registro_fontes_clima.ts";
 import { RelatorSentryFake } from "../../../supabase/functions/compartilhado/relator_sentry_fake.ts";
 import {
   FONTES_CLIMA_PAINEL,
@@ -45,8 +50,11 @@ async function descomprimirJsonGzip<T>(bytes: ArrayBuffer): Promise<T> {
   return JSON.parse(await new Response(stream).text()) as T;
 }
 
-Deno.test("cliente_clima_epochs: paridade 1:1 das 13 fontes (12 Edge Function + weathernext_3 no aresta_pipelines) e limpeza de carimbos Sentry", () => {
-  const idsRegistrados = [...FONTES_CLIMA_REGISTRADAS.map((f) => f.fonteId), "weathernext_3"].sort();
+Deno.test("cliente_clima_epochs: paridade 1:1 das 13 fontes (4 Edge Function + 9 aresta_pipelines) e limpeza de carimbos Sentry", () => {
+  const idsRegistrados = [
+    ...FONTES_CLIMA_REGISTRADAS.map((f) => f.fonteId),
+    ...FONTES_MIGRADAS_PIPELINES,
+  ].sort();
   const idsPainel = FONTES_CLIMA_PAINEL.map((f) => f.fonte_id).sort();
   assertEquals(idsPainel.length, 13);
   assertEquals(idsPainel, idsRegistrados);
@@ -271,6 +279,175 @@ Deno.test("cliente_clima_epochs: obterSaudeClimaPainel agrega logs_saude_clima +
   assertEquals(wnLegado.uptime_pct, 100);
   assertEquals(wnLegado.total_ticks, 1);
   assertEquals(wnLegado.ticks_coleta, 0);
+});
+
+Deno.test("cliente_clima_epochs: obterSaudeClimaPainel consolida 9 fontes migradas via estado_consenso.binarypb, estado_coleta_estendida.json e cache_met_norway.json com precedência sobre chaves antigas", async () => {
+  const r2 = new BucketR2PainelFake();
+  const dinamico = new BucketR2PainelFake();
+  const supabase = new ClienteSupabasePainelFake();
+
+  // Chaves antigas em estado_orquestrador_clima NÃO devem sobrescrever metadados vivos do aresta_pipelines
+  supabase.estadoOrquestradorClima = {
+    ultima_atualizacao_por_fonte: {
+      cemaden: "2027-01-01T14:00:00Z",
+      open_meteo_ecmwf_ifs: "2026-12-01T00:00:00Z",
+      open_meteo_gem: "2026-12-01T00:00:00Z",
+      met_norway: "2026-12-01T00:00:00Z",
+      pardig: "2026-12-01T00:00:00Z",
+    },
+    ultimo_quadro_pardig_utc: "2026-12-01T00:00:00Z",
+    saude_fontes: {
+      cemaden: { status: "ok", verificado_em: "2027-01-01T14:00:00Z", detalhe: "27 UFs" },
+      open_meteo_ecmwf_ifs: { status: "falha", verificado_em: "2026-12-01T00:00:00Z", detalhe: "antigo" },
+      open_meteo_gem: { status: "falha", verificado_em: "2026-12-01T00:00:00Z", detalhe: "antigo" },
+      met_norway: { status: "falha", verificado_em: "2026-12-01T00:00:00Z", detalhe: "antigo" },
+      pardig: { status: "falha", verificado_em: "2026-12-01T00:00:00Z", detalhe: "antigo" },
+    },
+    atualizado_em: "2027-01-01T14:03:00Z",
+  };
+
+  // Manifesto vivo do consenso ONNX (6 pilares mapeáveis + pilares extras ignorados)
+  await dinamico.put(
+    "v2/meta/estado_consenso.binarypb",
+    codificarEstadoConsensoClima({
+      gerado_em: "2027-01-01T14:00:00Z",
+      data_inicial_local: "2027-01-01",
+      inclui_weathernext_3: true,
+      degradado: false,
+      total_pilares_ativos: 12,
+      fontes_ausentes: [],
+      saude_fontes: [
+        {
+          fonte_id: "ecmwf_ifs",
+          status: StatusSaudeFonteDinamica_Enum.OK,
+          verificado_em: "2027-01-01T14:00:00Z",
+          ultima_coleta_valida_em: "2027-01-01T12:00:00Z",
+          detalhe: "rodada 06Z",
+        },
+        {
+          fonte_id: "ecmwf_aifs025_single",
+          status: StatusSaudeFonteDinamica_Enum.PARCIAL,
+          verificado_em: "2027-01-01T14:00:00Z",
+          ultima_coleta_valida_em: "2027-01-01T06:00:00Z",
+          detalhe: "parcial",
+        },
+        {
+          fonte_id: "ncep_gfs013",
+          status: StatusSaudeFonteDinamica_Enum.DEGRADADA,
+          verificado_em: "2027-01-01T14:00:00Z",
+          ultima_coleta_valida_em: "",
+          detalhe: "timeout S3",
+        },
+        {
+          fonte_id: "dwd_icon_unificado",
+          status: StatusSaudeFonteDinamica_Enum.INDISPONIVEL,
+          verificado_em: "2027-01-01T14:00:00Z",
+          ultima_coleta_valida_em: "",
+          detalhe: "",
+        },
+        {
+          fonte_id: "weathernext_3",
+          status: StatusSaudeFonteDinamica_Enum.OK,
+          verificado_em: "2027-01-01T14:00:00Z",
+          ultima_coleta_valida_em: "2027-01-01T12:00:00Z",
+          detalhe: "GCS Zarr v3",
+        },
+      ],
+      shards: [],
+      resumos_picos: [],
+    }),
+  );
+
+  // Metadados estendidos no CLIMA_HISTORICO_BUCKET: PARDIG, GEM e fallback ukmo via ponteiros_om_s3
+  const tsPardig = Math.floor(Date.parse("2027-01-01T13:45:00Z") / 1000);
+  const tsGem = Math.floor(Date.parse("2027-01-01T06:00:00Z") / 1000);
+  const tsUkmoAtrasado = Math.floor(Date.parse("2026-12-30T00:00:00Z") / 1000);
+  await r2.put(
+    "v2/meta/estado_coleta_estendida.json",
+    JSON.stringify({
+      ultimo_ts_pardig_nrt: tsPardig,
+      quadros_coletados_pardig: [tsPardig - 900, tsPardig],
+      ponteiros_om_s3: {
+        cmc_gem_gdps_15km: tsGem,
+        ukmo_global_deterministic_10km: tsUkmoAtrasado,
+      },
+      atualizado_em: "2027-01-01T14:00:00Z",
+    }),
+  );
+
+  // Cache MET Norway vivo
+  await r2.put(
+    "v2/meta/cache_met_norway.json",
+    JSON.stringify({
+      "g0.09:-19.350,-43.560": {
+        ultima_rodada_modelo_utc: "2027-01-01T11:30:00Z",
+        expires_em: "2027-01-01T15:00:00Z",
+      },
+      "g0.09:-22.950,-43.200": {
+        ultima_rodada_modelo_utc: "2027-01-01T12:30:00Z",
+      },
+    }),
+  );
+
+  // Log anterior de open_meteo_gfs para validar fallback a ultimaRodadaLog quando pilar está sem coleta válida (nunca fabrica verificado_em!)
+  await anexarLinhaNdjsonR2(r2, "saude_clima", {
+    ts: "2027-01-01T09:03:00Z",
+    duracao_ms: 1200,
+    fontes: {
+      open_meteo_gfs: {
+        status: "ok",
+        coletou: true,
+        rodada_utc: "2027-01-01T06:00:00Z",
+      },
+    },
+  });
+
+  const res = await obterSaudeClimaPainel({
+    bucketHistorico: r2,
+    bucketDinamico: dinamico,
+    clienteSupabase: supabase,
+    inicio: "2027-01-01",
+    fim: "2027-01-01",
+    datasUtc: ["2027-01-01"],
+    agora: new Date("2027-01-01T14:15:00Z"),
+  });
+
+  const porId = new Map(res.fontes.map((f) => [f.fonte_id, f]));
+  assertEquals(porId.get("cemaden")?.status_atual, "ok");
+  assertEquals(porId.get("open_meteo_ecmwf_ifs")?.status_atual, "ok");
+  assertEquals(porId.get("open_meteo_ecmwf_ifs")?.ultima_rodada_utc, "2027-01-01T12:00:00Z");
+  assertEquals(porId.get("open_meteo_ecmwf_aifs")?.status_atual, "parcial");
+  assertEquals(porId.get("open_meteo_gfs")?.status_atual, "falha");
+  // Fallback honesto para ultimaRodadaLog em vez de fabricar verificado_em
+  assertEquals(porId.get("open_meteo_gfs")?.ultima_rodada_utc, "2027-01-01T06:00:00Z");
+  assertEquals(porId.get("open_meteo_icon")?.status_atual, "indisponivel");
+  // Sem coleta válida nem log anterior -> null (jamais verificado_em!)
+  assertEquals(porId.get("open_meteo_icon")?.ultima_rodada_utc, null);
+  assertEquals(porId.get("open_meteo_ukmo")?.status_atual, "falha"); // fallback ponteiros_om_s3 > 24h
+  assertEquals(porId.get("open_meteo_gem")?.status_atual, "ok");
+  assertEquals(porId.get("open_meteo_gem")?.ultima_rodada_utc, "2027-01-01T06:00:00.000Z");
+  assertEquals(porId.get("pardig")?.status_atual, "ok");
+  assertEquals(porId.get("pardig")?.total_ticks, 2);
+  assertEquals(porId.get("pardig")?.ticks_coleta, 2);
+  assertEquals(porId.get("pardig")?.ultima_rodada_utc, "2027-01-01T13:45:00.000Z");
+  assertEquals(porId.get("met_norway")?.status_atual, "ok");
+  assertEquals(porId.get("met_norway")?.ultima_rodada_utc, "2027-01-01T12:30:00.000Z");
+  assertEquals(porId.get("weathernext_3")?.status_atual, "ok");
+
+  // Testa atraso > 12h no PARDIG e MET Norway (status_atual = "falha")
+  const resAtrasado = await obterSaudeClimaPainel({
+    bucketHistorico: r2,
+    bucketDinamico: dinamico,
+    clienteSupabase: supabase,
+    inicio: "2027-01-02",
+    fim: "2027-01-02",
+    datasUtc: ["2027-01-02"],
+    agora: new Date("2027-01-02T14:00:00Z"),
+  });
+  const porIdAtr = new Map(resAtrasado.fontes.map((f) => [f.fonte_id, f]));
+  assertEquals(porIdAtr.get("pardig")?.status_atual, "falha");
+  assertEquals(porIdAtr.get("met_norway")?.status_atual, "falha");
+  assertEquals(porIdAtr.get("open_meteo_gem")?.status_atual, "falha");
 });
 
 Deno.test("cliente_clima_epochs: listarTodasChavesR2 pagina fixture fixa de 1.250 objetos sem truncar em 1.000", async () => {
@@ -498,13 +675,34 @@ Deno.test("cliente_clima_epochs: listarEpochsClima le v2/catalogo, v2/calibracao
   assertEquals(resExpurgo.pontos, []);
 });
 
-Deno.test("cliente_clima_epochs: obterConteudoEpochClima decodifica camada=atual .binarypb e faz fallback por celula_id em hot e cold", async () => {
+Deno.test("cliente_clima_epochs: obterConteudoEpochClima decodifica camada=atual (IndiceDinamico + ShardConsensoClima por croqui_uid e slug) e faz fallback por celula_id em hot e cold", async () => {
   const r2 = new BucketR2PainelFake();
   const dinamico = new BucketR2PainelFake();
+  const serving = new BucketR2PainelFake();
   const drive = new ClienteGoogleDriveFake();
   const relatorSentry = new RelatorSentryFake();
 
-  // Camada atual: indice.binarypb e previsao.binarypb reais
+  // v4/indice.binarypb mapeando slug br_mg_cipo -> croqui_uid UID_CIPO_01
+  await serving.put(
+    "v4/indice.binarypb",
+    codificarIndice({
+      versao_catalogo: "2026-12-26",
+      croquis: [
+        {
+          id: "br_mg_cipo",
+          croqui_uid: "UID_CIPO_01",
+          nome: "Serra do Cipó",
+          cidade: "Santana do Riacho",
+          estado: "MG",
+          caminho_relativo: "v4/picos/br_mg_cipo/compilado.binarypb",
+          checksum_sha256_croqui: "aaa",
+          checksum_sha256_thumbnail: "bbb",
+        },
+      ],
+    }),
+  );
+
+  // Camada atual: indice.binarypb + shard s00.binarypb reais
   await dinamico.put(
     "v1/indice.binarypb",
     codificarIndiceDinamico({
@@ -515,15 +713,67 @@ Deno.test("cliente_clima_epochs: obterConteudoEpochClima decodifica camada=atual
       picos_sob_radar: [],
       saude_fontes: [],
       resumos_picos: [],
+      consenso_gerado_em: "2026-12-26T00:30:00Z",
+      consenso_data_inicial_local: "2026-12-26",
+      consenso_degradado: false,
+      shards_consenso: [
+        {
+          shard_id: 0,
+          caminho_relativo_versionado: `v2/consenso/shards/s00.binarypb?v=${"a".repeat(64)}`,
+        },
+        {
+          shard_id: 9,
+          caminho_relativo_versionado: "v2/consenso/shards/../inseguro.binarypb?v=" + "b".repeat(64),
+        },
+      ],
+      consensos_picos: [
+        {
+          croqui_uid: "UID_CIPO_01",
+          shard_id: 0,
+          chuva_passada_24h_mm: 1.2,
+          chuva_passada_72h_mm: 4.5,
+          dias: [],
+        },
+        {
+          croqui_uid: "UID_SHARD_INSEGURO",
+          shard_id: 9,
+          chuva_passada_24h_mm: 0,
+          chuva_passada_72h_mm: 0,
+          dias: [],
+        },
+        {
+          croqui_uid: "UID_AUSENTE_NO_SHARD",
+          shard_id: 0,
+          chuva_passada_24h_mm: 0,
+          chuva_passada_72h_mm: 0,
+          dias: [],
+        },
+      ],
     }),
   );
   await dinamico.put(
-    "v1/picos/br_mg_cipo/previsao.binarypb",
-    codificarPrevisaoPicoDetalhada({
-      pico_id: "br_mg_cipo",
-      gerado_em: "2026-12-26T01:00:00Z",
-      series: [],
-      alertas_inmet: [],
+    "v2/consenso/shards/s00.binarypb",
+    codificarShardConsensoClima({
+      shard_id: 0,
+      gerado_em: "2026-12-26T00:30:00Z",
+      inclui_weathernext_3: true,
+      versao_modelos: "v2",
+      picos: [
+        {
+          croqui_uid: "UID_CIPO_01",
+          gerado_em: "2026-12-26T00:30:00Z",
+          degradado: false,
+          chuva_passada_24h_mm: 1.2,
+          chuva_passada_48h_mm: 2.0,
+          chuva_passada_72h_mm: 4.5,
+          chuva_passada_120h_mm: 6.0,
+          chuva_passada_6h: [],
+          chuva_futura_6h: [],
+          chuva_futura_24h: [],
+          raios_futuros_6h: [],
+          raios_diurnos: [],
+        },
+      ],
     }),
   );
 
@@ -531,6 +781,7 @@ Deno.test("cliente_clima_epochs: obterConteudoEpochClima decodifica camada=atual
     params: { camada: "atual" },
     bucketHistorico: r2,
     bucketDinamico: dinamico,
+    bucketServing: serving,
     agora: new Date("2026-12-26T02:00:00Z"),
   });
   assertEquals(resAtualIndice.status, 200);
@@ -538,15 +789,49 @@ Deno.test("cliente_clima_epochs: obterConteudoEpochClima decodifica camada=atual
   assertEquals(corpoIndice.origem, "r2_dinamico");
   assertEquals(corpoIndice.ponto_id, null);
 
-  const resAtualPico = await obterConteudoEpochClima({
-    params: { camada: "atual", ponto_id: "br_mg_cipo" },
+  // Busca direta por croqui_uid
+  const resAtualUid = await obterConteudoEpochClima({
+    params: { camada: "atual", ponto_id: "UID_CIPO_01" },
     bucketHistorico: r2,
     bucketDinamico: dinamico,
     agora: new Date("2026-12-26T02:00:00Z"),
   });
-  const corpoPico = await resAtualPico.json();
-  assertEquals(corpoPico.ponto_id, "br_mg_cipo");
-  assertEquals(corpoPico.dados.pico_id, "br_mg_cipo");
+  const corpoUid = await resAtualUid.json();
+  assertEquals(corpoUid.ponto_id, "UID_CIPO_01");
+  assertEquals(corpoUid.dados.croqui_uid, "UID_CIPO_01");
+
+  // Busca por slug do catálogo via v4/indice.binarypb
+  const resAtualSlug = await obterConteudoEpochClima({
+    params: { camada: "atual", ponto_id: "br_mg_cipo" },
+    bucketHistorico: r2,
+    bucketDinamico: dinamico,
+    bucketServing: serving,
+    agora: new Date("2026-12-26T02:00:00Z"),
+  });
+  const corpoSlug = await resAtualSlug.json();
+  assertEquals(corpoSlug.ponto_id, "br_mg_cipo");
+  assertEquals(corpoSlug.dados.croqui_uid, "UID_CIPO_01");
+
+  // Caminho de shard inseguro rejeitado Fail-Fast e pico ausente no shard retorna 404
+  await assertRejects(
+    () =>
+      obterConteudoEpochClima({
+        params: { camada: "atual", ponto_id: "UID_SHARD_INSEGURO" },
+        bucketHistorico: r2,
+        bucketDinamico: dinamico,
+      }),
+    Error,
+    "inseguro",
+  );
+  await assertRejects(
+    () =>
+      obterConteudoEpochClima({
+        params: { camada: "atual", ponto_id: "UID_AUSENTE_NO_SHARD" },
+        bucketHistorico: r2,
+        bucketDinamico: dinamico,
+      }),
+    ErroDominioPainel,
+  );
 
   // Camada hot: ambos os arquivos existem, mas celula_compartilhada só existe em v2/previsoes/
   const microCalibSemCelula: MicroArquivoPrevisaoR2 = {

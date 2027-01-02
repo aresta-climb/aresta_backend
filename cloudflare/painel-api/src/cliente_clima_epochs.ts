@@ -7,11 +7,13 @@
  * `cold` no Google Drive via `IndiceTarArquivoFrio` + `GET Range` `HTTP 206`).
  */
 
-import type {
-  CatalogoPontosDiaR2,
-  IndiceTarArquivoFrio,
-  MicroArquivoPrevisaoR2,
-  PontoCatalogoDiaR2,
+import {
+  type CatalogoPontosDiaR2,
+  type IndiceTarArquivoFrio,
+  type MicroArquivoPrevisaoR2,
+  type PontoCatalogoDiaR2,
+  ROTA_OBTER_ESTADO_CONSENSO_META,
+  ROTA_OBTER_INDICE_DINAMICO,
 } from "../../../aresta_api/openapi/generated/ts/clima_dinamico.ts";
 import type {
   DiaEpochsClima,
@@ -25,8 +27,11 @@ import type {
   ResumoSaudeFonteClima,
 } from "../../../aresta_api/openapi/generated/ts/painel.ts";
 import {
+  decodificarEstadoConsensoClima,
   decodificarIndiceDinamico,
-  decodificarPrevisaoPicoDetalhada,
+  decodificarShardConsensoClima,
+  type SaudeFonteDinamica,
+  StatusSaudeFonteDinamica_Enum,
 } from "../../../aresta_api/proto/generated/ts/dinamico.ts";
 import { decodificarIndice } from "../../../aresta_api/proto/generated/ts/indice.ts";
 import {
@@ -54,6 +59,31 @@ const REGEX_CARIMBO_ALERTA_SENTRY =
   /\s*\[(?:alerta_sentry_em|falhas_consecutivas)=[^\]]+\]/g;
 const REGEX_SHA256_HEX = /^[0-9a-f]{64}$/i;
 const REGEX_PONTO_ID = /^[A-Za-z0-9_-]{1,128}$/;
+const REGEX_CHAVE_SHARD_CONSENSO_SEGURA =
+  /^v2\/consenso\/shards\/s[0-9]{2,}\.binarypb$/;
+const CHAVE_INDICE_DINAMICO = ROTA_OBTER_INDICE_DINAMICO.replace(/^\/+/, "");
+const CHAVE_ESTADO_CONSENSO_META = ROTA_OBTER_ESTADO_CONSENSO_META.replace(
+  /^\/+/,
+  "",
+);
+
+const MAPA_PILAR_CONSENSO_PAINEL: Readonly<Record<string, string>> = {
+  ecmwf_ifs: "open_meteo_ecmwf_ifs",
+  ecmwf_aifs025_single: "open_meteo_ecmwf_aifs",
+  ncep_gfs013: "open_meteo_gfs",
+  dwd_icon_unificado: "open_meteo_icon",
+  ukmo_global_deterministic_10km: "open_meteo_ukmo",
+  weathernext_3: "weathernext_3",
+};
+
+const MAPA_PAINEL_PARA_PONTEIRO_OM_S3: Readonly<Record<string, string>> = {
+  open_meteo_ecmwf_ifs: "ecmwf_ifs",
+  open_meteo_ecmwf_aifs: "ecmwf_aifs025_single",
+  open_meteo_gfs: "ncep_gfs013",
+  open_meteo_icon: "dwd_icon_global_native",
+  open_meteo_ukmo: "ukmo_global_deterministic_10km",
+  open_meteo_gem: "cmc_gem_gdps_15km",
+};
 
 /** Catálogo canônico das 13 fontes climáticas exibidas no Painel Aresta. */
 export const FONTES_CLIMA_PAINEL: ReadonlyArray<{
@@ -119,6 +149,22 @@ export async function carregarMapaNomesServing(
   return mapa;
 }
 
+async function carregarMapaUidPorSlugServing(
+  bucketServing?: BucketR2Compativel,
+): Promise<Map<string, string>> {
+  const mapa = new Map<string, string>();
+  if (!bucketServing) return mapa;
+  const obj = await bucketServing.get("v4/indice.binarypb");
+  if (!obj) return mapa;
+  const indice = decodificarIndice(new Uint8Array(await obj.arrayBuffer()));
+  for (const croqui of indice.croquis) {
+    if (croqui.id && croqui.croqui_uid) {
+      mapa.set(croqui.id, croqui.croqui_uid);
+    }
+  }
+  return mapa;
+}
+
 async function descomprimirJsonGzip<T>(bytes: ArrayBuffer | Uint8Array): Promise<T> {
   const copia = bytes instanceof Uint8Array
     ? new Uint8Array(bytes)
@@ -132,28 +178,75 @@ async function descomprimirJsonGzip<T>(bytes: ArrayBuffer | Uint8Array): Promise
 interface EstadoColetaEstendidaR2 {
   ultimo_ts_weathernext3?: number;
   rodadas_coletadas_weathernext3?: unknown[];
+  ultimo_ts_pardig_nrt?: number;
+  quadros_coletados_pardig?: unknown[];
+  ponteiros_om_s3?: Record<string, unknown>;
   atualizado_em?: string;
 }
 
+interface EntradaCacheMetNorwayR2 {
+  ultima_rodada_modelo_utc?: string;
+  expires_em?: string;
+  last_modified?: string;
+}
+
 const CHAVE_ESTADO_COLETA_ESTENDIDA_R2 = "v2/meta/estado_coleta_estendida.json";
+const CHAVE_CACHE_MET_NORWAY_R2 = "v2/meta/cache_met_norway.json";
 const PREFIXO_WEATHERNEXT3_R2 = "v2/previsoes/weathernext_3/";
 const MAX_IDADE_HORAS_WEATHERNEXT3_OK = 12;
+const MAX_IDADE_HORAS_PARDIG_OK = 12;
+const MAX_IDADE_HORAS_MET_NORWAY_OK = 12;
+const MAX_IDADE_HORAS_OM_S3_OK = 24;
+
+function mapearStatusConsensoParaPainel(
+  status: number,
+): "ok" | "parcial" | "falha" | "indisponivel" {
+  if (status === StatusSaudeFonteDinamica_Enum.OK) return "ok";
+  if (status === StatusSaudeFonteDinamica_Enum.PARCIAL) return "parcial";
+  if (status === StatusSaudeFonteDinamica_Enum.DEGRADADA) return "falha";
+  return "indisponivel";
+}
+
+function extrairMaiorRodadaMetNorwayMs(
+  cache: Record<string, EntradaCacheMetNorwayR2> | null,
+): number | null {
+  if (!cache || typeof cache !== "object") return null;
+  let maiorMs: number | null = null;
+  for (const entrada of Object.values(cache)) {
+    const iso = entrada?.ultima_rodada_modelo_utc;
+    if (typeof iso !== "string" || iso.length === 0) continue;
+    const ms = Date.parse(iso);
+    if (Number.isFinite(ms) && (maiorMs === null || ms > maiorMs)) {
+      maiorMs = ms;
+    }
+  }
+  return maiorMs;
+}
 
 /**
  * Consolida a saúde das 13 fontes climáticas combinando `logs_saude/saude_clima` (R2),
- * a projeção enxuta de `public.estado_orquestrador_clima` (Supabase) e a coleta contínua
- * via GCS Zarr v3 do `aresta_pipelines` (`v2/meta/estado_coleta_estendida.json` +
- * `v2/previsoes/weathernext_3/` no R2).
+ * a projeção enxuta de `public.estado_orquestrador_clima` (Supabase) para as 4 fontes
+ * em tempo real/alerta e os metadados vivos do `aresta_pipelines`
+ * (`v2/meta/estado_consenso.binarypb`, `v2/meta/estado_coleta_estendida.json` e
+ * `v2/meta/cache_met_norway.json`) para as 9 fontes migradas.
  */
 export async function obterSaudeClimaPainel(entrada: {
   bucketHistorico: BucketR2Compativel;
+  bucketDinamico?: BucketR2Compativel;
   clienteSupabase: InterfaceClienteSupabasePainel;
   inicio: string;
   fim: string;
   datasUtc: readonly string[];
   agora: Date;
 }): Promise<RespostaSaudeClimaPainel> {
-  const [logs, estadoOrq, objEstendido, objetosWn3] = await Promise.all([
+  const [
+    logs,
+    estadoOrq,
+    objEstendido,
+    objCacheMet,
+    objetosWn3,
+    objEstadoConsenso,
+  ] = await Promise.all([
     lerLinhasPeriodoR2<LinhaLogSaudeClima>(
       entrada.bucketHistorico,
       "saude_clima",
@@ -161,18 +254,60 @@ export async function obterSaudeClimaPainel(entrada: {
     ),
     entrada.clienteSupabase.obterEstadoOrquestradorClima(),
     entrada.bucketHistorico.get(CHAVE_ESTADO_COLETA_ESTENDIDA_R2),
+    entrada.bucketHistorico.get(CHAVE_CACHE_MET_NORWAY_R2),
     listarTodasChavesR2(entrada.bucketHistorico, PREFIXO_WEATHERNEXT3_R2),
+    entrada.bucketDinamico
+      ? entrada.bucketDinamico.get(CHAVE_ESTADO_CONSENSO_META)
+      : Promise.resolve(null),
   ]);
+
+  const estadoConsenso = objEstadoConsenso
+    ? decodificarEstadoConsensoClima(
+      new Uint8Array(await objEstadoConsenso.arrayBuffer()),
+    )
+    : null;
+  const saudeConsensoPorPainel = new Map<string, SaudeFonteDinamica>();
+  for (const pilar of estadoConsenso?.saude_fontes ?? []) {
+    const fontePainel = MAPA_PILAR_CONSENSO_PAINEL[pilar.fonte_id];
+    if (fontePainel) {
+      saudeConsensoPorPainel.set(fontePainel, pilar);
+    }
+  }
+
   const estadoEstendido = objEstendido
     ? (JSON.parse(await objEstendido.text()) as EstadoColetaEstendidaR2)
     : null;
-  const ultimoTsWn3 = typeof estadoEstendido?.ultimo_ts_weathernext3 === "number" &&
+  const cacheMetNorway = objCacheMet
+    ? (JSON.parse(await objCacheMet.text()) as Record<
+      string,
+      EntradaCacheMetNorwayR2
+    >)
+    : null;
+  const ultimaRodadaMetNorwayMs = extrairMaiorRodadaMetNorwayMs(cacheMetNorway);
+
+  const ultimoTsWn3 =
+    typeof estadoEstendido?.ultimo_ts_weathernext3 === "number" &&
       Number.isFinite(estadoEstendido.ultimo_ts_weathernext3) &&
       estadoEstendido.ultimo_ts_weathernext3 > 0
-    ? estadoEstendido.ultimo_ts_weathernext3
+      ? estadoEstendido.ultimo_ts_weathernext3
+      : null;
+  const ultimoTsPardig =
+    typeof estadoEstendido?.ultimo_ts_pardig_nrt === "number" &&
+      Number.isFinite(estadoEstendido.ultimo_ts_pardig_nrt) &&
+      estadoEstendido.ultimo_ts_pardig_nrt > 0
+      ? estadoEstendido.ultimo_ts_pardig_nrt
+      : null;
+  const ponteirosOmS3 = estadoEstendido?.ponteiros_om_s3 &&
+      typeof estadoEstendido.ponteiros_om_s3 === "object"
+    ? estadoEstendido.ponteiros_om_s3
     : null;
-  const inicioPeriodoSeg = Math.floor(Date.parse(`${entrada.inicio}T00:00:00Z`) / 1000);
-  const fimPeriodoSeg = Math.floor(Date.parse(`${entrada.fim}T23:59:59Z`) / 1000);
+
+  const inicioPeriodoSeg = Math.floor(
+    Date.parse(`${entrada.inicio}T00:00:00Z`) / 1000,
+  );
+  const fimPeriodoSeg = Math.floor(
+    Date.parse(`${entrada.fim}T23:59:59Z`) / 1000,
+  );
   const rodadasWn3Set = new Set<number>();
   if (Array.isArray(estadoEstendido?.rodadas_coletadas_weathernext3)) {
     for (const ts of estadoEstendido.rodadas_coletadas_weathernext3) {
@@ -187,7 +322,9 @@ export async function obterSaudeClimaPainel(entrada: {
     }
   }
   for (const obj of objetosWn3) {
-    const iso = extrairColetadoEmDeNome(obj.key.slice(obj.key.lastIndexOf("/") + 1));
+    const iso = extrairColetadoEmDeNome(
+      obj.key.slice(obj.key.lastIndexOf("/") + 1),
+    );
     if (!iso) continue;
     const tsSeg = Math.floor(Date.parse(iso) / 1000);
     if (tsSeg >= inicioPeriodoSeg && tsSeg <= fimPeriodoSeg) {
@@ -195,6 +332,21 @@ export async function obterSaudeClimaPainel(entrada: {
     }
   }
   const rodadasWn3NoPeriodo = rodadasWn3Set.size;
+
+  const quadrosPardigSet = new Set<number>();
+  if (Array.isArray(estadoEstendido?.quadros_coletados_pardig)) {
+    for (const ts of estadoEstendido.quadros_coletados_pardig) {
+      if (
+        typeof ts === "number" &&
+        Number.isFinite(ts) &&
+        ts >= inicioPeriodoSeg &&
+        ts <= fimPeriodoSeg
+      ) {
+        quadrosPardigSet.add(ts);
+      }
+    }
+  }
+  const quadrosPardigNoPeriodo = quadrosPardigSet.size;
 
   const ultimoLog = logs.length > 0 ? logs[logs.length - 1] : null;
   const ultimoLogColetaCemaden = [...logs]
@@ -213,7 +365,8 @@ export async function obterSaudeClimaPainel(entrada: {
     let totalTicks = 0;
     let ticksOk = 0;
     let ticksColeta = 0;
-    let ultimoStatusLog: "ok" | "parcial" | "falha" | "indisponivel" | null = null;
+    let ultimoStatusLog: "ok" | "parcial" | "falha" | "indisponivel" | null =
+      null;
     let ultimaRodadaLog: string | null = null;
     let ultimoDetalheLog: string | null = null;
 
@@ -228,28 +381,46 @@ export async function obterSaudeClimaPainel(entrada: {
       if (reg.detalhe !== undefined) ultimoDetalheLog = reg.detalhe ?? null;
     }
 
+    const uptimeLogs = totalTicks > 0
+      ? Math.round((ticksOk / totalTicks) * 10_000) / 100
+      : null;
+
+    // 1. Pilares NWP vivos em v2/meta/estado_consenso.binarypb (precedência sobre estado_orquestrador_clima)
+    const pilarConsenso = saudeConsensoPorPainel.get(def.fonte_id);
+    if (pilarConsenso) {
+      const statusAtual = mapearStatusConsensoParaPainel(pilarConsenso.status);
+      const usarRodadasWn3 = def.fonte_id === "weathernext_3" &&
+        totalTicks === 0 &&
+        rodadasWn3NoPeriodo > 0;
+      return {
+        fonte_id: def.fonte_id,
+        nome_exibicao: def.nome_exibicao,
+        status_atual: statusAtual,
+        uptime_pct: uptimeLogs ??
+          (usarRodadasWn3 ? (statusAtual === "ok" ? 100 : 0) : null),
+        total_ticks: usarRodadasWn3 ? rodadasWn3NoPeriodo : totalTicks,
+        ticks_coleta: usarRodadasWn3 ? rodadasWn3NoPeriodo : ticksColeta,
+        ultima_rodada_utc: pilarConsenso.ultima_coleta_valida_em ||
+          ultimaRodadaLog,
+        detalhe_atual: limparMarcadoresSentryDetalhe(pilarConsenso.detalhe) ??
+          limparMarcadoresSentryDetalhe(ultimoDetalheLog),
+      };
+    }
+
+    // 2. Fallback WeatherNext 3 via v2/meta/estado_coleta_estendida.json
     if (def.fonte_id === "weathernext_3" && ultimoTsWn3 !== null) {
-      const idadeHoras = (entrada.agora.getTime() - ultimoTsWn3 * 1000) / 3_600_000;
+      const idadeHoras = (entrada.agora.getTime() - ultimoTsWn3 * 1000) /
+        3_600_000;
       const fresco = idadeHoras <= MAX_IDADE_HORAS_WEATHERNEXT3_OK;
       const usarRodadasEstendidas = totalTicks === 0 && rodadasWn3NoPeriodo > 0;
-      const totalTicksEfetivo = usarRodadasEstendidas
-        ? rodadasWn3NoPeriodo
-        : totalTicks;
-      const ticksColetaEfetivo = usarRodadasEstendidas
-        ? rodadasWn3NoPeriodo
-        : ticksColeta;
-      const uptimeEfetivo = totalTicks > 0
-        ? Math.round((ticksOk / totalTicks) * 10_000) / 100
-        : usarRodadasEstendidas
-        ? (fresco ? 100 : 0)
-        : null;
       return {
         fonte_id: def.fonte_id,
         nome_exibicao: def.nome_exibicao,
         status_atual: fresco ? "ok" : "falha",
-        uptime_pct: uptimeEfetivo,
-        total_ticks: totalTicksEfetivo,
-        ticks_coleta: ticksColetaEfetivo,
+        uptime_pct: uptimeLogs ??
+          (usarRodadasEstendidas ? (fresco ? 100 : 0) : null),
+        total_ticks: usarRodadasEstendidas ? rodadasWn3NoPeriodo : totalTicks,
+        ticks_coleta: usarRodadasEstendidas ? rodadasWn3NoPeriodo : ticksColeta,
         ultima_rodada_utc: new Date(ultimoTsWn3 * 1000).toISOString(),
         detalhe_atual: fresco
           ? "GCS Zarr v3 (aresta_pipelines, $0,00)"
@@ -257,6 +428,73 @@ export async function obterSaudeClimaPainel(entrada: {
       };
     }
 
+    // 3. PARDIG-NRT via v2/meta/estado_coleta_estendida.json (precedência sobre estado_orquestrador_clima)
+    if (def.fonte_id === "pardig" && ultimoTsPardig !== null) {
+      const idadeHoras = (entrada.agora.getTime() - ultimoTsPardig * 1000) /
+        3_600_000;
+      const fresco = idadeHoras <= MAX_IDADE_HORAS_PARDIG_OK;
+      const usarQuadros = totalTicks === 0 && quadrosPardigNoPeriodo > 0;
+      return {
+        fonte_id: def.fonte_id,
+        nome_exibicao: def.nome_exibicao,
+        status_atual: fresco ? "ok" : "falha",
+        uptime_pct: uptimeLogs ?? (usarQuadros ? (fresco ? 100 : 0) : null),
+        total_ticks: usarQuadros ? quadrosPardigNoPeriodo : totalTicks,
+        ticks_coleta: usarQuadros ? quadrosPardigNoPeriodo : ticksColeta,
+        ultima_rodada_utc: new Date(ultimoTsPardig * 1000).toISOString(),
+        detalhe_atual: fresco
+          ? "Zarr v3 (aresta_pipelines)"
+          : "Sem quadro PARDIG-NRT novo há mais de 12 h no aresta_pipelines",
+      };
+    }
+
+    // 4. MET Norway via v2/meta/cache_met_norway.json (precedência sobre estado_orquestrador_clima)
+    if (def.fonte_id === "met_norway" && ultimaRodadaMetNorwayMs !== null) {
+      const idadeHoras = (entrada.agora.getTime() - ultimaRodadaMetNorwayMs) /
+        3_600_000;
+      const fresco = idadeHoras <= MAX_IDADE_HORAS_MET_NORWAY_OK;
+      return {
+        fonte_id: def.fonte_id,
+        nome_exibicao: def.nome_exibicao,
+        status_atual: fresco ? "ok" : "falha",
+        uptime_pct: uptimeLogs,
+        total_ticks: totalTicks,
+        ticks_coleta: ticksColeta,
+        ultima_rodada_utc: new Date(ultimaRodadaMetNorwayMs).toISOString(),
+        detalhe_atual: fresco
+          ? "Locationforecast (aresta_pipelines)"
+          : "Sem rodada MET Norway nova há mais de 12 h no aresta_pipelines",
+      };
+    }
+
+    // 5. Open-Meteo S3 (incluindo open_meteo_gem e fallback dos 5 pilares) via ponteiros_om_s3
+    const chaveOmS3 = MAPA_PAINEL_PARA_PONTEIRO_OM_S3[def.fonte_id];
+    const tsOmS3Bruto = chaveOmS3 && ponteirosOmS3
+      ? ponteirosOmS3[chaveOmS3]
+      : undefined;
+    if (
+      typeof tsOmS3Bruto === "number" &&
+      Number.isFinite(tsOmS3Bruto) &&
+      tsOmS3Bruto > 0
+    ) {
+      const idadeHoras = (entrada.agora.getTime() - tsOmS3Bruto * 1000) /
+        3_600_000;
+      const fresco = idadeHoras <= MAX_IDADE_HORAS_OM_S3_OK;
+      return {
+        fonte_id: def.fonte_id,
+        nome_exibicao: def.nome_exibicao,
+        status_atual: fresco ? "ok" : "falha",
+        uptime_pct: uptimeLogs,
+        total_ticks: totalTicks,
+        ticks_coleta: ticksColeta,
+        ultima_rodada_utc: new Date(tsOmS3Bruto * 1000).toISOString(),
+        detalhe_atual: fresco
+          ? "Open-Meteo S3 (aresta_pipelines)"
+          : "Sem rodada Open-Meteo S3 nova há mais de 24 h no aresta_pipelines",
+      };
+    }
+
+    // 6. Fontes em tempo real/alerta da Edge Function (e fallback legado)
     const saudeOrq = estadoOrq?.saude_fontes[def.fonte_id];
     const ultimaOrq = def.fonte_id === "pardig"
       ? (estadoOrq?.ultimo_quadro_pardig_utc ?? null)
@@ -270,9 +508,7 @@ export async function obterSaudeClimaPainel(entrada: {
       fonte_id: def.fonte_id,
       nome_exibicao: def.nome_exibicao,
       status_atual: statusAtual,
-      uptime_pct: totalTicks > 0
-        ? Math.round((ticksOk / totalTicks) * 10_000) / 100
-        : null,
+      uptime_pct: uptimeLogs,
       total_ticks: totalTicks,
       ticks_coleta: ticksColeta,
       ultima_rodada_utc: ultimaOrq ?? ultimaRodadaLog,
@@ -714,6 +950,7 @@ export async function obterConteudoEpochClima(entrada: {
   params: ParametrosConteudoEpochClima;
   bucketHistorico: BucketR2Compativel;
   bucketDinamico?: BucketR2Compativel;
+  bucketServing?: BucketR2Compativel;
   clienteGoogleDrive?: InterfaceClienteGoogleDrive;
   relatorSentry?: InterfaceRelatorSentry;
   sentryDsn?: string;
@@ -735,26 +972,91 @@ export async function obterConteudoEpochClima(entrada: {
         "Parâmetro ponto_id inválido para camada atual.",
       );
     }
-    const chaveDinamico = pontoId
-      ? `v1/picos/${pontoId}/previsao.binarypb`
-      : "v1/indice.binarypb";
-    const obj = await entrada.bucketDinamico.get(chaveDinamico);
-    if (!obj) {
+    const objIndice = await entrada.bucketDinamico.get(CHAVE_INDICE_DINAMICO);
+    if (!objIndice) {
       throw new ErroDominioPainel(
         "EPOCH_ATUAL_NAO_ENCONTRADO",
         404,
-        `Artefato dinâmico '${chaveDinamico}' não encontrado.`,
+        `Artefato dinâmico '${CHAVE_INDICE_DINAMICO}' não encontrado.`,
       );
     }
-    const bytes = new Uint8Array(await obj.arrayBuffer());
-    const decodificado = pontoId
-      ? decodificarPrevisaoPicoDetalhada(bytes)
-      : decodificarIndiceDinamico(bytes);
+    const indice = decodificarIndiceDinamico(
+      new Uint8Array(await objIndice.arrayBuffer()),
+    );
+    if (!pontoId) {
+      const resposta: RespostaEpochAtualClima = {
+        ponto_id: null,
+        coletado_em: indice.gerado_em || agoraIso,
+        origem: "r2_dinamico",
+        dados: indice as unknown as Record<string, unknown>,
+      };
+      return responderJsonPainel(resposta, 200);
+    }
+
+    let resumoPico = indice.consensos_picos.find((p) =>
+      p.croqui_uid === pontoId
+    );
+    if (!resumoPico && entrada.bucketServing) {
+      const mapaUids = await carregarMapaUidPorSlugServing(
+        entrada.bucketServing,
+      );
+      const croquiUid = mapaUids.get(pontoId);
+      if (croquiUid) {
+        resumoPico = indice.consensos_picos.find((p) =>
+          p.croqui_uid === croquiUid
+        );
+      }
+    }
+    if (!resumoPico) {
+      throw new ErroDominioPainel(
+        "EPOCH_ATUAL_NAO_ENCONTRADO",
+        404,
+        `Consenso climático para '${pontoId}' não encontrado em '${CHAVE_INDICE_DINAMICO}'.`,
+      );
+    }
+    const shardMeta = indice.shards_consenso.find((s) =>
+      s.shard_id === resumoPico.shard_id
+    );
+    if (!shardMeta) {
+      throw new ErroDominioPainel(
+        "EPOCH_ATUAL_NAO_ENCONTRADO",
+        404,
+        `Metadado de shard ${resumoPico.shard_id} ausente em '${CHAVE_INDICE_DINAMICO}'.`,
+      );
+    }
+    const chaveShard = shardMeta.caminho_relativo_versionado.split("?")[0];
+    if (!REGEX_CHAVE_SHARD_CONSENSO_SEGURA.test(chaveShard)) {
+      throw new Error(
+        `Caminho de shard inseguro em '${CHAVE_INDICE_DINAMICO}': "${shardMeta.caminho_relativo_versionado}".`,
+      );
+    }
+    const objShard = await entrada.bucketDinamico.get(chaveShard);
+    if (!objShard) {
+      throw new ErroDominioPainel(
+        "EPOCH_ATUAL_NAO_ENCONTRADO",
+        404,
+        `Shard de consenso '${chaveShard}' não encontrado.`,
+      );
+    }
+    const shard = decodificarShardConsensoClima(
+      new Uint8Array(await objShard.arrayBuffer()),
+    );
+    const consensoPico = shard.picos.find((p) =>
+      p.croqui_uid === resumoPico.croqui_uid
+    );
+    if (!consensoPico) {
+      throw new ErroDominioPainel(
+        "EPOCH_ATUAL_NAO_ENCONTRADO",
+        404,
+        `Pico '${resumoPico.croqui_uid}' ausente no shard '${chaveShard}'.`,
+      );
+    }
     const resposta: RespostaEpochAtualClima = {
       ponto_id: pontoId,
-      coletado_em: decodificado.gerado_em || agoraIso,
+      coletado_em: consensoPico.gerado_em || shard.gerado_em ||
+        indice.consenso_gerado_em || indice.gerado_em || agoraIso,
       origem: "r2_dinamico",
-      dados: decodificado as unknown as Record<string, unknown>,
+      dados: consensoPico as unknown as Record<string, unknown>,
     };
     return responderJsonPainel(resposta, 200);
   }

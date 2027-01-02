@@ -1047,6 +1047,7 @@ export async function processarRequisicaoPainel(
       const intervalo = resolverIntervaloOuErro400(url, agora);
       const resposta = await obterSaudeClimaPainel({
         bucketHistorico: exigirBucketHistorico(env),
+        bucketDinamico: env.DINAMICO_BUCKET,
         clienteSupabase: resolverClienteSupabase(env),
         inicio: intervalo.inicio,
         fim: intervalo.fim,
@@ -1092,6 +1093,7 @@ export async function processarRequisicaoPainel(
         params: paramsEpoch,
         bucketHistorico: exigirBucketHistorico(env),
         bucketDinamico: env.DINAMICO_BUCKET,
+        bucketServing: env.SERVING_BUCKET,
         clienteGoogleDrive: paramsEpoch.camada === "cold"
           ? resolverClienteGoogleDrive(env)
           : undefined,

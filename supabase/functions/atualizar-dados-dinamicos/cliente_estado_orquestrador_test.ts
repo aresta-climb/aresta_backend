@@ -3,40 +3,19 @@
 
 import { assertEquals, assertRejects } from "@std/assert";
 import http from "node:http";
-import type { SeriePrevisaoHistoricoR2 } from "../../../aresta_api/openapi/generated/ts/clima_dinamico.ts";
 import {
   auditarSaudeInfraClimaSupabase,
   criarEstadoOrquestradorVazio,
   lerCacheCadastroCemadenSupabase,
-  lerEstadoCelulasClimaSupabase,
   lerEstadoOrquestradorSupabase,
   lerPontosCalibracaoPrivadosSupabase,
-  limparCelulasOrfasClimaSupabase,
   salvarCacheCadastroCemadenSupabase,
   salvarEstadoOrquestradorSupabase,
   TAMANHO_PAGINA_ESTADO_CELULAS,
   TIMEOUT_ORQUESTRADOR_SUPABASE_MS,
-  upsertEstadoCelulasClimaSupabase,
 } from "./cliente_estado_orquestrador.ts";
 
-function criarSerieMinima(
-  fonteId: SeriePrevisaoHistoricoR2["fonte_id"],
-): SeriePrevisaoHistoricoR2 {
-  return {
-    fonte_id: fonteId,
-    nome_fonte: "NOAA GFS Seamless",
-    coletado_em: "2026-12-26T12:00:00.000Z",
-    rodada_modelo_utc: "2026-12-26T06:00:00Z",
-    inicio_utc: "2026-12-26T12:00:00Z",
-    passo_horas: 1,
-    horizonte_horas: 2,
-    resolucao_nativa_horas: 1,
-    temp_c: [22.0, 23.0],
-    chuva_mm: [0.0, 0.2],
-  };
-}
-
-Deno.test("cliente_estado_orquestrador: lê/salva estado principal com projeção estrita de estado_picos (descartando series_por_fonte legado) e campos v2", async () => {
+Deno.test("cliente_estado_orquestrador: lê/salva estado principal descartando campos legados e zerando colunas migradas", async () => {
   let estadoArmazenado: Record<string, unknown> | null = null;
   let falharProximo = false;
 
@@ -88,7 +67,7 @@ Deno.test("cliente_estado_orquestrador: lê/salva estado principal com projeçã
     const inicial = await lerEstadoOrquestradorSupabase(base, "sr");
     assertEquals(inicial, criarEstadoOrquestradorVazio());
 
-    // Simula linha legada contendo series_por_fonte e item inválido dentro de estado_picos
+    // Descarta series_por_fonte e checksum_sha256_previsao_publicado legados
     estadoArmazenado = {
       chave: "principal",
       estado_picos: {
@@ -100,10 +79,9 @@ Deno.test("cliente_estado_orquestrador: lê/salva estado principal com projeçã
           atualizado_em: "2026-12-26T12:00:00.000Z",
           alertas_atualizados_em: "2026-12-26T11:00:00.000Z",
           alertas_inmet: [],
-          series_por_fonte: { open_meteo_gfs: criarSerieMinima("open_meteo_gfs") },
+          series_por_fonte: { open_meteo_gfs: { temp_c: [22] } },
         },
         br_rj_parcial: {
-          checksum_sha256_previsao_publicado: 123,
           atualizado_em: null,
           alertas_atualizados_em: null,
           alertas_inmet: "invalido",
@@ -113,6 +91,10 @@ Deno.test("cliente_estado_orquestrador: lê/salva estado principal com projeçã
     };
     const lidoLegado = await lerEstadoOrquestradorSupabase(base, "sr");
     assertEquals("series_por_fonte" in lidoLegado.estado_picos.br_mg_cipo, false);
+    assertEquals(
+      "checksum_sha256_previsao_publicado" in lidoLegado.estado_picos.br_mg_cipo,
+      false,
+    );
     assertEquals(
       lidoLegado.estado_picos.br_mg_cipo.checksum_sha256_comunidade_publicado,
       "b".repeat(64),
@@ -126,14 +108,12 @@ Deno.test("cliente_estado_orquestrador: lê/salva estado principal com projeçã
       "2026-12-26T10:00:00.000Z",
     );
     assertEquals(lidoLegado.estado_picos.br_rj_parcial, {
-      checksum_sha256_previsao_publicado: "",
       atualizado_em: "",
       alertas_atualizados_em: "",
       alertas_inmet: [],
     });
     assertEquals("pico_nulo" in lidoLegado.estado_picos, false);
 
-    // Linha sem campos retorna defaults limpos
     estadoArmazenado = { chave: "principal", estado_picos: [] };
     assertEquals(
       await lerEstadoOrquestradorSupabase(base, "sr"),
@@ -145,29 +125,30 @@ Deno.test("cliente_estado_orquestrador: lê/salva estado principal com projeçã
       ultima_data_arquivada_utc: "2026-12-17",
       ultimo_quadro_pardig_utc: "2026-12-26T12:00:00.000Z",
       cache_estado_tempo_real: {
-        ultimo_init_weathernext_utc: "2026-12-26T06:00:00Z",
-        mes_cota_bigquery_utc: "2026-12",
-        bytes_cobrados_bigquery_mes: 850_000_000,
-        ultimo_alerta_cota_bigquery_em: "2026-12-26T10:00:00.000Z",
         ultimo_hash_avisos_inmet_v2: "d".repeat(64),
         ultima_data_cadastro_cemaden_v2_utc: "2026-12-26",
         ultima_data_catalogo_publico_v2_utc: "2026-12-26",
         ultimo_hash_catalogo_publico_v2: "e".repeat(64),
         ultima_data_catalogo_calibracao_v2_utc: "2026-12-26",
         ultimo_hash_catalogo_calibracao_v2: "f".repeat(64),
-        ultimo_hash_limpeza_celulas_orfas: "0".repeat(64),
+        ultimo_consenso_gerado_em: "2026-12-31T14:08:12Z",
+        ultimo_consenso_sem_wn3_gerado_em: "2026-12-31T14:08:12Z",
       },
     };
     await salvarEstadoOrquestradorSupabase(base, "sr", novoEstado);
+    assertEquals(estadoArmazenado?.ultimo_quadro_pardig_utc, null);
+    assertEquals(estadoArmazenado?.cache_met_norway_por_pico, {});
+
     const relido = await lerEstadoOrquestradorSupabase(base, "sr");
     assertEquals(relido.ultima_data_arquivada_utc, "2026-12-17");
+    assertEquals(relido.ultimo_quadro_pardig_utc, null);
     assertEquals(
-      relido.cache_estado_tempo_real.ultimo_hash_avisos_inmet_v2,
-      "d".repeat(64),
+      relido.cache_estado_tempo_real.ultimo_consenso_gerado_em,
+      "2026-12-31T14:08:12Z",
     );
     assertEquals(
-      relido.cache_estado_tempo_real.ultimo_hash_limpeza_celulas_orfas,
-      "0".repeat(64),
+      relido.cache_estado_tempo_real.ultimo_consenso_sem_wn3_gerado_em,
+      "2026-12-31T14:08:12Z",
     );
 
     falharProximo = true;
@@ -179,221 +160,6 @@ Deno.test("cliente_estado_orquestrador: lê/salva estado principal com projeçã
     falharProximo = true;
     await assertRejects(
       () => salvarEstadoOrquestradorSupabase(base, "sr", novoEstado),
-      Error,
-      "500",
-    );
-  } finally {
-    servidor.closeAllConnections?.();
-    servidor.close();
-  }
-});
-
-Deno.test("cliente_estado_orquestrador: pagina estado_celulas_clima acima de 1.000 linhas com reidratação de altitude_modelo_m e opera RPCs de upsert e limpeza", async () => {
-  const totalLinhas = TAMANHO_PAGINA_ESTADO_CELULAS + 5;
-  const rangesRecebidos: string[] = [];
-  let payloadUpsert: unknown = null;
-  let payloadLimpeza: unknown = null;
-  let modoResposta:
-    | "normal"
-    | "nao_array"
-    | "erro_http"
-    | "texto_vazio"
-    | "texto_nan" = "normal";
-
-  const linhasBanco = Array.from({ length: totalLinhas }, (_, i) => ({
-    fonte_id: i < 500 ? "open_meteo_gfs" : "open_meteo_ecmwf_ifs",
-    celula_id: `g0.25:${(-19 - i * 0.001).toFixed(3)},-43.5`,
-    grade_graus: i < 500 ? 0.25 : 0.09,
-    latitude_celula: -19 - i * 0.001,
-    longitude_celula: -43.5,
-    altitude_modelo_m: i === 0 ? null : 1000 + i,
-    rodada_modelo_utc: "2026-12-26T06:00:00Z",
-    // serie_120h deliberadamente sem altitude_modelo_m para comprovar reidratação da coluna SQL
-    serie_120h: criarSerieMinima(
-      i < 500 ? "open_meteo_gfs" : "open_meteo_ecmwf_ifs",
-    ),
-  }));
-
-  const servidor = http.createServer(async (req, res) => {
-    res.setHeader("connection", "close");
-    const u = new URL(req.url ?? "/", "http://127.0.0.1");
-    const pedacos: Uint8Array[] = [];
-    for await (const c of req) pedacos.push(c as Uint8Array);
-    const texto = Buffer.concat(pedacos).toString("utf-8");
-
-    if (modoResposta === "erro_http") {
-      res.writeHead(500).end("falha simulada");
-      return;
-    }
-
-    if (
-      u.pathname === "/rest/v1/estado_celulas_clima" &&
-      req.method === "GET"
-    ) {
-      const range = req.headers["range"] as string;
-      rangesRecebidos.push(range);
-      if (modoResposta === "nao_array") {
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ erro: "nao_array" }));
-        return;
-      }
-      const [iniStr, fimStr] = range.split("-");
-      const ini = Number(iniStr);
-      const fim = Number(fimStr);
-      const fatia: unknown[] = linhasBanco.slice(ini, fim + 1);
-      if (ini > 0) {
-        // Linha malformada ignorada defensivamente
-        fatia.push({ fonte_id: 123, celula_id: null });
-      }
-      const status = fatia.length === TAMANHO_PAGINA_ESTADO_CELULAS ? 206 : 200;
-      res.writeHead(status, { "content-type": "application/json" });
-      res.end(JSON.stringify(fatia));
-      return;
-    }
-
-    if (u.pathname === "/rest/v1/rpc/upsert_estado_celulas_clima") {
-      payloadUpsert = JSON.parse(texto);
-      res.writeHead(200, { "content-type": "application/json" });
-      if (modoResposta === "texto_vazio") res.end("");
-      else if (modoResposta === "texto_nan") res.end("invalido");
-      else res.end("2");
-      return;
-    }
-
-    if (u.pathname === "/rest/v1/rpc/limpar_celulas_orfas_clima") {
-      payloadLimpeza = JSON.parse(texto);
-      res.writeHead(200, { "content-type": "application/json" });
-      if (modoResposta === "texto_vazio") res.end("");
-      else if (modoResposta === "texto_nan") res.end("invalido");
-      else res.end("3");
-      return;
-    }
-
-    res.writeHead(404).end();
-  });
-  await new Promise<void>((r) => servidor.listen(0, "127.0.0.1", r));
-  const base = `http://127.0.0.1:${
-    (servidor.address() as { port: number }).port
-  }`;
-
-  try {
-    const carregado = await lerEstadoCelulasClimaSupabase(base, "sr");
-    assertEquals(rangesRecebidos, ["0-999", "1000-1999"]);
-    const totalCarregado = Object.values(carregado).reduce(
-      (acc, mapa) => acc + Object.keys(mapa).length,
-      0,
-    );
-    assertEquals(totalCarregado, totalLinhas);
-
-    const primeira = carregado.open_meteo_gfs["g0.25:-19.000,-43.5"];
-    assertEquals(primeira.altitude_modelo_m, null);
-    assertEquals(primeira.latitude_celula, -19);
-    assertEquals(primeira.longitude_celula, -43.5);
-
-    const segunda = carregado.open_meteo_gfs["g0.25:-19.001,-43.5"];
-    assertEquals(segunda.altitude_modelo_m, 1001);
-
-    // Upsert vazio não dispara chamada HTTP
-    assertEquals(await upsertEstadoCelulasClimaSupabase(base, "sr", []), 0);
-    assertEquals(payloadUpsert, null);
-
-    const linhasUpsert = [
-      {
-        fonte_id: "open_meteo_gfs" as const,
-        celula_id: "g0.25:-19.25,-43.5",
-        grade_graus: 0.25,
-        latitude_celula: -19.25,
-        longitude_celula: -43.5,
-        altitude_modelo_m: 1120,
-        rodada_modelo_utc: "2026-12-26T06:00:00Z",
-        serie_120h: criarSerieMinima("open_meteo_gfs"),
-      },
-      {
-        fonte_id: "open_meteo_gfs" as const,
-        celula_id: "g0.25:-19.5,-43.5",
-        grade_graus: 0.25,
-        latitude_celula: -19.5,
-        longitude_celula: -43.5,
-        altitude_modelo_m: null,
-        rodada_modelo_utc: null,
-        serie_120h: criarSerieMinima("open_meteo_gfs"),
-      },
-    ];
-    assertEquals(
-      await upsertEstadoCelulasClimaSupabase(base, "sr", linhasUpsert),
-      2,
-    );
-    assertEquals(
-      (payloadUpsert as { p_linhas: unknown[] }).p_linhas.length,
-      2,
-    );
-
-    modoResposta = "texto_vazio";
-    assertEquals(
-      await upsertEstadoCelulasClimaSupabase(base, "sr", linhasUpsert),
-      2,
-    );
-    assertEquals(
-      await limparCelulasOrfasClimaSupabase(base, "sr", "open_meteo_gfs", [
-        "g0.25:-19.25,-43.5",
-      ]),
-      0,
-    );
-
-    modoResposta = "texto_nan";
-    assertEquals(
-      await upsertEstadoCelulasClimaSupabase(base, "sr", linhasUpsert),
-      2,
-    );
-    assertEquals(
-      await limparCelulasOrfasClimaSupabase(base, "sr", "open_meteo_gfs", [
-        "g0.25:-19.25,-43.5",
-      ]),
-      0,
-    );
-
-    modoResposta = "normal";
-    assertEquals(
-      await limparCelulasOrfasClimaSupabase(base, "sr", "open_meteo_gfs", [
-        "g0.25:-19.25,-43.5",
-      ]),
-      3,
-    );
-    assertEquals(payloadLimpeza, {
-      p_fonte_id: "open_meteo_gfs",
-      p_celulas_validas: ["g0.25:-19.25,-43.5"],
-    });
-
-    // Rejeição Fail-Fast de celulasValidas vazio antes de tocar no Postgres
-    await assertRejects(
-      () => limparCelulasOrfasClimaSupabase(base, "sr", "open_meteo_gfs", []),
-      Error,
-      "não pode ser vazio",
-    );
-
-    modoResposta = "nao_array";
-    await assertRejects(
-      () => lerEstadoCelulasClimaSupabase(base, "sr"),
-      Error,
-      "esperado array JSON",
-    );
-
-    modoResposta = "erro_http";
-    await assertRejects(
-      () => lerEstadoCelulasClimaSupabase(base, "sr"),
-      Error,
-      "HTTP 500",
-    );
-    await assertRejects(
-      () => upsertEstadoCelulasClimaSupabase(base, "sr", linhasUpsert),
-      Error,
-      "500",
-    );
-    await assertRejects(
-      () =>
-        limparCelulasOrfasClimaSupabase(base, "sr", "open_meteo_gfs", [
-          "g0.25:-19.25,-43.5",
-        ]),
       Error,
       "500",
     );

@@ -6,17 +6,17 @@ import {
   FonteDeslocamentoChuva_Enum,
   type IndiceDinamico,
   NivelAlertaInmet_Enum,
-  type PrevisaoPicoDetalhada,
   StatusMedicaoChuvaDinamico_Enum,
   StatusSaudeFonteDinamica_Enum,
   TipoArtefatoDinamico_Enum,
 } from "../../../aresta_api/proto/generated/ts/dinamico.ts";
-import {
-  validarIndiceDinamicoParaPublicacao,
-  validarPrevisaoPicoParaPublicacao,
-} from "./validador_contrato_dinamico.ts";
+import { validarIndiceDinamicoParaPublicacao } from "./validador_contrato_dinamico.ts";
 
-function criarIndiceValido(): IndiceDinamico {
+const SHA_A = "a".repeat(64);
+const SHA_B = "b".repeat(64);
+
+function criarIndiceValido(opcoes?: { semConsenso?: boolean; semWn3?: boolean }): IndiceDinamico {
+  const prefixo = opcoes?.semWn3 ? "v2/consenso/sem_wn3/shards" : "v2/consenso/shards";
   return {
     gerado_em: "2026-12-25T14:00:00Z",
     bolhas_chuva: [
@@ -94,101 +94,83 @@ function criarIndiceValido(): IndiceDinamico {
       {
         pico_id: "br_mg_cipo",
         atualizado_em: "2026-12-25T13:00:00Z",
-        alerta_inmet_maximo: NivelAlertaInmet_Enum.NENHUM,
-        dias_previsao: [
+        alerta_inmet_maximo: NivelAlertaInmet_Enum.PERIGO,
+        alertas_inmet: [
           {
-            data_local: "2026-12-25",
-            modelos_com_chuva: 1,
-            total_modelos: 3,
-            chuva_min_mm: 0,
-            chuva_mediana_mm: 0.4,
-            chuva_max_mm: 2.1,
-            temp_min_c: 15,
-            temp_max_c: 28,
-          },
-          {
-            data_local: "2026-12-26",
-            modelos_com_chuva: 0,
-            total_modelos: 0,
-            chuva_min_mm: Number.NaN,
-            chuva_mediana_mm: Number.NaN,
-            chuva_max_mm: Number.NaN,
-            temp_min_c: Number.NaN,
-            temp_max_c: Number.NaN,
+            id_aviso: "inmet-1",
+            nivel: NivelAlertaInmet_Enum.PERIGO,
+            evento: "Chuvas Intensas",
+            inicio_utc: "2026-12-25T12:00:00Z",
+            fim_utc: "2026-12-26T12:00:00Z",
+            descricao: "Atenção",
+            riscos: ["Raios"],
           },
         ],
         arquivos: [
           {
-            tipo: TipoArtefatoDinamico_Enum.PREVISAO,
-            caminho_relativo: "v1/picos/br_mg_cipo/previsao.binarypb",
-            checksum_sha256: "a".repeat(64),
-          },
-          {
             tipo: TipoArtefatoDinamico_Enum.COMUNIDADE,
             caminho_relativo: "v1/picos/br_mg_cipo/comunidade.binarypb",
-            checksum_sha256: "b".repeat(64),
+            checksum_sha256: SHA_B,
           },
         ],
       },
     ],
+    consenso_gerado_em: opcoes?.semConsenso ? "" : "2026-12-25T13:30:00Z",
+    consenso_data_inicial_local: opcoes?.semConsenso ? "" : "2026-12-25",
+    consenso_degradado: false,
+    shards_consenso: opcoes?.semConsenso
+      ? []
+      : [
+        {
+          shard_id: 0,
+          caminho_relativo_versionado: `${prefixo}/s00.binarypb?v=${SHA_A}`,
+        },
+        {
+          shard_id: 100,
+          caminho_relativo_versionado: `${prefixo}/s100.binarypb?v=${SHA_B}`,
+        },
+      ],
+    consensos_picos: opcoes?.semConsenso
+      ? []
+      : [
+        {
+          croqui_uid: "CROQUI_CIPO_01",
+          shard_id: 0,
+          chuva_passada_24h_mm: 0.4,
+          chuva_passada_72h_mm: Number.NaN,
+          dias: [
+            {
+              // D+0 após 21:00 BRT: NaN legítimo em raio e temperaturas
+              prob_chuva_2mm: 0.25,
+              chuva_mm: 0.8,
+              prob_raio_25km_n2: Number.NaN,
+              temp_min_c: Number.NaN,
+              temp_max_c: Number.NaN,
+            },
+            {
+              prob_chuva_2mm: 0.0,
+              chuva_mm: 0.0,
+              prob_raio_25km_n2: 1.0,
+              temp_min_c: 15.2,
+              temp_max_c: 28.4,
+            },
+          ],
+        },
+      ],
   };
 }
 
-function criarPrevisaoValida(): PrevisaoPicoDetalhada {
-  return {
-    pico_id: "br_mg_cipo",
-    gerado_em: "2026-12-25T14:00:00Z",
-    alertas_inmet: [
-      {
-        id_aviso: "inmet-1",
-        nivel: NivelAlertaInmet_Enum.PERIGO,
-        evento: "Chuvas Intensas",
-        inicio_utc: "2026-12-25T12:00:00Z",
-        fim_utc: "2026-12-26T12:00:00Z",
-        descricao: "Atenção",
-        riscos: ["Raios"],
-      },
-    ],
-    series: [
-      {
-        fonte_id: "open_meteo_ecmwf_aifs",
-        nome_fonte: "ECMWF AIFS 0.25°",
-        coletado_em: "2026-12-25T10:13:01Z",
-        rodada_modelo_utc: "",
-        inicio_utc: "2026-12-25T10:00:00Z",
-        passo_horas: 1,
-        horizonte_horas: 2,
-        resolucao_nativa_horas: 6,
-        temp_c: [-5, Number.NaN],
-        ponto_orvalho_c: [-8, 12],
-        umidade_pct: [0, 100],
-        chuva_mm: [0, Number.NaN],
-        prob_chuva_pct: [0, 100],
-        vento_kmh: [0, 15],
-        rajada_kmh: [0, 30],
-        vento_dir_graus: [0, 360],
-        radiacao_solar_wm2: [0, 950],
-        codigo_wmo: [-1, 0, 99],
-        indice_uv: [0, 11],
-        indice_uv_ceu_limpo: [0, 12],
-        neblina_pct: [0, 100],
-      },
-    ],
-  };
-}
-
-Deno.test("validador_contrato_dinamico: aceita IndiceDinamico e PrevisaoPicoDetalhada íntegros (incluindo NaN e -1)", () => {
+Deno.test("validador_contrato_dinamico: aceita IndiceDinamico completo (com_wn3, sem_wn3, NaN noturno) e bootstrap vazio biunívoco", () => {
   validarIndiceDinamicoParaPublicacao(criarIndiceValido());
-  validarPrevisaoPicoParaPublicacao(criarPrevisaoValida());
+  validarIndiceDinamicoParaPublicacao(criarIndiceValido({ semWn3: true }));
+  validarIndiceDinamicoParaPublicacao(criarIndiceValido({ semConsenso: true }));
 });
 
-Deno.test("validador_contrato_dinamico: rejeita Fail-Fast violações em IndiceDinamico", () => {
-  // gerado_em inválido
+Deno.test("validador_contrato_dinamico: rejeita Fail-Fast violações de tempo real, comunidade e alertas INMET", () => {
   const semGerado = criarIndiceValido();
   semGerado.gerado_em = "invalido";
   assertThrows(() => validarIndiceDinamicoParaPublicacao(semGerado));
 
-  // bolha de chuva inválida (coordenada, intensidade negativa, fonte indefinida, anel curto, rastro <= 0)
   const bolhaCoord = criarIndiceValido();
   bolhaCoord.bolhas_chuva[0].lat = 95;
   assertThrows(() => validarIndiceDinamicoParaPublicacao(bolhaCoord));
@@ -209,7 +191,6 @@ Deno.test("validador_contrato_dinamico: rejeita Fail-Fast violações em IndiceD
   bolhaRastro.bolhas_chuva[0].rastros_passados[0].horas_atras = 0;
   assertThrows(() => validarIndiceDinamicoParaPublicacao(bolhaRastro));
 
-  // bolha de incêndio inválida
   const fogoFrp = criarIndiceValido();
   fogoFrp.bolhas_incendio[0].potencia_frp_mw = 0;
   assertThrows(() => validarIndiceDinamicoParaPublicacao(fogoFrp));
@@ -218,7 +199,6 @@ Deno.test("validador_contrato_dinamico: rejeita Fail-Fast violações em IndiceD
   fogoFocos.bolhas_incendio[0].total_focos = 0;
   assertThrows(() => validarIndiceDinamicoParaPublicacao(fogoFocos));
 
-  // chuva 24h inválida (pico_id vazio, status indefinido, mm negativo, distancia negativa, leitura inválida)
   const c24Pico = criarIndiceValido();
   c24Pico.chuva_24h_por_pico[0].pico_id = "";
   assertThrows(() => validarIndiceDinamicoParaPublicacao(c24Pico));
@@ -239,7 +219,6 @@ Deno.test("validador_contrato_dinamico: rejeita Fail-Fast violações em IndiceD
   c24Leitura.chuva_24h_por_pico[0].leitura_em = "nao-iso";
   assertThrows(() => validarIndiceDinamicoParaPublicacao(c24Leitura));
 
-  // picos_sob_radar e saude_fontes
   const radarVazio = criarIndiceValido();
   radarVazio.picos_sob_radar = [""];
   assertThrows(() => validarIndiceDinamicoParaPublicacao(radarVazio));
@@ -256,7 +235,6 @@ Deno.test("validador_contrato_dinamico: rejeita Fail-Fast violações em IndiceD
   saudeId.saude_fontes[0].fonte_id = "";
   assertThrows(() => validarIndiceDinamicoParaPublicacao(saudeId));
 
-  // resumos_picos: pico_id inválido/duplicado, atualizado_em, alerta INDEFINIDO
   const picoInvalido = criarIndiceValido();
   picoInvalido.resumos_picos[0].pico_id = "../etc";
   assertThrows(() => validarIndiceDinamicoParaPublicacao(picoInvalido));
@@ -273,31 +251,22 @@ Deno.test("validador_contrato_dinamico: rejeita Fail-Fast violações em IndiceD
   alertaIndef.resumos_picos[0].alerta_inmet_maximo = NivelAlertaInmet_Enum.INDEFINIDO;
   assertThrows(() => validarIndiceDinamicoParaPublicacao(alertaIndef));
 
-  // ResumoDiaPrevisao: data_local, contagem, chuva negativa/infinita, temp infinita
-  const diaData = criarIndiceValido();
-  diaData.resumos_picos[0].dias_previsao[0].data_local = "25/12/2026";
-  assertThrows(() => validarIndiceDinamicoParaPublicacao(diaData));
+  const alertaSemEvento = criarIndiceValido();
+  alertaSemEvento.resumos_picos[0].alertas_inmet[0].evento = "";
+  assertThrows(() => validarIndiceDinamicoParaPublicacao(alertaSemEvento));
 
-  const diaContagem = criarIndiceValido();
-  diaContagem.resumos_picos[0].dias_previsao[0].modelos_com_chuva = 5;
-  assertThrows(() => validarIndiceDinamicoParaPublicacao(diaContagem));
+  const alertaTsInvalido = criarIndiceValido();
+  alertaTsInvalido.resumos_picos[0].alertas_inmet[0].inicio_utc = "invalido";
+  assertThrows(() => validarIndiceDinamicoParaPublicacao(alertaTsInvalido));
 
-  const diaChuvaNeg = criarIndiceValido();
-  diaChuvaNeg.resumos_picos[0].dias_previsao[0].chuva_min_mm = -0.12;
-  assertThrows(() => validarIndiceDinamicoParaPublicacao(diaChuvaNeg));
-
-  const diaChuvaInf = criarIndiceValido();
-  diaChuvaInf.resumos_picos[0].dias_previsao[0].chuva_max_mm = Number.POSITIVE_INFINITY;
-  assertThrows(() => validarIndiceDinamicoParaPublicacao(diaChuvaInf));
-
-  const diaTempInf = criarIndiceValido();
-  diaTempInf.resumos_picos[0].dias_previsao[0].temp_max_c = Number.NEGATIVE_INFINITY;
-  assertThrows(() => validarIndiceDinamicoParaPublicacao(diaTempInf));
-
-  // ArtefatoDinamicoPico: tipo INDEFINIDO, caminho inseguro, checksum inválido, tipo/nome duplicado
+  // ArtefatoDinamicoPico: apenas COMUNIDADE permitido
   const artTipo = criarIndiceValido();
   artTipo.resumos_picos[0].arquivos[0].tipo = TipoArtefatoDinamico_Enum.INDEFINIDO;
   assertThrows(() => validarIndiceDinamicoParaPublicacao(artTipo));
+
+  const artLegado = criarIndiceValido();
+  artLegado.resumos_picos[0].arquivos[0].tipo = 1; // antigo PREVISAO
+  assertThrows(() => validarIndiceDinamicoParaPublicacao(artLegado));
 
   for (const caminhoRuim of [
     "",
@@ -320,57 +289,117 @@ Deno.test("validador_contrato_dinamico: rejeita Fail-Fast violações em IndiceD
   assertThrows(() => validarIndiceDinamicoParaPublicacao(artSha));
 
   const artDupTipo = criarIndiceValido();
-  artDupTipo.resumos_picos[0].arquivos[1].tipo = TipoArtefatoDinamico_Enum.PREVISAO;
+  artDupTipo.resumos_picos[0].arquivos.push({
+    tipo: TipoArtefatoDinamico_Enum.COMUNIDADE,
+    caminho_relativo: "v1/picos/br_mg_cipo/comunidade2.binarypb",
+    checksum_sha256: SHA_A,
+  });
   assertThrows(() => validarIndiceDinamicoParaPublicacao(artDupTipo));
-
-  const artDupNome = criarIndiceValido();
-  artDupNome.resumos_picos[0].arquivos[1].caminho_relativo =
-    "v2/picos/br_mg_cipo/previsao.binarypb";
-  assertThrows(() => validarIndiceDinamicoParaPublicacao(artDupNome));
 });
 
-Deno.test("validador_contrato_dinamico: rejeita Fail-Fast violações em PrevisaoPicoDetalhada", () => {
-  const picoRuim = criarPrevisaoValida();
-  picoRuim.pico_id = "cipo/invalido";
-  assertThrows(() => validarPrevisaoPicoParaPublicacao(picoRuim));
+Deno.test("validador_contrato_dinamico: impõe invariante biunívoca de bootstrap e valida shards e consensos_picos com Fail-Fast", () => {
+  // Bootstrap parcial (consenso_gerado_em vazio mas outro campo preenchido)
+  const bootData = criarIndiceValido({ semConsenso: true });
+  bootData.consenso_data_inicial_local = "2026-12-25";
+  assertThrows(() => validarIndiceDinamicoParaPublicacao(bootData));
 
-  const geradoRuim = criarPrevisaoValida();
-  geradoRuim.gerado_em = "";
-  assertThrows(() => validarPrevisaoPicoParaPublicacao(geradoRuim));
+  const bootDegradado = criarIndiceValido({ semConsenso: true });
+  bootDegradado.consenso_degradado = true;
+  assertThrows(() => validarIndiceDinamicoParaPublicacao(bootDegradado));
 
-  const alertaEvento = criarPrevisaoValida();
-  alertaEvento.alertas_inmet[0].evento = "";
-  assertThrows(() => validarPrevisaoPicoParaPublicacao(alertaEvento));
+  const bootShards = criarIndiceValido({ semConsenso: true });
+  bootShards.shards_consenso = [
+    { shard_id: 0, caminho_relativo_versionado: `v2/consenso/shards/s00.binarypb?v=${SHA_A}` },
+  ];
+  assertThrows(() => validarIndiceDinamicoParaPublicacao(bootShards));
 
-  const alertaTs = criarPrevisaoValida();
-  alertaTs.alertas_inmet[0].inicio_utc = "invalido";
-  assertThrows(() => validarPrevisaoPicoParaPublicacao(alertaTs));
+  const bootPicos = criarIndiceValido({ semConsenso: true });
+  bootPicos.consensos_picos = [
+    {
+      croqui_uid: "CROQUI_1",
+      shard_id: 0,
+      chuva_passada_24h_mm: 0,
+      chuva_passada_72h_mm: 0,
+      dias: [],
+    },
+  ];
+  assertThrows(() => validarIndiceDinamicoParaPublicacao(bootPicos));
 
-  const serieMeta = criarPrevisaoValida();
-  serieMeta.series[0].passo_horas = 0;
-  assertThrows(() => validarPrevisaoPicoParaPublicacao(serieMeta));
+  // Timestamps e datas de consenso inválidos
+  const geradoRuim = criarIndiceValido();
+  geradoRuim.consenso_gerado_em = "nao-iso";
+  assertThrows(() => validarIndiceDinamicoParaPublicacao(geradoRuim));
 
-  const serieWmo = criarPrevisaoValida();
-  serieWmo.series[0].codigo_wmo = [100];
-  assertThrows(() => validarPrevisaoPicoParaPublicacao(serieWmo));
+  for (const dataRuim of ["", "25/12/2026", "2026-02-30", "2026-13-01"]) {
+    const idx = criarIndiceValido();
+    idx.consenso_data_inicial_local = dataRuim;
+    assertThrows(() => validarIndiceDinamicoParaPublicacao(idx));
+  }
 
-  const serieInf = criarPrevisaoValida();
-  serieInf.series[0].temp_c = [Number.POSITIVE_INFINITY];
-  assertThrows(() => validarPrevisaoPicoParaPublicacao(serieInf));
+  // Shards inválidos: duplicado, caminho fora do padrão, número != shard_id, mistura com_wn3/sem_wn3
+  const shardDup = criarIndiceValido();
+  shardDup.shards_consenso[1].shard_id = 0;
+  shardDup.shards_consenso[1].caminho_relativo_versionado = `v2/consenso/shards/s00.binarypb?v=${SHA_B}`;
+  assertThrows(() => validarIndiceDinamicoParaPublicacao(shardDup));
 
-  const serieChuvaNeg = criarPrevisaoValida();
-  serieChuvaNeg.series[0].chuva_mm = [-0.02];
-  assertThrows(() => validarPrevisaoPicoParaPublicacao(serieChuvaNeg));
+  const shardCaminhoRuim = criarIndiceValido();
+  shardCaminhoRuim.shards_consenso[0].caminho_relativo_versionado = "v2/consenso/shards/s00.binarypb";
+  assertThrows(() => validarIndiceDinamicoParaPublicacao(shardCaminhoRuim));
 
-  const serieUmidAlta = criarPrevisaoValida();
-  serieUmidAlta.series[0].umidade_pct = [101];
-  assertThrows(() => validarPrevisaoPicoParaPublicacao(serieUmidAlta));
+  const shardNumeroDivergente = criarIndiceValido();
+  shardNumeroDivergente.shards_consenso[0].caminho_relativo_versionado =
+    `v2/consenso/shards/s05.binarypb?v=${SHA_A}`;
+  assertThrows(() => validarIndiceDinamicoParaPublicacao(shardNumeroDivergente));
 
-  const serieDirAlta = criarPrevisaoValida();
-  serieDirAlta.series[0].vento_dir_graus = [361];
-  assertThrows(() => validarPrevisaoPicoParaPublicacao(serieDirAlta));
+  const shardVarianteMista = criarIndiceValido();
+  shardVarianteMista.shards_consenso[1].caminho_relativo_versionado =
+    `v2/consenso/sem_wn3/shards/s100.binarypb?v=${SHA_B}`;
+  assertThrows(() => validarIndiceDinamicoParaPublicacao(shardVarianteMista));
 
-  const serieDirNeg = criarPrevisaoValida();
-  serieDirNeg.series[0].vento_dir_graus = [-1];
-  assertThrows(() => validarPrevisaoPicoParaPublicacao(serieDirNeg));
+  // consensos_picos: croqui_uid inválido/duplicado, shard_id não declarado
+  const uidInvalido = criarIndiceValido();
+  uidInvalido.consensos_picos[0].croqui_uid = "uid/ruim";
+  assertThrows(() => validarIndiceDinamicoParaPublicacao(uidInvalido));
+
+  const uidDup = criarIndiceValido();
+  uidDup.consensos_picos.push({ ...criarIndiceValido().consensos_picos[0] });
+  assertThrows(() => validarIndiceDinamicoParaPublicacao(uidDup));
+
+  const shardNaoDeclarado = criarIndiceValido();
+  shardNaoDeclarado.consensos_picos[0].shard_id = 99;
+  assertThrows(() => validarIndiceDinamicoParaPublicacao(shardNaoDeclarado));
+
+  // Rejeição de ±Infinity, chuvas < 0, probabilidades fora de [0, 1] e temp_min_c > temp_max_c
+  const chuva24Neg = criarIndiceValido();
+  chuva24Neg.consensos_picos[0].chuva_passada_24h_mm = -0.1;
+  assertThrows(() => validarIndiceDinamicoParaPublicacao(chuva24Neg));
+
+  const chuva72Inf = criarIndiceValido();
+  chuva72Inf.consensos_picos[0].chuva_passada_72h_mm = Number.POSITIVE_INFINITY;
+  assertThrows(() => validarIndiceDinamicoParaPublicacao(chuva72Inf));
+
+  const probChuvaAlta = criarIndiceValido();
+  probChuvaAlta.consensos_picos[0].dias[0].prob_chuva_2mm = 1.01;
+  assertThrows(() => validarIndiceDinamicoParaPublicacao(probChuvaAlta));
+
+  const probRaioNeg = criarIndiceValido();
+  probRaioNeg.consensos_picos[0].dias[1].prob_raio_25km_n2 = -0.05;
+  assertThrows(() => validarIndiceDinamicoParaPublicacao(probRaioNeg));
+
+  const probRaioInf = criarIndiceValido();
+  probRaioInf.consensos_picos[0].dias[1].prob_raio_25km_n2 = Number.POSITIVE_INFINITY;
+  assertThrows(() => validarIndiceDinamicoParaPublicacao(probRaioInf));
+
+  const chuvaDiaNeg = criarIndiceValido();
+  chuvaDiaNeg.consensos_picos[0].dias[0].chuva_mm = -0.2;
+  assertThrows(() => validarIndiceDinamicoParaPublicacao(chuvaDiaNeg));
+
+  const tempInf = criarIndiceValido();
+  tempInf.consensos_picos[0].dias[1].temp_max_c = Number.NEGATIVE_INFINITY;
+  assertThrows(() => validarIndiceDinamicoParaPublicacao(tempInf));
+
+  const tempInvertida = criarIndiceValido();
+  tempInvertida.consensos_picos[0].dias[1].temp_min_c = 30;
+  tempInvertida.consensos_picos[0].dias[1].temp_max_c = 20;
+  assertThrows(() => validarIndiceDinamicoParaPublicacao(tempInvertida));
 });

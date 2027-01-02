@@ -3,17 +3,12 @@
 
 /**
  * Matemática determinística de deduplicação por grade espacial nativa de cada modelo
- * meteorológico e ajuste local de temperatura/ponto de orvalho por altitude SRTM
- * (PEA-0040).
+ * meteorológico para geração dos catálogos diários `v2` (`v2/catalogo/` e
+ * `v2/calibracao/catalogo/`), mantendo íntegras as camadas históricas `hot` e `cold`
+ * do Painel Aresta (`PEA-0040` / `PMA-0068`).
  */
 
-import type {
-  SeriePrevisaoHistoricoR2,
-} from "../../../aresta_api/openapi/generated/ts/clima_dinamico.ts";
 import { arredondar } from "./geometria_contornos.ts";
-
-/** Gradiente térmico atmosférico padrão (`-0,65 °C` a cada `100 m` de elevação). */
-export const GRADIENTE_ATMOSFERICO_C_POR_M = -0.0065;
 
 /** Coordenada mínima necessária para deduplicação em grade (pico público ou ponto privado). */
 export interface PontoGeograficoGrade {
@@ -32,7 +27,7 @@ export interface CelulaGradeClima {
 
 /** Resultado segregado da deduplicação espacial entre picos públicos e pontos privados de calibração. */
 export interface ResultadoDeduplicacaoGrade {
-  /** Células cobertas por pelo menos um pico público (`v2/previsoes/` e `estado_celulas_clima`). */
+  /** Células cobertas por pelo menos um pico público (`v2/previsoes/`). */
   celulasPublicas: CelulaGradeClima[];
   /** Células exclusivas de pontos privados sem nenhum pico público (`v2/calibracao/previsoes/`). */
   celulasExclusivasCalibracao: CelulaGradeClima[];
@@ -45,6 +40,22 @@ export interface ResultadoDeduplicacaoGrade {
   /** Escopo onde a célula de cada ponto privado é gravada no Data Lake (`"publico"` quando compartilhada). */
   mapaEscopoCalibracao: Record<string, "publico" | "calibracao">;
 }
+
+/**
+ * Mapa estático das grades espaciais nativas (`graus`) usadas na geração dos catálogos
+ * diários `v2` (`celulas_por_fonte` / `escopo_por_fonte`), preservando compatibilidade
+ * integral com a resolução por `celula_id` nas camadas históricas `hot` e `cold`.
+ */
+export const GRADES_CATALOGO_DATALAKE_V2: Readonly<Record<string, number>> = {
+  open_meteo_ecmwf_ifs: 0.09,
+  open_meteo_ecmwf_aifs: 0.25,
+  open_meteo_gfs: 0.125,
+  open_meteo_icon: 0.125,
+  open_meteo_ukmo: 0.09,
+  open_meteo_gem: 0.15,
+  met_norway: 0.09,
+  weathernext_3: 0.10,
+};
 
 /**
  * Arredonda `valor` para o múltiplo mais próximo de `passoGraus` usando `Math.floor(v / p + 0.5) * p`
@@ -147,52 +158,5 @@ export function deduplicarPontosPorGrade(entrada: {
     mapaPicoParaCelula,
     mapaCalibracaoParaCelula,
     mapaEscopoCalibracao,
-  };
-}
-
-/**
- * Aplica correção local de temperatura e ponto de orvalho para a altitude SRTM real de um pico
- * (`deltaC = -0,0065 × (altitudePicoM - serie.altitude_modelo_m)`), assegurando
- * `ponto_orvalho_c <= temp_c` em cada hora, sem mutar a série bruta da célula.
- * Quando `altitudePicoM` ou `altitude_modelo_m` for `null`/indisponível, retorna cópia inalterada.
- */
-export function aplicarAjusteAltitudeSrtmNaSerie<
-  T extends SeriePrevisaoHistoricoR2 & { altitude_modelo_m?: number | null },
->(serie: T, altitudePicoM: number | null | undefined): T {
-  const altModelo = serie.altitude_modelo_m;
-  if (
-    typeof altitudePicoM !== "number" ||
-    !Number.isFinite(altitudePicoM) ||
-    typeof altModelo !== "number" ||
-    !Number.isFinite(altModelo)
-  ) {
-    return serie;
-  }
-
-  const deltaC = GRADIENTE_ATMOSFERICO_C_POR_M * (altitudePicoM - altModelo);
-  if (deltaC === 0) return serie;
-
-  const novaTemp = Array.isArray(serie.temp_c)
-    ? serie.temp_c.map((v) =>
-      typeof v === "number" && Number.isFinite(v) ? arredondar(v + deltaC, 2) : v
-    )
-    : undefined;
-
-  const novoOrvalho = Array.isArray(serie.ponto_orvalho_c)
-    ? serie.ponto_orvalho_c.map((v, i) => {
-      if (typeof v !== "number" || !Number.isFinite(v)) return v;
-      let ajustado = arredondar(v + deltaC, 2);
-      const tHora = novaTemp?.[i];
-      if (typeof tHora === "number" && Number.isFinite(tHora) && ajustado > tHora) {
-        ajustado = tHora;
-      }
-      return ajustado;
-    })
-    : undefined;
-
-  return {
-    ...serie,
-    ...(novaTemp !== undefined ? { temp_c: novaTemp } : {}),
-    ...(novoOrvalho !== undefined ? { ponto_orvalho_c: novoOrvalho } : {}),
   };
 }

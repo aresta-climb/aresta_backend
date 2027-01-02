@@ -42,16 +42,95 @@ import { processarRequisicaoMidiaPerfil } from "../../cloudflare/app-links/src/s
 import { BucketR2MidiaFake } from "../../cloudflare/app-links/test/bucket_r2_midia_fake.ts";
 import {
   criarEstadoOrquestradorVazio,
-  lerEstadoCelulasClimaSupabase,
   lerPontosCalibracaoPrivadosSupabase,
-  limparCelulasOrfasClimaSupabase,
-  ROTA_ESTADO_CELULAS_CLIMA,
   ROTA_PONTOS_CALIBRACAO_PRIVADOS,
-  ROTA_RPC_LIMPAR_CELULAS_ORFAS,
-  ROTA_RPC_UPSERT_ESTADO_CELULAS,
-  upsertEstadoCelulasClimaSupabase,
 } from "../functions/atualizar-dados-dinamicos/cliente_estado_orquestrador.ts";
 import { gerarChaveCelula } from "../functions/atualizar-dados-dinamicos/grade_celulas_clima.ts";
+
+/** Rotas PostgREST privadas usadas exclusivamente na seção 7 do smoke Docker (RLS/backfill SQL). */
+const ROTA_ESTADO_CELULAS_CLIMA = "/rest/v1/estado_celulas_clima";
+const ROTA_RPC_UPSERT_ESTADO_CELULAS = "/rest/v1/rpc/upsert_estado_celulas_clima";
+const ROTA_RPC_LIMPAR_CELULAS_ORFAS = "/rest/v1/rpc/limpar_celulas_orfas_clima";
+
+interface LinhaEstadoCelulaSmoke {
+  fonte_id: string;
+  celula_id: string;
+  grade_graus: number;
+  latitude_celula: number;
+  longitude_celula: number;
+  altitude_modelo_m: number | null;
+  rodada_modelo_utc: string | null;
+  serie_120h: Record<string, unknown>;
+}
+
+async function upsertEstadoCelulasSmoke(
+  supabaseUrl: string,
+  chaveSecreta: string,
+  linhas: ReadonlyArray<LinhaEstadoCelulaSmoke>,
+): Promise<number> {
+  const res = await fetch(`${supabaseUrl}${ROTA_RPC_UPSERT_ESTADO_CELULAS}`, {
+    method: "POST",
+    headers: {
+      apikey: chaveSecreta,
+      Authorization: `Bearer ${chaveSecreta}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ p_linhas: linhas }),
+  });
+  assertEquals(res.status, 200, `Falha em upsert_estado_celulas_clima: ${await res.clone().text()}`);
+  return Number(await res.json());
+}
+
+async function lerEstadoCelulasSmoke(
+  supabaseUrl: string,
+  chaveSecreta: string,
+): Promise<Record<string, Record<string, Record<string, unknown> & { altitude_modelo_m: number | null }>>> {
+  const res = await fetch(
+    `${supabaseUrl}${ROTA_ESTADO_CELULAS_CLIMA}?select=fonte_id,celula_id,altitude_modelo_m,serie_120h`,
+    {
+      headers: {
+        apikey: chaveSecreta,
+        Authorization: `Bearer ${chaveSecreta}`,
+        Accept: "application/json",
+      },
+    },
+  );
+  assertEquals(res.status, 200, `Falha em estado_celulas_clima: ${await res.clone().text()}`);
+  const linhas = (await res.json()) as Array<{
+    fonte_id: string;
+    celula_id: string;
+    altitude_modelo_m: number | null;
+    serie_120h: Record<string, unknown>;
+  }>;
+  const mapa: Record<string, Record<string, Record<string, unknown> & { altitude_modelo_m: number | null }>> = {};
+  for (const l of linhas) {
+    mapa[l.fonte_id] ??= {};
+    mapa[l.fonte_id][l.celula_id] = {
+      ...l.serie_120h,
+      altitude_modelo_m: l.altitude_modelo_m,
+    };
+  }
+  return mapa;
+}
+
+async function limparCelulasOrfasSmoke(
+  supabaseUrl: string,
+  chaveSecreta: string,
+  fonteId: string,
+  celulasValidas: ReadonlyArray<string>,
+): Promise<number> {
+  const res = await fetch(`${supabaseUrl}${ROTA_RPC_LIMPAR_CELULAS_ORFAS}`, {
+    method: "POST",
+    headers: {
+      apikey: chaveSecreta,
+      Authorization: `Bearer ${chaveSecreta}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ p_fonte_id: fonteId, p_celulas_validas: celulasValidas }),
+  });
+  assertEquals(res.status, 200, `Falha em limpar_celulas_orfas_clima: ${await res.clone().text()}`);
+  return Number(await res.json());
+}
 import {
   garantirLicencaDinamicoPublicada,
   limparPicosComunidadeConfirmados,
@@ -1286,7 +1365,7 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
       resolucao_nativa_horas: 1,
       temp_c: [24.0],
     };
-    const totalUpsert = await upsertEstadoCelulasClimaSupabase(
+    const totalUpsert = await upsertEstadoCelulasSmoke(
       supabaseUrl,
       chaveSecreta,
       [
@@ -1324,7 +1403,7 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
     );
     assertEquals(totalUpsert, 2);
 
-    const celulasLidas = await lerEstadoCelulasClimaSupabase(
+    const celulasLidas = await lerEstadoCelulasSmoke(
       supabaseUrl,
       chaveSecreta,
     );
@@ -1364,7 +1443,7 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
     await resLimparVazio.body?.cancel();
     assert(resLimparVazio.status >= 400);
 
-    const removidasOrfas = await limparCelulasOrfasClimaSupabase(
+    const removidasOrfas = await limparCelulasOrfasSmoke(
       supabaseUrl,
       chaveSecreta,
       "open_meteo_gfs",
@@ -1520,7 +1599,7 @@ Deno.test("smoke_exclusao_conta_docker: valida jornada completa de carência de 
       `Reexecução da migration PEA-0040 (backfill real) falhou: ${resExecBackfill.stderr}`,
     );
 
-    const celulasPosBackfill = await lerEstadoCelulasClimaSupabase(
+    const celulasPosBackfill = await lerEstadoCelulasSmoke(
       supabaseUrl,
       chaveSecreta,
     );

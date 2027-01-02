@@ -3,18 +3,12 @@
 
 /**
  * Gravador direto de micro-arquivos `v2/` (`.json.gz`) no Data Lake histórico privado
- * em Cloudflare R2 (`aresta-clima-historico`, PEA-0040).
+ * em Cloudflare R2 (`aresta-clima-historico`, `PEA-0040` / `PMA-0068`).
  *
- * Regras estruturais:
- * - Zero buffering em PostgreSQL: cada rodada, tick de 10 min, quadro PARDIG, alteração de
- *   avisos INMET, snapshot diário do cadastro CEMADEN e catálogo diário de pontos é comprimido
- *   em gzip e gravado diretamente sob `v2/...`.
- * - Derivação sem colisão de chaves:
- *   - `weathernext_3`: `data_utc` e `{AAAAMMDDTHHMMSSZ}` derivam de `rodada_modelo_utc`.
- *   - `open_meteo_*` / `met_norway`: `{AAAAMMDDTHHMMSSZ}` deriva de `coletado_em` e
- *     `data_utc` deriva de `rodada_modelo_utc` quando presente, senão `coletado_em`.
- *   - `pardig`: `data_utc` e `{AAAAMMDDTHHMMZ}` (sem segundos) derivam de `quadro_utc`.
- * - Hashes canônicos de deduplicação excluem timestamps voláteis (`coletado_em`, `gerado_em`, `data_utc`).
+ * Responsabilidade da Edge Function de 10 minutos: tempo real (`CEMADEN`, `RainViewer`,
+ * `NASA FIRMS/INPE`), radar de calibração, avisos INMET, snapshot diário do cadastro
+ * CEMADEN e catálogos diários de pontos (com `celulas_por_fonte` / `escopo_por_fonte`).
+ * Previsões NWP e PARDIG-NRT são gravados exclusivamente pelo `aresta_pipelines`.
  */
 
 import type {
@@ -22,14 +16,11 @@ import type {
   CatalogoPontosDiaR2,
   EstacaoCadastroCemadenR2,
   MicroArquivoAvisosInmetR2,
-  MicroArquivoPardigR2,
-  MicroArquivoPrevisaoR2,
   MicroArquivoRadarCalibracaoR2,
   MicroArquivoTempoRealR2,
   ObservacaoRadarPicoR2,
   PontoCatalogoDiaR2,
   ResumoBolhasIncendioR2,
-  SerieCelulaPrevisaoR2,
   SnapshotCadastroCemadenR2,
   SnapshotCemadenNacionalR2,
 } from "../../../aresta_api/openapi/generated/ts/clima_dinamico.ts";
@@ -45,7 +36,6 @@ export const VERSAO_SCHEMA_DATALAKE_R2 = 2;
 const ENCODER_UTF8 = new TextEncoder();
 const NOME_SERVICO_SENTRY = "supabase-atualizar-dados-dinamicos";
 
-export type FontePrevisaoDataLakeV2 = MicroArquivoPrevisaoR2["fonte_id"];
 export type EscopoDataLakeV2 = "publico" | "calibracao";
 
 /** Formata a partição Hive `ano=AAAA/mes=MM/dia=DD` a partir de `YYYY-MM-DD`. */
@@ -69,53 +59,6 @@ export function formatarCarimboIsoCompacto(isoUtc: string): string {
   }${iso.slice(14, 16)}${iso.slice(17, 19)}Z`;
 }
 
-/** Formata um instante ISO-8601 UTC como `AAAAMMDDTHHMMZ` (sem segundos, padrão PARDIG v2). */
-export function formatarCarimboIsoSemSegundos(isoUtc: string): string {
-  const compacto = formatarCarimboIsoCompacto(isoUtc);
-  return `${compacto.slice(0, 13)}Z`;
-}
-
-/**
- * Gera `{ dataUtc, chave }` para um micro-arquivo de previsão `v2/` (público ou calibração).
- * Em `weathernext_3`, `data_utc` e carimbo derivam de `rodadaModeloUtc` (evita colisão entre
- * 2 rodadas coletadas no mesmo tick); nos modelos abertos, o carimbo deriva de `coletadoEm`.
- */
-export function chaveMicroArquivoPrevisaoV2(entrada: {
-  escopo: EscopoDataLakeV2;
-  fonteId: FontePrevisaoDataLakeV2;
-  rodadaModeloUtc: string;
-  coletadoEm: string;
-}): { dataUtc: string; chave: string } {
-  const prefixo = entrada.escopo === "publico"
-    ? "v2/previsoes"
-    : "v2/calibracao/previsoes";
-  const rodadaValida = Number.isFinite(Date.parse(entrada.rodadaModeloUtc));
-  if (entrada.fonteId === "weathernext_3") {
-    if (!rodadaValida) {
-      throw new Error(
-        "weathernext_3 exige rodadaModeloUtc ISO-8601 válida para gerar chave R2 v2.",
-      );
-    }
-    const isoRodada = new Date(Date.parse(entrada.rodadaModeloUtc))
-      .toISOString();
-    const dataUtc = isoRodada.slice(0, 10);
-    const carimbo = formatarCarimboIsoCompacto(isoRodada);
-    return {
-      dataUtc,
-      chave: `${prefixo}/${particaoDataUtc(dataUtc)}/${entrada.fonteId}_${carimbo}.json.gz`,
-    };
-  }
-
-  const carimbo = formatarCarimboIsoCompacto(entrada.coletadoEm);
-  const dataUtc = rodadaValida
-    ? new Date(Date.parse(entrada.rodadaModeloUtc)).toISOString().slice(0, 10)
-    : new Date(Date.parse(entrada.coletadoEm)).toISOString().slice(0, 10);
-  return {
-    dataUtc,
-    chave: `${prefixo}/${particaoDataUtc(dataUtc)}/${entrada.fonteId}_${carimbo}.json.gz`,
-  };
-}
-
 /** Gera `{ dataUtc, chave }` para `v2/observacoes/tempo_real/.../tempo_real_{AAAAMMDDTHHMMSSZ}.json.gz`. */
 export function chaveMicroArquivoTempoRealV2(
   coletadoEm: string,
@@ -137,22 +80,6 @@ export function chaveMicroArquivoRadarCalibracaoV2(
   return {
     dataUtc,
     chave: `v2/calibracao/observacoes/tempo_real/${particaoDataUtc(dataUtc)}/radar_${carimbo}.json.gz`,
-  };
-}
-
-/** Gera `{ dataUtc, chave }` para PARDIG `v2/` (público ou calibração) usando `quadroUtc` sem segundos. */
-export function chaveMicroArquivoPardigV2(entrada: {
-  escopo: EscopoDataLakeV2;
-  quadroUtc: string;
-}): { dataUtc: string; chave: string } {
-  const carimbo = formatarCarimboIsoSemSegundos(entrada.quadroUtc);
-  const dataUtc = new Date(Date.parse(entrada.quadroUtc)).toISOString().slice(0, 10);
-  const prefixo = entrada.escopo === "publico"
-    ? "v2/observacoes/pardig"
-    : "v2/calibracao/observacoes/pardig";
-  return {
-    dataUtc,
-    chave: `${prefixo}/${particaoDataUtc(dataUtc)}/pardig_${carimbo}.json.gz`,
   };
 }
 
@@ -335,8 +262,6 @@ export async function publicarMicroArquivoJsonGzipR2(
 ): Promise<number> {
   try {
     const corpo = await comprimirJsonGzip(payload);
-    // Objetos `.json.gz` do Data Lake privado usam apenas `Content-Type: application/gzip`
-    // (sem `Content-Encoding: gzip`) para evitar auto-descompressão transparente por clientes HTTP/fetch.
     await ctx.publicadorR2.publicarObjeto({
       bucket: ctx.bucketHistorico,
       chave,
@@ -360,42 +285,6 @@ export async function publicarMicroArquivoJsonGzipR2(
     );
     throw erro;
   }
-}
-
-/** Grava um `MicroArquivoPrevisaoR2` (`v2/previsoes/` ou `v2/calibracao/previsoes/`). */
-export async function publicarMicroArquivoPrevisaoV2(
-  ctx: ContextoPublicacaoDataLakeV2,
-  entrada: {
-    escopo: EscopoDataLakeV2;
-    fonteId: FontePrevisaoDataLakeV2;
-    gradeGraus: number;
-    coletadoEm: string;
-    rodadaModeloUtc: string;
-    previsoesPorCelula: Record<string, SerieCelulaPrevisaoR2>;
-  },
-): Promise<{ chave: string; bytesGzip: number }> {
-  const { dataUtc, chave } = chaveMicroArquivoPrevisaoV2({
-    escopo: entrada.escopo,
-    fonteId: entrada.fonteId,
-    rodadaModeloUtc: entrada.rodadaModeloUtc,
-    coletadoEm: entrada.coletadoEm,
-  });
-  const payload: MicroArquivoPrevisaoR2 = {
-    versao_schema: VERSAO_SCHEMA_DATALAKE_R2,
-    data_utc: dataUtc,
-    coletado_em: entrada.coletadoEm,
-    fonte_id: entrada.fonteId,
-    grade_graus: entrada.gradeGraus,
-    escopo: entrada.escopo,
-    previsoes_por_celula: entrada.previsoesPorCelula,
-  };
-  const bytesGzip = await publicarMicroArquivoJsonGzipR2(
-    ctx,
-    chave,
-    `previsao_${entrada.escopo}`,
-    payload,
-  );
-  return { chave, bytesGzip };
 }
 
 /** Grava um `MicroArquivoTempoRealR2` em `v2/observacoes/tempo_real/`. */
@@ -447,37 +336,6 @@ export async function publicarMicroArquivoRadarCalibracaoV2(
     ctx,
     chave,
     "radar_calibracao",
-    payload,
-  );
-  return { chave, bytesGzip };
-}
-
-/** Grava um `MicroArquivoPardigR2` em `v2/observacoes/pardig/` ou `v2/calibracao/observacoes/pardig/`. */
-export async function publicarMicroArquivoPardigV2(
-  ctx: ContextoPublicacaoDataLakeV2,
-  entrada: {
-    escopo: EscopoDataLakeV2;
-    quadroUtc: string;
-    coletadoEm: string;
-    precipitacaoMmPorPonto: Record<string, number | null>;
-  },
-): Promise<{ chave: string; bytesGzip: number }> {
-  const { dataUtc, chave } = chaveMicroArquivoPardigV2({
-    escopo: entrada.escopo,
-    quadroUtc: entrada.quadroUtc,
-  });
-  const payload: MicroArquivoPardigR2 = {
-    versao_schema: VERSAO_SCHEMA_DATALAKE_R2,
-    data_utc: dataUtc,
-    quadro_utc: entrada.quadroUtc,
-    coletado_em: entrada.coletadoEm,
-    escopo: entrada.escopo,
-    precipitacao_mm_por_ponto: entrada.precipitacaoMmPorPonto,
-  };
-  const bytesGzip = await publicarMicroArquivoJsonGzipR2(
-    ctx,
-    chave,
-    `pardig_${entrada.escopo}`,
     payload,
   );
   return { chave, bytesGzip };

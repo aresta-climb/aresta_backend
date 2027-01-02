@@ -27,15 +27,15 @@ O Worker `aresta-painel-api` SHALL expor `GET /api/v1/painel/croquis/{croqui_id}
 - **AND** acesso de `autor_croqui` a um `croqui_id` fora de `croquis_permitidos` SHALL retornar `HTTP 403`
 
 ### Requirement: Saúde climática das 13 fontes e ingestão operacional dedicada
-O Worker `aresta-painel-api` SHALL aceitar `POST /api/v1/painel/ingestao/saude-clima` autenticado por `PAINEL_INGESTAO_CLIMA_TOKEN` com validação estrita de payload gravando em `logs_saude/saude_clima/`, e expor `GET /api/v1/painel/clima/saude` (`admin`, `dev`) consolidando as 13 fontes climáticas com a projeção enxuta de `estado_orquestrador_clima`.
+O Worker `aresta-painel-api` SHALL aceitar `POST /api/v1/painel/ingestao/saude-clima` autenticado por `PAINEL_INGESTAO_CLIMA_TOKEN` gravando em `logs_saude/saude_clima/`, e expor `GET /api/v1/painel/clima/saude` (`admin`, `dev`) consolidando as 13 fontes a partir de `estado_orquestrador_clima`, `v2/meta/estado_consenso.binarypb`, `v2/meta/estado_coleta_estendida.json`, `v2/meta/cache_met_norway.json` e logs históricos.
 
 #### Scenario: Ingestão e consulta de saúde das 13 fontes climáticas com projeção real do banco
-- **WHEN** o coletor envia `POST /api/v1/painel/ingestao/saude-clima` com token válido e `admin` ou `dev` consulta `GET /api/v1/painel/clima/saude`
+- **WHEN** a Edge Function envia `POST /api/v1/painel/ingestao/saude-clima` com as 4 fontes em tempo real + pilares efetivamente presentes em `EstadoConsensoClima` e `admin` ou `dev` consulta `GET /api/v1/painel/clima/saude`
 - **THEN** o `POST` SHALL validar o schema completo (`duracao_ms >= 0`, `ts` ISO-8601 válido, `fontes[*].status`/`coletou`) e gravar em `logs_saude/saude_clima/ano=AAAA/mes=MM/saude_clima_AAAA-MM-DD.ndjson` respondendo `HTTP 202`
-- **AND** o `GET` SHALL projetar `ultima_atualizacao_por_fonte,saude_fontes,cache_estado_tempo_real,atualizado_em` em `estado_orquestrador_clima`, limpar marcadores internos `[alerta_sentry_em=...]`/`[falhas_consecutivas=...]` de `detalhe_atual` e consolidar as 13 fontes com cota mensal BigQuery e UFs falhas do CEMADEN respondendo `HTTP 200`
+- **AND** o `GET` SHALL consolidar com precedência sobre chaves legadas de `estado_orquestrador_clima`: os pilares NWP de `v2/meta/estado_consenso.binarypb` (`DINAMICO_BUCKET`, com fallback em `ponteiros_om_s3`), `pardig` (`ultimo_ts_pardig_nrt`/`quadros_coletados_pardig`) e `open_meteo_gem` (`ponteiros_om_s3["cmc_gem_gdps_15km"]`) de `v2/meta/estado_coleta_estendida.json`, `met_norway` de `v2/meta/cache_met_norway.json` (`CLIMA_HISTORICO_BUCKET`), `cemaden`/`rainviewer`/`nasa_firms_inpe`/`inmet_avisos` de `estado_orquestrador_clima` e os logs históricos, limpando marcadores internos do Sentry e respondendo `HTTP 200`
 
 ### Requirement: Explorador de epochs climáticos nas 3 camadas com verificação de célula e Range HTTP 206
-O Worker `aresta-painel-api` SHALL expor `/clima/epochs` (janela padrão `30` dias, paginação integral R2, catálogos `v2/catalogo/` e `v2/calibracao/catalogo/`) e `/clima/epochs/conteudo` exclusivos para `admin` e `dev`, servindo `atual` (decodificando `.binarypb` via `aresta_api`), `hot` (R2 `.json.gz`) e `cold` (Drive `GET Range` `HTTP 206` via `IndiceTarArquivoFrio` validado em `sha256`), verificando `celula_id` nos dois escopos `previsoes` ↔ `calibracao`.
+O Worker `aresta-painel-api` SHALL expor `/clima/epochs` e `/clima/epochs/conteudo` exclusivos para `admin` e `dev`, servindo `atual` (decodificando `IndiceDinamico` ou o `ConsensoClimaPico` de `ShardConsensoClima` via `aresta_api`), `hot` (R2 `.json.gz`) e `cold` (Drive `GET Range` `HTTP 206` via `IndiceTarArquivoFrio` validado em `sha256`) com fallback `previsoes` ↔ `calibracao`.
 
 #### Scenario: Leitura de epoch frio no Google Drive verifica `celula_id`, valida `HTTP 206` e alterna escopo
 - **WHEN** `admin` ou `dev` solicita `camada=cold` com `celula_id` e o micro-arquivo do pacote primário (`calibracao`) existe no `.tar` mas não contém `celula_id` em `previsoes_por_celula` (ou não consta no índice), enquanto o pacote complementar (`previsoes`) contém a célula
@@ -46,8 +46,9 @@ O Worker `aresta-painel-api` SHALL expor `/clima/epochs` (janela padrão `30` di
 - **THEN** o Worker SHALL verificar `celula_id in previsoes_por_celula` no arquivo do escopo primário e, caso ausente (ou objeto inexistente), consultar o escopo complementar antes de retornar `HTTP 404` + reporte ao Sentry
 
 #### Scenario: Leitura de epoch atual decodifica `.binarypb` de `DINAMICO_BUCKET` via `aresta_api`
-- **WHEN** `admin` ou `dev` solicita `camada=atual` (com ou sem `ponto_id`)
-- **THEN** o Worker SHALL ler `v1/picos/{ponto_id}/previsao.binarypb` (ou `v1/indice.binarypb`) no `DINAMICO_BUCKET`, decodificá-lo usando `aresta_api/proto/generated/ts/dinamico.ts` e responder `HTTP 200` `application/json` conforme `RespostaEpochAtualClima` (`origem: "r2_dinamico"`)
+- **WHEN** `admin` ou `dev` solicita `camada=atual` sem `ponto_id` ou informando `ponto_id` (seja `croqui_uid` direto ou slug oficial mapeado via `v4/indice.binarypb` em `SERVING_BUCKET`)
+- **THEN** sem `ponto_id` o Worker SHALL decodificar `v1/indice.binarypb` em `DINAMICO_BUCKET` via `decodificarIndiceDinamico` respondendo `HTTP 200` (`origem: "r2_dinamico"`)
+- **AND** com `ponto_id` o Worker SHALL localizar o `shard_id` correspondente em `IndiceDinamico.consensos_picos` e `IndiceDinamico.shards_consenso`, ler a chave `v2/consenso/shards/sXX.binarypb` (sem query `?v=`) em `DINAMICO_BUCKET`, decodificar `ShardConsensoClima`, extrair o `ConsensoClimaPico` do ponto (ou retornar `HTTP 404` `EPOCH_ATUAL_NAO_ENCONTRADO` se ausente) e responder `HTTP 200` `application/json` conforme `RespostaEpochAtualClima`
 
 ### Requirement: Explorador autenticado dos buckets públicos R2 para decodificação client-side
 O Worker `aresta-painel-api` SHALL expor `GET /api/v1/painel/dados-abertos/listar` e `GET /api/v1/painel/dados-abertos/objeto` exclusivamente para `admin` e `dev`, listando pastas/objetos de `SERVING_BUCKET` (`serving`) e `DINAMICO_BUCKET` (`dinamico`) com paginação por cursor e entregando bytes brutos `application/octet-stream` com proteção contra path traversal.

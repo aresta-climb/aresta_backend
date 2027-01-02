@@ -28,7 +28,20 @@ export interface RespostaRemoverObjetoR2 {
   statusHttp: number;
 }
 
-/** Contrato comum para publicação e remoção no Cloudflare R2 (produção SigV4 e fake determinístico). */
+/** Parâmetros para baixar um objeto de um bucket Cloudflare R2 (`GetObject`). */
+export interface RequisicaoBaixarObjetoR2 {
+  bucket: string;
+  chave: string;
+}
+
+/** Resultado confirmado de um `GetObject` (`HTTP 200`) no Cloudflare R2. */
+export interface RespostaBaixarObjetoR2 {
+  corpo: Uint8Array;
+  statusHttp: number;
+  etag?: string;
+}
+
+/** Contrato comum para leitura, publicação e remoção no Cloudflare R2 (produção SigV4 e fake determinístico). */
 export interface InterfacePublicadorR2 {
   publicarObjeto(
     req: RequisicaoPublicarObjetoR2,
@@ -36,6 +49,9 @@ export interface InterfacePublicadorR2 {
   removerObjeto(
     req: RequisicaoRemoverObjetoR2,
   ): Promise<RespostaRemoverObjetoR2>;
+  baixarObjeto(
+    req: RequisicaoBaixarObjetoR2,
+  ): Promise<RespostaBaixarObjetoR2 | null>;
 }
 
 const ENCODER_UTF8 = new TextEncoder();
@@ -185,7 +201,7 @@ export class PublicadorR2SigV4 implements InterfacePublicadorR2 {
   }
 
   private async assinarCabecalhosSigV4(entrada: {
-    metodo: "PUT" | "DELETE";
+    metodo: "PUT" | "DELETE" | "GET";
     caminhoCanonico: string;
     hashCorpo: string;
     cabecalhosExtras?: ReadonlyArray<[string, string]>;
@@ -308,5 +324,36 @@ export class PublicadorR2SigV4 implements InterfacePublicadorR2 {
     }
     await resp.body?.cancel();
     return { statusHttp: resp.status };
+  }
+
+  /** Baixa um objeto no Cloudflare R2 via `GET` assinado (retorna `null` em `404` e falha Fail-Fast em demais erros). */
+  public async baixarObjeto(
+    req: RequisicaoBaixarObjetoR2,
+  ): Promise<RespostaBaixarObjetoR2 | null> {
+    const caminhoCanonico = codificarCaminhoRfc3986(req.bucket, req.chave);
+    const headersEnvio = await this.assinarCabecalhosSigV4({
+      metodo: "GET",
+      caminhoCanonico,
+      hashCorpo: SHA256_PAYLOAD_VAZIO,
+    });
+
+    const resp = await this.fetchFn(`${this.urlBase}${caminhoCanonico}`, {
+      method: "GET",
+      headers: headersEnvio,
+      signal: AbortSignal.timeout(this.timeoutMs),
+    });
+    if (resp.status === 404) {
+      await resp.body?.cancel();
+      return null;
+    }
+    if (!resp.ok) {
+      const corpoErro = await resp.text();
+      throw new Error(
+        `GetObject R2 (${req.bucket}/${req.chave}) falhou: HTTP ${resp.status} ${corpoErro}`,
+      );
+    }
+    const etag = resp.headers.get("etag") ?? undefined;
+    const corpo = new Uint8Array(await resp.arrayBuffer());
+    return { corpo, statusHttp: resp.status, etag };
   }
 }

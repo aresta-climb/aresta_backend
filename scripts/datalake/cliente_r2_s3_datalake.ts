@@ -28,7 +28,7 @@ export interface ObjetoListadoR2 {
 }
 
 /** Contrato completo de leitura, escrita, listagem e remoção no bucket privado do Data Lake R2. */
-export interface InterfaceClienteR2DataLake extends InterfacePublicadorR2 {
+export interface InterfaceClienteR2DataLake extends Omit<InterfacePublicadorR2, "baixarObjeto"> {
   listarObjetos(bucket: string, prefixo: string): Promise<ObjetoListadoR2[]>;
   baixarObjeto(bucket: string, chave: string): Promise<Uint8Array | null>;
 }
