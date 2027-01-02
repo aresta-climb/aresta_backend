@@ -50,7 +50,6 @@ import {
   responderJsonPainel,
 } from "./seguranca.ts";
 
-export const LIMITE_MENSAL_BIGQUERY_BYTES = 1_099_511_627_776; // 1 TiB gratuito/mês
 const REGEX_CARIMBO_ALERTA_SENTRY =
   /\s*\[(?:alerta_sentry_em|falhas_consecutivas)=[^\]]+\]/g;
 const REGEX_SHA256_HEX = /^[0-9a-f]{64}$/i;
@@ -73,7 +72,7 @@ export const FONTES_CLIMA_PAINEL: ReadonlyArray<{
   { fonte_id: "open_meteo_ukmo", nome_exibicao: "UK Met Office Global 10 km" },
   { fonte_id: "met_norway", nome_exibicao: "MET Norway Locationforecast" },
   { fonte_id: "open_meteo_gem", nome_exibicao: "CMC GEM Global" },
-  { fonte_id: "weathernext_3", nome_exibicao: "Google DeepMind WeatherNext 3 (0.1°)" },
+  { fonte_id: "weathernext_3", nome_exibicao: "Google DeepMind WeatherNext 3 (0.1° — GCS Zarr v3)" },
 ];
 
 /** Remove marcadores internos `[alerta_sentry_em=...]` e `[falhas_consecutivas=...]` do detalhe. */
@@ -130,9 +129,21 @@ async function descomprimirJsonGzip<T>(bytes: ArrayBuffer | Uint8Array): Promise
   return JSON.parse(await new Response(stream).text()) as T;
 }
 
+interface EstadoColetaEstendidaR2 {
+  ultimo_ts_weathernext3?: number;
+  rodadas_coletadas_weathernext3?: unknown[];
+  atualizado_em?: string;
+}
+
+const CHAVE_ESTADO_COLETA_ESTENDIDA_R2 = "v2/meta/estado_coleta_estendida.json";
+const PREFIXO_WEATHERNEXT3_R2 = "v2/previsoes/weathernext_3/";
+const MAX_IDADE_HORAS_WEATHERNEXT3_OK = 12;
+
 /**
- * Consolida a saúde das 13 fontes climáticas combinando `logs_saude/saude_clima` (R2)
- * com a projeção enxuta de `public.estado_orquestrador_clima` (Supabase).
+ * Consolida a saúde das 13 fontes climáticas combinando `logs_saude/saude_clima` (R2),
+ * a projeção enxuta de `public.estado_orquestrador_clima` (Supabase) e a coleta contínua
+ * via GCS Zarr v3 do `aresta_pipelines` (`v2/meta/estado_coleta_estendida.json` +
+ * `v2/previsoes/weathernext_3/` no R2).
  */
 export async function obterSaudeClimaPainel(entrada: {
   bucketHistorico: BucketR2Compativel;
@@ -142,21 +153,48 @@ export async function obterSaudeClimaPainel(entrada: {
   datasUtc: readonly string[];
   agora: Date;
 }): Promise<RespostaSaudeClimaPainel> {
-  const [logs, estadoOrq] = await Promise.all([
+  const [logs, estadoOrq, objEstendido, objetosWn3] = await Promise.all([
     lerLinhasPeriodoR2<LinhaLogSaudeClima>(
       entrada.bucketHistorico,
       "saude_clima",
       entrada.datasUtc,
     ),
     entrada.clienteSupabase.obterEstadoOrquestradorClima(),
+    entrada.bucketHistorico.get(CHAVE_ESTADO_COLETA_ESTENDIDA_R2),
+    listarTodasChavesR2(entrada.bucketHistorico, PREFIXO_WEATHERNEXT3_R2),
   ]);
-
-  const mesAtualUtc = formatarDataUtc(entrada.agora).slice(0, 7);
-  const cotaBigqueryBytes = estadoOrq
-    ? estadoOrq.cache_estado_tempo_real.mes_cota_bigquery_utc === mesAtualUtc
-      ? (estadoOrq.cache_estado_tempo_real.bytes_cobrados_bigquery_mes ?? 0)
-      : 0
+  const estadoEstendido = objEstendido
+    ? (JSON.parse(await objEstendido.text()) as EstadoColetaEstendidaR2)
     : null;
+  const ultimoTsWn3 = typeof estadoEstendido?.ultimo_ts_weathernext3 === "number" &&
+      Number.isFinite(estadoEstendido.ultimo_ts_weathernext3) &&
+      estadoEstendido.ultimo_ts_weathernext3 > 0
+    ? estadoEstendido.ultimo_ts_weathernext3
+    : null;
+  const inicioPeriodoSeg = Math.floor(Date.parse(`${entrada.inicio}T00:00:00Z`) / 1000);
+  const fimPeriodoSeg = Math.floor(Date.parse(`${entrada.fim}T23:59:59Z`) / 1000);
+  const rodadasWn3Set = new Set<number>();
+  if (Array.isArray(estadoEstendido?.rodadas_coletadas_weathernext3)) {
+    for (const ts of estadoEstendido.rodadas_coletadas_weathernext3) {
+      if (
+        typeof ts === "number" &&
+        Number.isFinite(ts) &&
+        ts >= inicioPeriodoSeg &&
+        ts <= fimPeriodoSeg
+      ) {
+        rodadasWn3Set.add(ts);
+      }
+    }
+  }
+  for (const obj of objetosWn3) {
+    const iso = extrairColetadoEmDeNome(obj.key.slice(obj.key.lastIndexOf("/") + 1));
+    if (!iso) continue;
+    const tsSeg = Math.floor(Date.parse(iso) / 1000);
+    if (tsSeg >= inicioPeriodoSeg && tsSeg <= fimPeriodoSeg) {
+      rodadasWn3Set.add(tsSeg);
+    }
+  }
+  const rodadasWn3NoPeriodo = rodadasWn3Set.size;
 
   const ultimoLog = logs.length > 0 ? logs[logs.length - 1] : null;
   const ultimoLogColetaCemaden = [...logs]
@@ -178,7 +216,6 @@ export async function obterSaudeClimaPainel(entrada: {
     let ultimoStatusLog: "ok" | "parcial" | "falha" | "indisponivel" | null = null;
     let ultimaRodadaLog: string | null = null;
     let ultimoDetalheLog: string | null = null;
-    let bytesMesLog: number | null = null;
 
     for (const linha of logs) {
       const reg = linha.fontes[def.fonte_id];
@@ -189,13 +226,39 @@ export async function obterSaudeClimaPainel(entrada: {
       ultimoStatusLog = reg.status;
       if (reg.rodada_utc) ultimaRodadaLog = reg.rodada_utc;
       if (reg.detalhe !== undefined) ultimoDetalheLog = reg.detalhe ?? null;
-      if (typeof reg.bytes_mes === "number") bytesMesLog = reg.bytes_mes;
+    }
+
+    if (def.fonte_id === "weathernext_3" && ultimoTsWn3 !== null) {
+      const idadeHoras = (entrada.agora.getTime() - ultimoTsWn3 * 1000) / 3_600_000;
+      const fresco = idadeHoras <= MAX_IDADE_HORAS_WEATHERNEXT3_OK;
+      const usarRodadasEstendidas = totalTicks === 0 && rodadasWn3NoPeriodo > 0;
+      const totalTicksEfetivo = usarRodadasEstendidas
+        ? rodadasWn3NoPeriodo
+        : totalTicks;
+      const ticksColetaEfetivo = usarRodadasEstendidas
+        ? rodadasWn3NoPeriodo
+        : ticksColeta;
+      const uptimeEfetivo = totalTicks > 0
+        ? Math.round((ticksOk / totalTicks) * 10_000) / 100
+        : usarRodadasEstendidas
+        ? (fresco ? 100 : 0)
+        : null;
+      return {
+        fonte_id: def.fonte_id,
+        nome_exibicao: def.nome_exibicao,
+        status_atual: fresco ? "ok" : "falha",
+        uptime_pct: uptimeEfetivo,
+        total_ticks: totalTicksEfetivo,
+        ticks_coleta: ticksColetaEfetivo,
+        ultima_rodada_utc: new Date(ultimoTsWn3 * 1000).toISOString(),
+        detalhe_atual: fresco
+          ? "GCS Zarr v3 (aresta_pipelines, $0,00)"
+          : "Sem rodada WeatherNext 3 nova há mais de 12 h no aresta_pipelines",
+      };
     }
 
     const saudeOrq = estadoOrq?.saude_fontes[def.fonte_id];
-    const ultimaOrq = def.fonte_id === "weathernext_3"
-      ? (estadoOrq?.cache_estado_tempo_real.ultimo_init_weathernext_utc ?? null)
-      : def.fonte_id === "pardig"
+    const ultimaOrq = def.fonte_id === "pardig"
       ? (estadoOrq?.ultimo_quadro_pardig_utc ?? null)
       : (estadoOrq?.ultima_atualizacao_por_fonte[def.fonte_id] ?? null);
     const statusAtual = saudeOrq?.status ?? ultimoStatusLog ?? "indisponivel";
@@ -203,7 +266,7 @@ export async function obterSaudeClimaPainel(entrada: {
       saudeOrq?.detalhe ?? ultimoDetalheLog,
     );
 
-    const item: ResumoSaudeFonteClima = {
+    return {
       fonte_id: def.fonte_id,
       nome_exibicao: def.nome_exibicao,
       status_atual: statusAtual,
@@ -215,10 +278,6 @@ export async function obterSaudeClimaPainel(entrada: {
       ultima_rodada_utc: ultimaOrq ?? ultimaRodadaLog,
       detalhe_atual: detalheAtual,
     };
-    if (def.fonte_id === "weathernext_3" || bytesMesLog !== null) {
-      item.bytes_mes = bytesMesLog ?? cotaBigqueryBytes;
-    }
-    return item;
   });
 
   return {
@@ -226,8 +285,6 @@ export async function obterSaudeClimaPainel(entrada: {
     fim: entrada.fim,
     fontes,
     logs_saude_clima: logs,
-    cota_mensal_bigquery_bytes: cotaBigqueryBytes,
-    limite_mensal_bigquery_bytes: LIMITE_MENSAL_BIGQUERY_BYTES,
     ufs_falhas_cemaden: ufsFalhasCemaden,
     ultima_execucao_orquestrador: estadoOrq?.atualizado_em ??
       (logs.length > 0 ? logs[logs.length - 1].ts : null),

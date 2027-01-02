@@ -45,8 +45,8 @@ async function descomprimirJsonGzip<T>(bytes: ArrayBuffer): Promise<T> {
   return JSON.parse(await new Response(stream).text()) as T;
 }
 
-Deno.test("cliente_clima_epochs: paridade 1:1 das 13 fontes com FONTES_CLIMA_REGISTRADAS e limpeza de carimbos Sentry", () => {
-  const idsRegistrados = FONTES_CLIMA_REGISTRADAS.map((f) => f.fonteId).sort();
+Deno.test("cliente_clima_epochs: paridade 1:1 das 13 fontes (12 Edge Function + weathernext_3 no aresta_pipelines) e limpeza de carimbos Sentry", () => {
+  const idsRegistrados = [...FONTES_CLIMA_REGISTRADAS.map((f) => f.fonteId), "weathernext_3"].sort();
   const idsPainel = FONTES_CLIMA_PAINEL.map((f) => f.fonte_id).sort();
   assertEquals(idsPainel.length, 13);
   assertEquals(idsPainel, idsRegistrados);
@@ -68,7 +68,7 @@ Deno.test("cliente_clima_epochs: paridade 1:1 das 13 fontes com FONTES_CLIMA_REG
   assertEquals(limparMarcadoresSentryDetalhe(null), null);
 });
 
-Deno.test("cliente_clima_epochs: obterSaudeClimaPainel agrega logs_saude_clima + estado_orquestrador_clima e cota mensal BigQuery", async () => {
+Deno.test("cliente_clima_epochs: obterSaudeClimaPainel agrega logs_saude_clima + estado_orquestrador_clima e rodadas GCS Zarr v3 do WeatherNext 3", async () => {
   const r2 = new BucketR2PainelFake();
   const supabase = new ClienteSupabasePainelFake();
   supabase.estadoOrquestradorClima = {
@@ -95,11 +95,6 @@ Deno.test("cliente_clima_epochs: obterSaudeClimaPainel agrega logs_saude_clima +
         detalhe: "",
       },
     },
-    cache_estado_tempo_real: {
-      mes_cota_bigquery_utc: "2026-12",
-      bytes_cobrados_bigquery_mes: 123_456_789,
-      ultimo_init_weathernext_utc: "2026-12-26T00:00:00Z",
-    },
     atualizado_em: "2026-12-26T01:23:00Z",
   };
 
@@ -109,7 +104,7 @@ Deno.test("cliente_clima_epochs: obterSaudeClimaPainel agrega logs_saude_clima +
     cpu_ms: 410,
     fontes: {
       cemaden: { status: "ok", coletou: true, rodada_utc: "2026-12-26T00:00:00Z" },
-      weathernext_3: { status: "ok", coletou: false, bytes_mes: 123_456_789 },
+      weathernext_3: { status: "ok", coletou: false },
     },
     ufs_falhas_cemaden: [],
   });
@@ -153,8 +148,8 @@ Deno.test("cliente_clima_epochs: obterSaudeClimaPainel agrega logs_saude_clima +
   });
 
   assertEquals(res.fontes.length, 13);
-  assertEquals(res.cota_mensal_bigquery_bytes, 123_456_789);
-  assertEquals(res.limite_mensal_bigquery_bytes, 1_099_511_627_776);
+  assertEquals("cota_mensal_bigquery_bytes" in res, false);
+  assertEquals("limite_mensal_bigquery_bytes" in res, false);
   assertEquals(res.ufs_falhas_cemaden, ["MG"]);
   assertEquals(res.ultima_execucao_orquestrador, "2026-12-26T01:23:00Z");
 
@@ -165,7 +160,8 @@ Deno.test("cliente_clima_epochs: obterSaudeClimaPainel agrega logs_saude_clima +
   assertEquals(cemaden.ticks_coleta, 2);
   assertEquals(cemaden.detalhe_atual, "UF MG timeout");
   const wn = res.fontes.find((f) => f.fonte_id === "weathernext_3")!;
-  assertEquals(wn.ultima_rodada_utc, "2026-12-26T00:00:00Z");
+  assertEquals(wn.ultima_rodada_utc, "2026-12-26T01:23:00Z");
+  assertEquals("bytes_mes" in wn, false);
   const pardig = res.fontes.find((f) => f.fonte_id === "pardig")!;
   assertEquals(pardig.ultima_rodada_utc, "2026-12-26T00:45:00Z");
 
@@ -181,18 +177,100 @@ Deno.test("cliente_clima_epochs: obterSaudeClimaPainel agrega logs_saude_clima +
   });
   assertEquals(resRecuperado.ufs_falhas_cemaden, []);
 
-  // Mês diferente no cache_estado_tempo_real zera a cota mensal corrente
-  supabase.estadoOrquestradorClima.cache_estado_tempo_real.mes_cota_bigquery_utc =
-    "2026-11";
-  const resOutroMes = await obterSaudeClimaPainel({
+  // WeatherNext 3 migrado para aresta_pipelines (GCS Zarr v3):
+  // consolida ponteiro deslizante (36 h) + Parquets publicados em v2/previsoes/weathernext_3/ no período;
+  // fresco (<= 12 h) reporta ok + uptime 100%; atrasado (> 12 h) reporta falha + 0% (ou null se sem rodadas).
+  const tsWnDiaAnterior = Math.floor(Date.parse("2026-12-31T18:00:00Z") / 1000);
+  const tsWnManha = Math.floor(Date.parse("2027-01-01T06:00:00Z") / 1000);
+  const tsWnFresco = Math.floor(Date.parse("2027-01-01T12:00:00Z") / 1000);
+  await r2.put(
+    "v2/meta/estado_coleta_estendida.json",
+    JSON.stringify({
+      ultimo_ts_weathernext3: tsWnFresco,
+      rodadas_coletadas_weathernext3: [
+        tsWnDiaAnterior,
+        tsWnManha,
+        tsWnFresco,
+        tsWnFresco, // duplicata deve ser deduplicada
+      ],
+      atualizado_em: "2027-01-01T14:07:00Z",
+    }),
+  );
+  // Parquet de dia anterior fora da janela de 36 h + duplicata do mesmo ts + arquivo sem carimbo (ignorado)
+  await r2.put(
+    "v2/previsoes/weathernext_3/ano=2026/mes=12/dia=29/weathernext_3_20261229T180000Z.parquet",
+    "pq",
+  );
+  await r2.put(
+    "v2/previsoes/weathernext_3/ano=2027/mes=01/dia=01/weathernext_3_20270101T120000Z.parquet",
+    "pq",
+  );
+  await r2.put(
+    "v2/previsoes/weathernext_3/ano=2027/mes=01/dia=01/README.txt",
+    "ignorar",
+  );
+  const resWnZarrOk = await obterSaudeClimaPainel({
+    bucketHistorico: r2,
+    clienteSupabase: supabase,
+    inicio: "2026-12-29",
+    fim: "2027-01-01",
+    datasUtc: ["2026-12-29", "2026-12-30", "2026-12-31", "2027-01-01"],
+    agora: new Date("2027-01-01T14:15:00Z"),
+  });
+  const wnZarrOk = resWnZarrOk.fontes.find((f) => f.fonte_id === "weathernext_3")!;
+  assertEquals(wnZarrOk.status_atual, "ok");
+  assertEquals(wnZarrOk.uptime_pct, 100);
+  // 4 rodadas únicas no período: 2026-12-29T18Z (Parquet R2) + 2026-12-31T18Z + 2027-01-01T06Z + 2027-01-01T12Z (deduplicada)
+  assertEquals(wnZarrOk.total_ticks, 4);
+  assertEquals(wnZarrOk.ticks_coleta, 4);
+  assertEquals(wnZarrOk.ultima_rodada_utc, "2027-01-01T12:00:00.000Z");
+  assertEquals(wnZarrOk.nome_exibicao.includes("GCS Zarr v3"), true);
+
+  // Período com rodadas presentes porém atrasado (> 12 h) -> falha com uptime 0%
+  const resWnZarrAtrasadoComRodadas = await obterSaudeClimaPainel({
+    bucketHistorico: r2,
+    clienteSupabase: supabase,
+    inicio: "2027-01-01",
+    fim: "2027-01-02",
+    datasUtc: ["2027-01-01", "2027-01-02"],
+    agora: new Date("2027-01-02T03:00:00Z"),
+  });
+  const wnZarrAtrasadoComRodadas = resWnZarrAtrasadoComRodadas.fontes.find(
+    (f) => f.fonte_id === "weathernext_3",
+  )!;
+  assertEquals(wnZarrAtrasadoComRodadas.status_atual, "falha");
+  assertEquals(wnZarrAtrasadoComRodadas.uptime_pct, 0);
+  assertEquals(wnZarrAtrasadoComRodadas.total_ticks, 2);
+  assertEquals(wnZarrAtrasadoComRodadas.ticks_coleta, 2);
+
+  // Período sem nenhuma rodada WeatherNext 3 -> falha com uptime null e 0/0 (sem fabricar números)
+  const resWnZarrAtrasado = await obterSaudeClimaPainel({
+    bucketHistorico: r2,
+    clienteSupabase: supabase,
+    inicio: "2027-01-02",
+    fim: "2027-01-02",
+    datasUtc: ["2027-01-02"],
+    agora: new Date("2027-01-02T03:00:00Z"),
+  });
+  const wnZarrAtrasado = resWnZarrAtrasado.fontes.find((f) => f.fonte_id === "weathernext_3")!;
+  assertEquals(wnZarrAtrasado.status_atual, "falha");
+  assertEquals(wnZarrAtrasado.uptime_pct, null);
+  assertEquals(wnZarrAtrasado.total_ticks, 0);
+  assertEquals(wnZarrAtrasado.ticks_coleta, 0);
+
+  // Período legado com logs_saude_clima de weathernext_3 + estado_coleta_estendida preserva contagem dos logs
+  const resWnLegadoComEstendido = await obterSaudeClimaPainel({
     bucketHistorico: r2,
     clienteSupabase: supabase,
     inicio: "2026-12-26",
     fim: "2026-12-26",
     datasUtc: ["2026-12-26"],
-    agora: new Date("2026-12-26T01:05:00Z"),
+    agora: new Date("2027-01-01T14:15:00Z"),
   });
-  assertEquals(resOutroMes.cota_mensal_bigquery_bytes, 0);
+  const wnLegado = resWnLegadoComEstendido.fontes.find((f) => f.fonte_id === "weathernext_3")!;
+  assertEquals(wnLegado.uptime_pct, 100);
+  assertEquals(wnLegado.total_ticks, 1);
+  assertEquals(wnLegado.ticks_coleta, 0);
 });
 
 Deno.test("cliente_clima_epochs: listarTodasChavesR2 pagina fixture fixa de 1.250 objetos sem truncar em 1.000", async () => {
@@ -906,8 +984,8 @@ Deno.test("cliente_clima_epochs: obterConteudoEpochClima decodifica camada=atual
     datasUtc: ["2026-12-26"],
     agora: new Date("2026-12-26T00:00:00Z"),
   });
-  assertEquals(saudeNulo.cota_mensal_bigquery_bytes, null);
   assertEquals(saudeNulo.ultima_execucao_orquestrador, null);
+  assertEquals(saudeNulo.fontes.length, 13);
 });
 
 Deno.test("cliente_clima_epochs: camada cold lê TAR POSIX ustar real da PEA-0040 com caminhos Hive v2/... e grade 0.09°", async () => {

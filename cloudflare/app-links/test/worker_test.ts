@@ -16,6 +16,7 @@ const CABECALHO_CACHE_PAGINA_LINK =
 const CABECALHO_CACHE_REDIRECIONAMENTO_LONGO =
   "public, max-age=86400, s-maxage=2592000, stale-while-revalidate=86400";
 const CABECALHO_CACHE_REDIRECIONAMENTO_HOST_PRIVADO = "private, max-age=86400";
+const CABECALHO_CACHE_NEGOCIADO_PRIVADO = "private, max-age=300";
 const CABECALHO_CACHE_THUMBNAIL_OG =
   "public, max-age=86400, s-maxage=604800, stale-while-revalidate=86400";
 import { BancoD1Fake } from "./banco_d1_fake.ts";
@@ -33,6 +34,10 @@ import {
   GrauVia_GrauVia,
   TipoParede_TipoParede,
 } from "../../../aresta_api/proto/generated/ts/croqui.ts";
+import {
+  codificarPacoteTraducaoCroqui,
+  OrigemTraducaoPacote_Enum,
+} from "../../../aresta_api/proto/generated/ts/traducao_croqui.ts";
 
 function criarBancoComVia(): BancoD1Fake {
   const banco = new BancoD1Fake();
@@ -85,7 +90,7 @@ Deno.test("worker app-links: responde a OPTIONS com 204 e rejeita POST/PUT/DELET
   }
 });
 
-Deno.test("worker app-links: GET /health retorna 200, aresta.cc e www.aresta.cc redirecionam 301 em 1 pulo e /croquis fora do host canonico usa cache private", async () => {
+Deno.test("worker app-links: GET /health retorna 200, aresta.cc e www.aresta.cc negociam idioma (302 private sem ?lang= / 301 longo com ?lang=) e /croquis fora do host canonico usa cache private", async () => {
   const resHealth = await workerDefault.fetch(
     new Request("https://aresta.cc/health"),
     {}
@@ -95,43 +100,75 @@ Deno.test("worker app-links: GET /health retorna 200, aresta.cc e www.aresta.cc 
   assertStringIncludes(await resHealth.text(), "operacional");
 
   const resRaiz = await processarRequisicao(new Request("https://aresta.cc/"));
-  assertEquals(resRaiz.status, 301);
+  assertEquals(resRaiz.status, 302);
   assertEquals(
     resRaiz.headers.get("Location"),
     "https://arestaclimb.com/croquis"
   );
   assertEquals(
     resRaiz.headers.get("Cache-Control"),
-    "public, max-age=86400, s-maxage=31536000"
+    CABECALHO_CACHE_NEGOCIADO_PRIVADO
   );
+  assertEquals(resRaiz.headers.get("Vary"), "Accept-Language");
 
   const resRaizWww = await processarRequisicao(
     new Request("https://www.aresta.cc/?utm_source=bio")
   );
-  assertEquals(resRaizWww.status, 301);
+  assertEquals(resRaizWww.status, 302);
   assertEquals(
     resRaizWww.headers.get("Location"),
     "https://arestaclimb.com/croquis?utm_source=bio"
   );
   assertEquals(
     resRaizWww.headers.get("Cache-Control"),
+    CABECALHO_CACHE_NEGOCIADO_PRIVADO
+  );
+  assertEquals(resRaizWww.headers.get("Vary"), "Accept-Language");
+
+  const resRaizLangExplicito = await processarRequisicao(
+    new Request("https://aresta.cc/?lang=ja&utm_source=bio")
+  );
+  assertEquals(resRaizLangExplicito.status, 301);
+  assertEquals(
+    resRaizLangExplicito.headers.get("Location"),
+    "https://arestaclimb.com/ja/croquis?utm_source=bio"
+  );
+  assertEquals(
+    resRaizLangExplicito.headers.get("Cache-Control"),
     "public, max-age=86400, s-maxage=31536000"
   );
+  assertEquals(resRaizLangExplicito.headers.get("Vary"), null);
 
   const banco = criarBancoComVia();
   const resWwwCurto = await processarRequisicao(
     new Request("https://www.aresta.cc/s/ESCALA12345678?campanha=verao"),
     { DB: banco }
   );
-  assertEquals(resWwwCurto.status, 301);
+  assertEquals(resWwwCurto.status, 302);
   assertEquals(
     resWwwCurto.headers.get("Location"),
     "https://arestaclimb.com/croquis/ESCALA12345678/mg-serra-do-cipo-rapa-nui?campanha=verao&utm_source=compartilhamento&utm_medium=social"
   );
   assertEquals(
     resWwwCurto.headers.get("Cache-Control"),
+    CABECALHO_CACHE_NEGOCIADO_PRIVADO
+  );
+  assertEquals(resWwwCurto.headers.get("Vary"), "Accept-Language");
+
+  const resWwwCurtoExplicito = await processarRequisicao(
+    new Request("https://www.aresta.cc/s/ESCALA12345678?lang=fr&campanha=verao"),
+    { DB: banco }
+  );
+  assertEquals(resWwwCurtoExplicito.status, 301);
+  assertEquals(
+    resWwwCurtoExplicito.headers.get("Location"),
+    "https://arestaclimb.com/fr/croquis/ESCALA12345678/mg-serra-do-cipo-rapa-nui?campanha=verao&utm_source=compartilhamento&utm_medium=social"
+  );
+  assertEquals(
+    resWwwCurtoExplicito.headers.get("Cache-Control"),
     CABECALHO_CACHE_REDIRECIONAMENTO_LONGO
   );
+  assertEquals(resWwwCurtoExplicito.headers.get("Vary"), null);
 
   const urlsNaoCanonicasMesmoCaminho = [
     [
@@ -151,7 +188,15 @@ Deno.test("worker app-links: GET /health retorna 200, aresta.cc e www.aresta.cc 
       "https://arestaclimb.com/croquis?uf=MG",
     ],
     [
+      "https://www.arestaclimb.com/fr/croquis/",
+      "https://arestaclimb.com/fr/croquis",
+    ],
+    [
       "https://aresta.cc/croquis",
+      "https://arestaclimb.com/croquis",
+    ],
+    [
+      "https://aresta.cc/croquis/",
       "https://arestaclimb.com/croquis",
     ],
     [
@@ -182,9 +227,8 @@ Deno.test("worker app-links: GET /health retorna 200, aresta.cc e www.aresta.cc 
 
   // Invariante anti-loop: nenhum redirect publico com s-maxage pode apontar para o mesmo pathname da origem
   const paresPublicos = [
-    ["https://aresta.cc/", resRaiz],
-    ["https://www.aresta.cc/?utm_source=bio", resRaizWww],
-    ["https://www.aresta.cc/s/ESCALA12345678?campanha=verao", resWwwCurto],
+    ["https://aresta.cc/?lang=ja&utm_source=bio", resRaizLangExplicito],
+    ["https://www.aresta.cc/s/ESCALA12345678?lang=fr&campanha=verao", resWwwCurtoExplicito],
     ["https://www.arestaclimb.com/croquis/?uf=MG", resWwwBarraFinal],
   ] as const;
 
@@ -256,7 +300,12 @@ Deno.test("worker app-links: serve /.well-known/*, /robots.txt e /favicon.* com 
     ),
     { DB: bancoPlacas }
   );
-  assertEquals(resPlacaIgarape.status, 301);
+  assertEquals(resPlacaIgarape.status, 302);
+  assertEquals(resPlacaIgarape.headers.get("Vary"), "Accept-Language");
+  assertEquals(
+    resPlacaIgarape.headers.get("Cache-Control"),
+    CABECALHO_CACHE_NEGOCIADO_PRIVADO
+  );
   assertEquals(
     resPlacaIgarape.headers.get("Location"),
     "https://arestaclimb.com/croquis/sQ7YgEG6ONsPXt/mg-pedra-grande-bloco-democracia?utm_source=placa_rocha&utm_medium=qrcode"
@@ -330,23 +379,40 @@ Deno.test("worker app-links: serve /.well-known/*, /robots.txt e /favicon.* com 
   );
 });
 
-Deno.test("worker app-links: aresta.cc/<prefixo>/<uid> redireciona com 301 (cache 30d) para arestaclimb.com/croquis/<uid>/<slug> preservando CGI args, mapa e UTMs", async () => {
+Deno.test("worker app-links: aresta.cc/<prefixo>/<uid> negocia Accept-Language (302 private + Vary) e usa 301 longo com ?lang= removendo lang redundante", async () => {
   const banco = criarBancoComVia();
-  const req = new Request(
-    "https://aresta.cc/sm/ESCALA12345678?campanha=inverno"
+  const reqNegociada = new Request(
+    "https://aresta.cc/sm/ESCALA12345678?campanha=inverno",
+    { headers: { "Accept-Language": "es-MX,es;q=0.9,en;q=0.8" } }
   );
-  const res = await workerDefault.fetch(req, { DB: banco });
+  const resNegociada = await workerDefault.fetch(reqNegociada, { DB: banco });
 
-  assertEquals(res.status, 301);
+  assertEquals(resNegociada.status, 302);
   assertEquals(
-    res.headers.get("Cache-Control"),
-    CABECALHO_CACHE_REDIRECIONAMENTO_LONGO
+    resNegociada.headers.get("Cache-Control"),
+    CABECALHO_CACHE_NEGOCIADO_PRIVADO
   );
+  assertEquals(resNegociada.headers.get("Vary"), "Accept-Language");
   assertEquals(
-    res.headers.get("Location"),
-    "https://arestaclimb.com/croquis/ESCALA12345678/mg-serra-do-cipo-rapa-nui?campanha=inverno&mapa=1&utm_source=compartilhamento&utm_medium=social"
+    resNegociada.headers.get("Location"),
+    "https://arestaclimb.com/es/croquis/ESCALA12345678/mg-serra-do-cipo-rapa-nui?campanha=inverno&mapa=1&utm_source=compartilhamento&utm_medium=social"
   );
   assertEquals(banco.totalConsultasExecutadas, 1);
+
+  const reqExplicita = new Request(
+    "https://aresta.cc/sm/ESCALA12345678?lang=en&campanha=inverno"
+  );
+  const resExplicita = await workerDefault.fetch(reqExplicita, { DB: banco });
+  assertEquals(resExplicita.status, 301);
+  assertEquals(
+    resExplicita.headers.get("Cache-Control"),
+    CABECALHO_CACHE_REDIRECIONAMENTO_LONGO
+  );
+  assertEquals(resExplicita.headers.get("Vary"), null);
+  assertEquals(
+    resExplicita.headers.get("Location"),
+    "https://arestaclimb.com/en/croquis/ESCALA12345678/mg-serra-do-cipo-rapa-nui?campanha=inverno&mapa=1&utm_source=compartilhamento&utm_medium=social"
+  );
 });
 
 Deno.test("worker vitrine: serve /croquis (diretorio + mapao), normaliza /croquis/ com 301, serve /croquis/busca.json e /croquis/sitemap.xml com cache de 7 dias", async () => {
@@ -409,8 +475,28 @@ Deno.test("worker vitrine: serve /croquis (diretorio + mapao), normaliza /croqui
     resSitemap.headers.get("Content-Type"),
     "application/xml; charset=utf-8"
   );
+  const xmlIndex = await resSitemap.text();
+  assertStringIncludes(xmlIndex, "<sitemapindex");
   assertStringIncludes(
-    await resSitemap.text(),
+    xmlIndex,
+    "<loc>https://arestaclimb.com/croquis/sitemap-pt.xml</loc>"
+  );
+  assertStringIncludes(
+    xmlIndex,
+    "<loc>https://arestaclimb.com/croquis/sitemap-ar.xml</loc>"
+  );
+
+  const resSubsitemapPt = await processarRequisicao(
+    new Request("https://arestaclimb.com/croquis/sitemap-pt.xml"),
+    { DB: banco, clienteServing }
+  );
+  assertEquals(resSubsitemapPt.status, 200);
+  assertEquals(
+    resSubsitemapPt.headers.get("Content-Type"),
+    "application/xml; charset=utf-8"
+  );
+  assertStringIncludes(
+    await resSubsitemapPt.text(),
     "<loc>https://arestaclimb.com/croquis/ESCALA12345678/mg-serra-do-cipo-rapa-nui</loc>"
   );
 });
@@ -503,6 +589,9 @@ Deno.test("worker app-links: GET e HEAD /og/<id_slug>.webp (com ou sem ?v=) serv
       return Promise.reject("erro_rede_literal");
     },
     obterPacoteCroqui() {
+      return Promise.reject("erro_rede_literal");
+    },
+    obterPacoteTraducaoCroqui() {
       return Promise.reject("erro_rede_literal");
     },
     obterThumbnail() {
@@ -1032,4 +1121,323 @@ Deno.test("worker app-links: roteia PUT e DELETE de /api/v1/perfil/midia* apenas
   );
   assertEquals(resDel.status, 200);
   assertEquals((await resDel.json()).arquivos_removidos, 1);
+});
+
+Deno.test("worker vitrine 9 idiomas: serve /<lang>/croquis*, normaliza slug/barra preservando /<lang>/, roteia sub-sitemaps e preserva aresta:// sem prefixo", async () => {
+  const banco = criarBancoComVia();
+  const clienteServing = new ClienteServingCdnFake();
+
+  // Normalização de barra final em idioma localizado
+  const resBarraEn = await processarRequisicao(
+    new Request("https://arestaclimb.com/en/croquis/?uf=MG"),
+    { DB: banco, clienteServing }
+  );
+  assertEquals(resBarraEn.status, 301);
+  assertEquals(
+    resBarraEn.headers.get("Location"),
+    "https://arestaclimb.com/en/croquis?uf=MG"
+  );
+
+  // Normalização de slug preservando /de/
+  const resSlugDe = await processarRequisicao(
+    new Request(
+      "https://arestaclimb.com/de/croquis/ESCALA12345678/slug-antigo?utm_source=google"
+    ),
+    { DB: banco, clienteServing }
+  );
+  assertEquals(resSlugDe.status, 301);
+  assertEquals(
+    resSlugDe.headers.get("Location"),
+    "https://arestaclimb.com/de/croquis/ESCALA12345678/mg-serra-do-cipo-rapa-nui?utm_source=google"
+  );
+
+  // Página índice em árabe (RTL + @font-face same-origin + sem Vary)
+  const resIndiceAr = await processarRequisicao(
+    new Request("https://arestaclimb.com/ar/croquis"),
+    { DB: banco, clienteServing }
+  );
+  assertEquals(resIndiceAr.status, 200);
+  assertEquals(resIndiceAr.headers.get("Cache-Tag"), "vitrine-indice");
+  assertEquals(resIndiceAr.headers.get("Vary"), null);
+  const htmlIndiceAr = await resIndiceAr.text();
+  assertStringIncludes(htmlIndiceAr, '<html lang="ar" dir="rtl" data-theme="dark">');
+  assertStringIncludes(htmlIndiceAr, "/fonts/NotoSansArabic-Regular.ttf");
+  assertStringIncludes(
+    htmlIndiceAr,
+    '<link rel="alternate" hreflang="x-default" href="https://arestaclimb.com/croquis">'
+  );
+
+  // Página de entidade em japonês preservando deep-link mobile sem prefixo
+  const resViaJa = await processarRequisicao(
+    new Request(
+      "https://arestaclimb.com/ja/croquis/ESCALA12345678/mg-serra-do-cipo-rapa-nui"
+    ),
+    { DB: banco, clienteServing }
+  );
+  assertEquals(resViaJa.status, 200);
+  const htmlViaJa = await resViaJa.text();
+  assertStringIncludes(htmlViaJa, '<html lang="ja" dir="ltr" data-theme="dark">');
+  assertStringIncludes(
+    htmlViaJa,
+    'aresta://arestaclimb.com/croquis/ESCALA12345678/mg-serra-do-cipo-rapa-nui'
+  );
+  assertStringIncludes(
+    htmlViaJa,
+    'app-argument=https://arestaclimb.com/croquis/ESCALA12345678/mg-serra-do-cipo-rapa-nui'
+  );
+
+  // /<lang>/croquis/sitemap.xml -> 301 para /croquis/sitemap-<lang>.xml
+  const resSitemapJaRedirect = await processarRequisicao(
+    new Request("https://arestaclimb.com/ja/croquis/sitemap.xml"),
+    { DB: banco, clienteServing }
+  );
+  assertEquals(resSitemapJaRedirect.status, 301);
+  assertEquals(
+    resSitemapJaRedirect.headers.get("Location"),
+    "https://arestaclimb.com/croquis/sitemap-ja.xml"
+  );
+
+  // Sub-sitemap válido e página inexistente (404)
+  const resSubJa = await processarRequisicao(
+    new Request("https://arestaclimb.com/croquis/sitemap-ja.xml"),
+    { DB: banco, clienteServing }
+  );
+  assertEquals(resSubJa.status, 200);
+  assertEquals(resSubJa.headers.get("Cache-Tag"), "vitrine-indice");
+  const xmlJa = await resSubJa.text();
+  assertStringIncludes(
+    xmlJa,
+    "<loc>https://arestaclimb.com/ja/croquis/ESCALA12345678/mg-serra-do-cipo-rapa-nui</loc>"
+  );
+  assertStringIncludes(
+    xmlJa,
+    '<xhtml:link rel="alternate" hreflang="x-default" href="https://arestaclimb.com/croquis/ESCALA12345678/mg-serra-do-cipo-rapa-nui"/>'
+  );
+
+  const resSubPaginaInvalida = await processarRequisicao(
+    new Request("https://arestaclimb.com/croquis/sitemap-pt-p2.xml"),
+    { DB: banco, clienteServing }
+  );
+  assertEquals(resSubPaginaInvalida.status, 404);
+
+  // Falha de DB no subsitemap -> 500 com Sentry
+  const relatorFake = new RelatorSentryFake();
+  const resSubSemDb = await processarRequisicao(
+    new Request("https://arestaclimb.com/croquis/sitemap-en.xml"),
+    {
+      clienteServing,
+      SENTRY_DSN: "https://pub@o1.ingest.sentry.io/1",
+      relatorSentry: relatorFake,
+    }
+  );
+  assertEquals(resSubSemDb.status, 500);
+
+  const bancoFalha = criarBancoComVia();
+  bancoFalha.configurarFalha("D1 indisponivel no subsitemap");
+  const resSubErroDb = await processarRequisicao(
+    new Request("https://arestaclimb.com/croquis/sitemap-en.xml"),
+    {
+      DB: bancoFalha,
+      clienteServing,
+      SENTRY_DSN: "https://pub@o1.ingest.sentry.io/1",
+      relatorSentry: relatorFake,
+    }
+  );
+  assertEquals(resSubErroDb.status, 500);
+
+  // 404 em árabe no host aresta.cc omite @font-face cross-origin e varia corretamente
+  const res404ArArestaCc = await processarRequisicao(
+    new Request("https://aresta.cc/INEXISTENTE123?lang=ar"),
+    { DB: banco, clienteServing }
+  );
+  assertEquals(res404ArArestaCc.status, 404);
+  assertEquals(res404ArArestaCc.headers.get("Vary"), null);
+  const html404Ar = await res404ArArestaCc.text();
+  assertStringIncludes(html404Ar, '<html lang="ar" dir="rtl" data-theme="dark">');
+  assertEquals(html404Ar.includes("@font-face"), false);
+
+  const res404Negociado = await processarRequisicao(
+    new Request("https://aresta.cc/caminho/invalido/demais", {
+      headers: { "Accept-Language": "ja,en;q=0.5" },
+    }),
+    { DB: banco, clienteServing }
+  );
+  assertEquals(res404Negociado.status, 404);
+  assertEquals(res404Negociado.headers.get("Vary"), "Accept-Language");
+  assertEquals(
+    res404Negociado.headers.get("Cache-Control"),
+    CABECALHO_CACHE_NEGOCIADO_PRIVADO
+  );
+});
+
+Deno.test("worker vitrine 9 idiomas: aplica PacoteTraducaoCroqui, trata traducao ausente sem Sentry e responde no-store + Sentry em manifesto inconsistente ou falha CDN", async () => {
+  const banco = criarBancoComVia();
+  const clienteServing = new ClienteServingCdnFake();
+  const relatorFake = new RelatorSentryFake();
+
+  clienteServing.inserirPacoteCroqui(
+    "br_mg_serra_do_cipo",
+    construirBytesCroquiTeste({
+      idSlug: "br_mg_serra_do_cipo",
+      croquiUid: "CROQUI12345678",
+      nomeCroqui: "Serra do Cipó",
+      idiomaOriginal: "pt-BR",
+      resumo: "Calcário clássico de Minas Gerais.",
+      idiomasTraducaoDisponiveis: ["en", "fr"],
+      arquivosExternos: [
+        { caminho: "traducoes/en.binarypb", checksumSha256: "sha256_en_ok" },
+        // Nota: "fr" está listado em idiomas_traducao_disponiveis, mas falta em arquivos_externos -> inconsistência!
+      ],
+      setor: {
+        uid: "SETOR123456789",
+        nome: "Setor Vale da Lua",
+        vias: [
+          {
+            uid: "ESCALA12345678",
+            nome: "Rapa Nui",
+            grauEnum: GrauVia_GrauVia.BR_7B,
+            descricao: "Crux atlético em agarras grandes.",
+          },
+        ],
+      },
+    })
+  );
+
+  clienteServing.inserirPacoteTraducao(
+    "br_mg_serra_do_cipo",
+    "en",
+    codificarPacoteTraducaoCroqui({
+      croqui_uid: "CROQUI12345678",
+      idioma: "en",
+      idioma_original: "pt-BR",
+      precomputados: {
+        origem_geral: OrigemTraducaoPacote_Enum.TOTALMENTE_IA,
+        contem_traducao_desatualizada: true,
+        total_campos_traduzidos: 1,
+        total_campos_desatualizados: 1,
+      },
+      entidades: {
+        ESCALA12345678: {
+          campos: { descricao: "Athletic crux on big holds." },
+        },
+      },
+    })
+  );
+
+  // 1. Tradução disponível em inglês (desatualizada) -> sobrepõe texto, exibe selo desatualizada e cacheia 7 dias
+  const resEn = await processarRequisicao(
+    new Request(
+      "https://arestaclimb.com/en/croquis/ESCALA12345678/mg-serra-do-cipo-rapa-nui"
+    ),
+    {
+      DB: banco,
+      clienteServing,
+      SENTRY_DSN: "https://pub@o1.ingest.sentry.io/1",
+      relatorSentry: relatorFake,
+    }
+  );
+  assertEquals(resEn.status, 200);
+  assertEquals(resEn.headers.get("Cache-Control"), CABECALHO_CACHE_PAGINA_LINK);
+  assertEquals(resEn.headers.get("Cache-Tag"), "croqui-br_mg_serra_do_cipo");
+  const htmlEn = await resEn.text();
+  assertStringIncludes(htmlEn, "Athletic crux on big holds.");
+  assertStringIncludes(htmlEn, "outdated");
+  assertEquals(relatorFake.eventos.length, 0);
+
+  // 1b. Tradução em inglês atualizada de IA -> exibe selo de IA
+  clienteServing.inserirPacoteTraducao(
+    "br_mg_serra_do_cipo",
+    "en",
+    codificarPacoteTraducaoCroqui({
+      croqui_uid: "CROQUI12345678",
+      idioma: "en",
+      idioma_original: "pt-BR",
+      precomputados: {
+        origem_geral: OrigemTraducaoPacote_Enum.TOTALMENTE_IA,
+        contem_traducao_desatualizada: false,
+        total_campos_traduzidos: 1,
+        total_campos_desatualizados: 0,
+      },
+      entidades: {
+        ESCALA12345678: {
+          campos: { descricao: "Athletic crux on big holds." },
+        },
+      },
+    })
+  );
+  const resEnIa = await processarRequisicao(
+    new Request(
+      "https://arestaclimb.com/en/croquis/ESCALA12345678/mg-serra-do-cipo-rapa-nui"
+    ),
+    {
+      DB: banco,
+      clienteServing,
+      SENTRY_DSN: "https://pub@o1.ingest.sentry.io/1",
+      relatorSentry: relatorFake,
+    }
+  );
+  assertEquals(resEnIa.status, 200);
+  assertStringIncludes(await resEnIa.text(), "AI-assisted translation");
+
+  // 2. Tradução ausente (ja não está em idiomas_traducao_disponiveis) -> 0 chamadas CDN, 0 Sentry, cache 7d + isolamento lang="pt-BR"
+  const chamadasAntesJa = clienteServing.requisicoesTraducao.length;
+  const resJa = await processarRequisicao(
+    new Request(
+      "https://arestaclimb.com/ja/croquis/ESCALA12345678/mg-serra-do-cipo-rapa-nui"
+    ),
+    {
+      DB: banco,
+      clienteServing,
+      SENTRY_DSN: "https://pub@o1.ingest.sentry.io/1",
+      relatorSentry: relatorFake,
+    }
+  );
+  assertEquals(resJa.status, 200);
+  assertEquals(resJa.headers.get("Cache-Control"), CABECALHO_CACHE_PAGINA_LINK);
+  assertEquals(clienteServing.requisicoesTraducao.length, chamadasAntesJa);
+  assertEquals(relatorFake.eventos.length, 0);
+  const htmlJa = await resJa.text();
+  assertStringIncludes(htmlJa, 'lang="pt-BR" dir="ltr"');
+  assertStringIncludes(htmlJa, "Crux atlético em agarras grandes.");
+
+  // 3. Manifesto inconsistente (fr sem entrada em arquivos_externos) -> Sentry com contexto + Cache-Control: no-store
+  const resFrInconsistente = await processarRequisicao(
+    new Request(
+      "https://arestaclimb.com/fr/croquis/ESCALA12345678/mg-serra-do-cipo-rapa-nui"
+    ),
+    {
+      DB: banco,
+      clienteServing,
+      SENTRY_DSN: "https://pub@o1.ingest.sentry.io/1",
+      relatorSentry: relatorFake,
+    }
+  );
+  assertEquals(resFrInconsistente.status, 200);
+  assertEquals(resFrInconsistente.headers.get("Cache-Control"), "no-store");
+  assertEquals(resFrInconsistente.headers.get("Cache-Tag"), null);
+  assertEquals(relatorFake.eventos.length, 1);
+  assertEquals(relatorFake.eventos[0].extras?.croqui_uid, "CROQUI12345678");
+  assertEquals(relatorFake.eventos[0].extras?.locale, "fr");
+
+  // 4. Falha HTTP na CDN ao baixar tradução -> Sentry + Cache-Control: no-store + fallback seguro
+  clienteServing.configurarFalhaTraducao("CDN 503 temporario");
+  const resEnFalhaCdn = await processarRequisicao(
+    new Request(
+      "https://arestaclimb.com/en/croquis/ESCALA12345678/mg-serra-do-cipo-rapa-nui"
+    ),
+    {
+      DB: banco,
+      clienteServing,
+      SENTRY_DSN: "https://pub@o1.ingest.sentry.io/1",
+      relatorSentry: relatorFake,
+    }
+  );
+  assertEquals(resEnFalhaCdn.status, 200);
+  assertEquals(resEnFalhaCdn.headers.get("Cache-Control"), "no-store");
+  assertEquals(relatorFake.eventos.length, 2);
+  assertEquals(relatorFake.eventos[1].extras?.id_slug, "br_mg_serra_do_cipo");
+  assertStringIncludes(
+    await resEnFalhaCdn.text(),
+    "Crux atlético em agarras grandes."
+  );
 });

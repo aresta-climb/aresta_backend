@@ -1,17 +1,20 @@
 {
-  "name": "aresta-catalogo-gateway",
-  "version": "1.0.0",
-  "description": "Worker de sincronização incremental (Delta Sync) do catálogo SQLite do Aresta Climb via Cloudflare D1",
-  "main": "src/index.ts",
-  "scripts": {
-    "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
-    "test": "deno test -A --config ../../supabase/functions/deno.json test/"
-  },
-  "devDependencies": {
-    "wrangler": "^4.177.0"
-  },
-  "dependencies": {
-    "@sentry/cloudflare": "^11.29.0"
-  }
+    "name":  "aresta-catalogo-gateway",
+    "version":  "1.0.0",
+    "description":  "Worker de sincronização incremental (Delta Sync) do catálogo SQLite do Aresta Climb via Cloudflare D1",
+    "main":  "src/index.ts",
+    "scripts":  {
+                    "dev":  "wrangler dev",
+                    "deploy":  "wrangler deploy",
+                    "test":  "deno test -A --config ../../supabase/functions/deno.json test/"
+                },
+    "devDependencies":  {
+                            "wrangler":  "^4.177.0"
+                        },
+    "dependencies":  {
+                         "@sentry/cloudflare":  "^11.29.0"
+                     },
+    "overrides":  {
+                      "ws":  "8.23.4"
+                  }
 }

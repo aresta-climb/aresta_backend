@@ -72,6 +72,7 @@ export interface UsuarioAuthPreviaFake {
   email: string;
   nomeCompleto?: string;
   bannedUntil?: string | null;
+  appMetadata?: Record<string, unknown>;
 }
 
 /**
@@ -131,6 +132,7 @@ export function criarAmbientePreviaFake(
           id: usuario.id,
           email: usuario.email,
           banned_until: usuario.bannedUntil ?? null,
+          app_metadata: usuario.appMetadata ?? {},
           user_metadata: usuario.nomeCompleto
             ? { nome_completo: usuario.nomeCompleto }
             : {},

@@ -25,7 +25,7 @@ export type IdFonteOpenMeteo =
 
 export type IdFontePrevisaoPublica = IdFonteOpenMeteo | "met_norway";
 
-export type IdFontePrevisaoClima = IdFontePrevisaoPublica | "weathernext_3";
+export type IdFontePrevisaoClima = IdFontePrevisaoPublica;
 
 export const FONTES_PREVISAO_PUBLICAS: ReadonlyArray<IdFontePrevisaoPublica> = [
   "open_meteo_ecmwf_ifs",
@@ -39,7 +39,6 @@ export const FONTES_PREVISAO_PUBLICAS: ReadonlyArray<IdFontePrevisaoPublica> = [
 
 export const FONTES_PREVISAO_TODAS: ReadonlyArray<IdFontePrevisaoClima> = [
   ...FONTES_PREVISAO_PUBLICAS,
-  "weathernext_3",
 ];
 
 export type IdFonteClima =
@@ -60,7 +59,7 @@ export interface DefinicaoFonteClima {
   /** Slot preferencial (0..5 correspondendo a :03, :13, :23, :33, :43, :53), ou `null` para qualquer slot. */
   slotPreferencial: number | null;
   modeloOpenMeteo?: string;
-  /** Horizonte máximo nativo em horas consultado no Open-Meteo para arquivamento no Data Lake privado. */
+  /** Horizonte público em horas consultado no Open-Meteo (`120 h` = 5 dias do app; `168 h` e calibração ficam no S3 do `aresta_pipelines`). */
   horizonteHoras?: number;
   /** Resolução espacial nativa de deduplicação por célula em graus (declarada nos 8 modelos de previsão, PEA-0040). */
   gradeDeduplicacaoGraus?: number;
@@ -80,7 +79,7 @@ export const LIMITE_BACKOFF_MINUTOS = 60;
 export const LIMITE_WALL_CLOCK_PADRAO_MS = 90_000;
 export const LIMITE_CPU_PADRAO_MS = 1_400;
 
-/** Catálogo canônico das 13 fontes climáticas (PEA-0017 + PEA-0035 + Adendo Horizontes Máximos). */
+/** Catálogo canônico das 12 fontes climáticas coletadas pela Edge Function (`weathernext_3` foi migrado para GCS Zarr v3 no `aresta_pipelines`). */
 export const FONTES_CLIMA_REGISTRADAS: ReadonlyArray<DefinicaoFonteClima> = [
   {
     fonteId: "cemaden",
@@ -136,7 +135,7 @@ export const FONTES_CLIMA_REGISTRADAS: ReadonlyArray<DefinicaoFonteClima> = [
     resolucaoNativaHoras: 3,
     slotPreferencial: 0,
     modeloOpenMeteo: "ecmwf_ifs",
-    horizonteHoras: 360,
+    horizonteHoras: 120,
     gradeDeduplicacaoGraus: 0.09,
   },
   {
@@ -148,7 +147,7 @@ export const FONTES_CLIMA_REGISTRADAS: ReadonlyArray<DefinicaoFonteClima> = [
     resolucaoNativaHoras: 6,
     slotPreferencial: 1,
     modeloOpenMeteo: "ecmwf_aifs025_single",
-    horizonteHoras: 360,
+    horizonteHoras: 120,
     gradeDeduplicacaoGraus: 0.25,
   },
   {
@@ -160,7 +159,7 @@ export const FONTES_CLIMA_REGISTRADAS: ReadonlyArray<DefinicaoFonteClima> = [
     resolucaoNativaHoras: 1,
     slotPreferencial: 2,
     modeloOpenMeteo: "gfs_seamless",
-    horizonteHoras: 384,
+    horizonteHoras: 120,
     gradeDeduplicacaoGraus: 0.125,
     incluiUvIndex: true,
   },
@@ -173,7 +172,7 @@ export const FONTES_CLIMA_REGISTRADAS: ReadonlyArray<DefinicaoFonteClima> = [
     resolucaoNativaHoras: 1,
     slotPreferencial: 3,
     modeloOpenMeteo: "icon_global",
-    horizonteHoras: 180,
+    horizonteHoras: 120,
     gradeDeduplicacaoGraus: 0.125,
   },
   {
@@ -185,7 +184,7 @@ export const FONTES_CLIMA_REGISTRADAS: ReadonlyArray<DefinicaoFonteClima> = [
     resolucaoNativaHoras: 1,
     slotPreferencial: 4,
     modeloOpenMeteo: "ukmo_global_deterministic_10km",
-    horizonteHoras: 168,
+    horizonteHoras: 120,
     gradeDeduplicacaoGraus: 0.09,
   },
   {
@@ -207,18 +206,8 @@ export const FONTES_CLIMA_REGISTRADAS: ReadonlyArray<DefinicaoFonteClima> = [
     resolucaoNativaHoras: 3,
     slotPreferencial: 5,
     modeloOpenMeteo: "gem_global",
-    horizonteHoras: 240,
+    horizonteHoras: 120,
     gradeDeduplicacaoGraus: 0.15,
-  },
-  {
-    fonteId: "weathernext_3",
-    categoria: "PREVISAO",
-    exposicao: "PRIVADO_DATALAKE",
-    nomeFonte: "Google DeepMind WeatherNext 3 (0.1°)",
-    cicloMinutos: 0,
-    resolucaoNativaHoras: 1,
-    slotPreferencial: null,
-    gradeDeduplicacaoGraus: 0.1,
   },
 ];
 

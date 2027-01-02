@@ -24,6 +24,8 @@ import type { RegistroSaudeFontes } from "./saude_fontes.ts";
 export const URL_BASE_OPEN_METEO = "https://api.open-meteo.com/v1/forecast";
 export const TAMANHO_LOTE_OPEN_METEO_PADRAO = 25;
 export const TIMEOUT_OPEN_METEO_PADRAO_MS = 20_000;
+/** Timeout menor para a tentativa via proxy GCP (falha cedo deixando folga para o fallback direto). */
+export const TIMEOUT_PROXY_OPEN_METEO_PADRAO_MS = 12_000;
 /** Interrompe lotes restantes do mesmo tick após falhas consecutivas para evitar estouro de wall-clock. */
 export const MAX_FALHAS_CONSECUTIVAS_LOTES_OPEN_METEO = 2;
 const NOME_SERVICO_SENTRY = "supabase-atualizar-dados-dinamicos";
@@ -63,6 +65,8 @@ export interface OpcoesColetaOpenMeteo {
   guardaOrcamento?: GuardaOrcamentoExecucao;
   saude?: RegistroSaudeFontes;
   timeoutMs?: number;
+  /** Timeout dedicado da tentativa via proxy reverso (padrão `min(timeoutMs, 12_000)`). */
+  timeoutProxyMs?: number;
   fetchFn?: typeof fetch;
   relatorSentry?: InterfaceRelatorSentry;
   dsnSentry?: string;
@@ -177,6 +181,8 @@ export async function coletarPrevisaoOpenMeteo(
   const cfAccessClientSecret = opcoes.cfAccessClientSecret?.trim() || undefined;
   const fetchFn = opcoes.fetchFn ?? fetch;
   const timeoutMs = opcoes.timeoutMs ?? TIMEOUT_OPEN_METEO_PADRAO_MS;
+  const timeoutProxyMs = opcoes.timeoutProxyMs ??
+    Math.min(timeoutMs, TIMEOUT_PROXY_OPEN_METEO_PADRAO_MS);
   const tamanhoLote = Math.max(
     1,
     opcoes.tamanhoLote ?? TAMANHO_LOTE_OPEN_METEO_PADRAO,
@@ -258,10 +264,11 @@ export async function coletarPrevisaoOpenMeteo(
 
     let motivoFalhaProxy = "";
     let statusProxy: number | undefined;
+    const inicioProxyMs = Date.now();
     try {
       const respProxy = await fetchFn(`${urlProxy}?${queryString}`, {
         headers: cabecalhosProxy,
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: AbortSignal.timeout(timeoutProxyMs),
       });
       // HTTP 429 vem do próprio Open-Meteo (cota esgotada): devolve sem acionar fallback direto
       if (respProxy.status === 429) {
@@ -290,41 +297,100 @@ export async function coletarPrevisaoOpenMeteo(
         ? erroProxy.message
         : String(erroProxy);
     }
+    const duracaoProxyMs = Math.max(0, Date.now() - inicioProxyMs);
 
     // Contingência explícita autorizada: desativa proxy nos lotes restantes do mesmo tick,
-    // reporta uma única falha ao Sentry e segue direto ao Open-Meteo (se houver orçamento)
+    // executa o fallback direto (se houver orçamento) e reporta ao Sentry com diagnóstico
+    // preciso diferenciando queda da VM proxy vs. lentidão/falha do upstream Open-Meteo.
     proxyDesativadoNoTick = true;
     usouFallbackDireto = true;
-    await relatarErroSentry(
-      new Error(
-        `Proxy Open-Meteo indisponível para '${def.fonteId}' (${rotuloLote}: ${motivoFalhaProxy}); fallback direto acionado.`,
-      ),
-      {
-        dsn: opcoes.dsnSentry,
-        servico: NOME_SERVICO_SENTRY,
-        ambiente: opcoes.ambienteSentry,
-        nivel: "error",
-        fingerprint: ["open-meteo-proxy-fallback"],
-        tags: {
-          fonte: def.fonteId,
-          origem_falha: "proxy_vm",
+
+    const reportarFallbackSentry = async (detalhes: {
+      resultadoFallback: "sucesso" | "cota" | "erro" | "orcamento_esgotado";
+      duracaoDiretoMs: number;
+      motivoDireto?: string;
+    }): Promise<void> => {
+      const origemFalha = detalhes.resultadoFallback === "sucesso"
+        ? "proxy_vm"
+        : detalhes.resultadoFallback === "orcamento_esgotado"
+        ? "orcamento_execucao"
+        : "upstream_open_meteo";
+      const nivel = detalhes.resultadoFallback === "sucesso"
+        ? "warning"
+        : "error";
+      await relatarErroSentry(
+        new Error(
+          `Proxy Open-Meteo indisponível para '${def.fonteId}' (${rotuloLote}: ${motivoFalhaProxy}); fallback direto acionado.`,
+        ),
+        {
+          dsn: opcoes.dsnSentry,
+          servico: NOME_SERVICO_SENTRY,
+          ambiente: opcoes.ambienteSentry,
+          nivel,
+          fingerprint: ["open-meteo-proxy-fallback"],
+          tags: {
+            fonte: def.fonteId,
+            origem_falha: origemFalha,
+          },
+          extras: {
+            lote: rotuloLote,
+            status_proxy: statusProxy ?? null,
+            motivo_proxy: motivoFalhaProxy,
+            url_proxy: urlProxy,
+            timeout_proxy_ms: timeoutProxyMs,
+            resultado_fallback_direto: detalhes.resultadoFallback,
+            duracao_proxy_ms: duracaoProxyMs,
+            duracao_direto_ms: detalhes.duracaoDiretoMs,
+            ...(detalhes.motivoDireto
+              ? { motivo_direto: detalhes.motivoDireto }
+              : {}),
+          },
         },
-        extras: {
-          lote: rotuloLote,
-          status_proxy: statusProxy ?? null,
-          motivo_proxy: motivoFalhaProxy,
-          url_proxy: urlProxy,
-        },
-      },
-      opcoes.relatorSentry,
-    );
+        opcoes.relatorSentry,
+      );
+    };
 
     if (opcoes.guardaOrcamento && !opcoes.guardaOrcamento.possuiOrcamento()) {
       const motivo = opcoes.guardaOrcamento.motivoEstouro() ?? "wall_clock";
+      await reportarFallbackSentry({
+        resultadoFallback: "orcamento_esgotado",
+        duracaoDiretoMs: 0,
+        motivoDireto: motivo,
+      });
       throw new Error(`interrompido por guarda de orçamento (${motivo})`);
     }
 
-    return await buscarDireto(queryString, cabecalhosBase);
+    const inicioDiretoMs = Date.now();
+    try {
+      const resultadoDireto = await buscarDireto(queryString, cabecalhosBase);
+      const duracaoDiretoMs = Math.max(0, Date.now() - inicioDiretoMs);
+      if (resultadoDireto.tipo === "cota") {
+        await reportarFallbackSentry({
+          resultadoFallback: "cota",
+          duracaoDiretoMs,
+          motivoDireto: `HTTP ${resultadoDireto.status}${
+            resultadoDireto.motivo ? `: ${resultadoDireto.motivo}` : ""
+          }`,
+        });
+      } else {
+        await reportarFallbackSentry({
+          resultadoFallback: "sucesso",
+          duracaoDiretoMs,
+        });
+      }
+      return resultadoDireto;
+    } catch (erroDireto) {
+      const duracaoDiretoMs = Math.max(0, Date.now() - inicioDiretoMs);
+      const motivoDireto = erroDireto instanceof Error
+        ? erroDireto.message
+        : String(erroDireto);
+      await reportarFallbackSentry({
+        resultadoFallback: "erro",
+        duracaoDiretoMs,
+        motivoDireto,
+      });
+      throw erroDireto;
+    }
   };
 
   for (let idxLote = 0; idxLote < lotes.length; idxLote++) {

@@ -5,7 +5,7 @@
  * Cliente HTTP de produção para consulta de Issues abertas `[Croqui]` em `aresta-climb/aresta_db`.
  *
  * Implementa rigorosamente o filtro seguro da PEA-0044:
- * - Exige `GITHUB_READ_TOKEN` (Fail-Fast) para evitar o limite anônimo de 60 req/h;
+ * - Autentica via GitHub App (`PAINEL_GITHUB_APP_*`, tokens efêmeros de 1 h) em Fail-Fast;
  * - Aplica exatamente `sanitizarLabel` (50 chars) idêntico a `app-feedback/handler.ts`;
  * - Pagina todas as páginas via cabeçalho `Link: rel="next"`;
  * - Descarta `pull_request` e exige casamento exato delimitado pelo `croqui_id` completo;
@@ -17,6 +17,11 @@ import type {
   FeedbackAbertoCroqui,
   RespostaFeedbacksCroqui,
 } from "../../../aresta_api/openapi/generated/ts/painel.ts";
+import {
+  type CredencialGithubApp,
+  ProvedorTokenGithubApp,
+  validarCredencialGithubApp,
+} from "./autenticacao_github_app.ts";
 import type { CacheVolatilPainel } from "./cliente_sentry_api.ts";
 
 export interface InterfaceClienteGithubFeedbacks {
@@ -29,7 +34,8 @@ export const TTL_CACHE_FEEDBACKS_SEGUNDOS = 300;
 const MAX_PAGINAS_GITHUB_PADRAO = 20;
 
 export interface OpcoesClienteGithubFeedbacksHttp {
-  tokenGithub: string;
+  credencialGithubApp: CredencialGithubApp;
+  provedorTokenGithub?: ProvedorTokenGithubApp;
   repositorio?: string;
   cache?: CacheVolatilPainel;
   fetchFn?: typeof fetch;
@@ -117,7 +123,8 @@ function normalizarLabelsGithub(bruto: unknown): string[] {
  * Implementação HTTP de produção para consulta de feedbacks `[Croqui]` no GitHub.
  */
 export class ClienteGithubFeedbacksHttp implements InterfaceClienteGithubFeedbacks {
-  private readonly tokenGithub: string;
+  private readonly credencialGithubApp: CredencialGithubApp;
+  private readonly provedorTokenGithub: ProvedorTokenGithubApp;
   private readonly repositorio: string;
   private readonly cache?: CacheVolatilPainel;
   private readonly fetchFn: typeof fetch;
@@ -126,19 +133,19 @@ export class ClienteGithubFeedbacksHttp implements InterfaceClienteGithubFeedbac
   private readonly maxPaginas: number;
 
   constructor(opcoes: OpcoesClienteGithubFeedbacksHttp) {
-    const token = opcoes.tokenGithub.trim();
-    if (!token) {
-      throw new Error(
-        "Segredo GITHUB_READ_TOKEN obrigatório para consultar feedbacks de croqui na GitHub API.",
-      );
-    }
-    this.tokenGithub = token;
+    this.credencialGithubApp = validarCredencialGithubApp(opcoes.credencialGithubApp);
     this.repositorio = opcoes.repositorio?.trim() || REPOSITORIO_FEEDBACKS_PADRAO;
     this.cache = opcoes.cache;
     this.fetchFn = opcoes.fetchFn ?? fetch;
     this.agora = opcoes.agora ?? (() => new Date());
     this.timeoutMs = opcoes.timeoutMs ?? TIMEOUT_GITHUB_FEEDBACKS_MS;
     this.maxPaginas = opcoes.maxPaginas ?? MAX_PAGINAS_GITHUB_PADRAO;
+    this.provedorTokenGithub = opcoes.provedorTokenGithub ??
+      new ProvedorTokenGithubApp({
+        fetchFn: this.fetchFn,
+        agora: this.agora,
+        timeoutMs: this.timeoutMs,
+      });
   }
 
   public async listarFeedbacksAbertosCroqui(
@@ -153,6 +160,9 @@ export class ClienteGithubFeedbacksHttp implements InterfaceClienteGithubFeedbac
       }
     }
 
+    const tokenGithub = await this.provedorTokenGithub.obterTokenInstalacao(
+      this.credencialGithubApp,
+    );
     const labelPico = sanitizarLabelGithubFeedback(`pico:${croquiId}`);
     const labelsParam = encodeURIComponent(`feedback:croqui,${labelPico}`);
     let proximaUrl: string | null =
@@ -166,7 +176,7 @@ export class ClienteGithubFeedbacksHttp implements InterfaceClienteGithubFeedbac
       const resp = await this.fetchFn(proximaUrl, {
         method: "GET",
         headers: {
-          Authorization: `Bearer ${this.tokenGithub}`,
+          Authorization: `Bearer ${tokenGithub}`,
           Accept: "application/vnd.github+json",
           "User-Agent": "aresta-painel-api",
           "X-GitHub-Api-Version": "2022-11-28",

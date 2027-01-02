@@ -42,6 +42,7 @@ import {
   ItemFilaRetentativa,
   OpcoesAtualizarStatusSentry,
   OpcoesCriarIssueGithub,
+  OpcoesDispararWorkflowGithub,
   OpcoesEnvioDiscord,
   OpcoesEnvioNtfy,
   OpcoesEnvioResend,
@@ -49,11 +50,13 @@ import {
   OpcoesFecharIssuesOperacionais,
   OpcoesListarIssuesAbertasSentry,
   OpcoesObterEventoRecenteSentry,
+  OpcoesObterStatusWorkflowGithub,
   OpcoesObterStepsWorkflowGithub,
   OpcoesRegistrarOuPromoverIssueSentry,
   OpcoesSincronizarEstadoIssueGithub,
   ResultadoAtualizarStatusSentry,
   ResultadoCriarIssueGithub,
+  ResultadoDispararWorkflowGithub,
   ResultadoEnvioDiscord,
   ResultadoEnvioNtfy,
   ResultadoEnvioResend,
@@ -61,10 +64,20 @@ import {
   ResultadoFecharIssuesOperacionais,
   ResultadoListarIssuesAbertasSentry,
   ResultadoObterEventoRecenteSentry,
+  ResultadoObterStatusWorkflowGithub,
   ResultadoObterStepsWorkflowGithub,
   ResultadoRegistrarOuPromoverIssueSentry,
   ResultadoSincronizarEstadoIssueGithub,
 } from "./tipos.ts";
+import {
+  atingiuMinimoFalhasConsecutivasCancelamento,
+  avaliarSaudeWorkflowRecorrente,
+  CATALOGO_DISPAROS_WORKFLOWS_30M,
+  CATALOGO_WORKFLOWS_RECORRENTES,
+  CRON_DISPARO_DATALAKE_30M,
+  CRON_VIGIA_WORKFLOWS_RECORRENTES,
+  extrairNomeArquivoWorkflow,
+} from "./vigia_workflows_recorrentes.ts";
 import {
   CoordenadorAlertasDurableObject as CoordenadorAlertasDurableObjectBase,
   deveSincronizarFechamentoParaSentry,
@@ -155,6 +168,7 @@ export interface AmbienteAlertas {
   relatorSentry?: InterfaceRelatorSentry;
   relatorSentryCrons?: InterfaceRelatorSentryCrons;
   fetchFn?: typeof fetch;
+  agoraMsFn?: () => number;
 }
 
 const ROTA_INTERNA_REPROCESSAR_ISSUE_SENTRY = "/interno/reprocessar-issue-sentry";
@@ -318,6 +332,14 @@ export class ClienteDiscordHttp implements InterfaceClienteDiscord {
   }
 }
 
+function removerBarrasFinais(texto: string): string {
+  let fim = texto.length;
+  while (fim > 0 && texto.charCodeAt(fim - 1) === 47) {
+    fim -= 1;
+  }
+  return texto.slice(0, fim);
+}
+
 /**
  * Implementação HTTP real do cliente `ntfy` (`POST <urlBase>`).
  */
@@ -332,7 +354,7 @@ export class ClienteNtfyHttp implements InterfaceClienteNtfy {
   }
 
   async enviarNotificacaoPush(opcoes: OpcoesEnvioNtfy): Promise<ResultadoEnvioNtfy> {
-    const url = opcoes.urlBase.replace(/\/+$/, "");
+    const url = removerBarrasFinais(opcoes.urlBase);
 
     try {
       const cabecalhos: Record<string, string> = {
@@ -401,7 +423,7 @@ export class ClienteWahaHttp implements InterfaceClienteWaha {
   }
 
   async enviarMensagemGrupo(opcoes: OpcoesEnvioWaha): Promise<ResultadoEnvioWaha> {
-    const baseLimpa = opcoes.urlBase.replace(/\/+$/, "");
+    const baseLimpa = removerBarrasFinais(opcoes.urlBase);
     const url = `${baseLimpa}/api/sendText`;
 
     try {
@@ -1376,23 +1398,10 @@ export class ClienteGithubAppHttp implements InterfaceClienteGithubApp {
       }
 
       const dadosJobs = (await resJobs.json()) as {
-        jobs?: Array<{
-          name?: string;
-          conclusion?: string;
-          steps?: Array<{ name?: string; conclusion?: string }>;
-        }>;
+        jobs?: Array<{ steps?: Array<{ name?: string; conclusion?: string }> }>;
       };
       const nomesStepsFalhos: string[] = [];
-      const nomesJobsFalhos: string[] = [];
       for (const job of dadosJobs.jobs ?? []) {
-        if (
-          (job.conclusion === "failure" ||
-            job.conclusion === "timed_out" ||
-            job.conclusion === "cancelled") &&
-          job.name
-        ) {
-          nomesJobsFalhos.push(job.name);
-        }
         for (const step of job.steps ?? []) {
           if (
             (step.conclusion === "failure" ||
@@ -1409,7 +1418,6 @@ export class ClienteGithubAppHttp implements InterfaceClienteGithubApp {
         sucesso: true,
         statusHttp: resJobs.status,
         nomesStepsFalhos,
-        nomesJobsFalhos,
       };
     } catch (erro: unknown) {
       const msg = erro instanceof Error ? erro.message : String(erro);
@@ -1417,6 +1425,138 @@ export class ClienteGithubAppHttp implements InterfaceClienteGithubApp {
         sucesso: false,
         statusHttp: 0,
         nomesStepsFalhos: [],
+        erro: msg,
+      };
+    }
+  }
+
+  async obterStatusWorkflowRecorrente(
+    opcoes: OpcoesObterStatusWorkflowGithub,
+  ): Promise<ResultadoObterStatusWorkflowGithub> {
+    try {
+      const token = await this.obterTokenInstalacao(
+        opcoes.clientId,
+        opcoes.privateKey,
+        opcoes.installationId,
+      );
+      const headers = this.montarHeadersGithub(token);
+      const arquivo = encodeURIComponent(opcoes.arquivoWorkflow);
+
+      const resWf = await this.fetchImpl(
+        `https://api.github.com/repos/${opcoes.repositorio}/actions/workflows/${arquivo}`,
+        { method: "GET", headers },
+      );
+      if (!resWf.ok) {
+        const detalhe = await resWf.text();
+        return {
+          sucesso: false,
+          statusHttp: resWf.status,
+          execucoesRecentes: [],
+          erro: `HTTP ${resWf.status}: ${detalhe}`,
+        };
+      }
+      const dadosWf = (await resWf.json()) as { state?: string };
+
+      const params = new URLSearchParams({
+        status: "completed",
+        per_page: String(opcoes.limite ?? 5),
+      });
+      if (opcoes.branch) {
+        params.set("branch", opcoes.branch);
+      }
+      if (opcoes.evento) {
+        params.set("event", opcoes.evento);
+      }
+
+      const resRuns = await this.fetchImpl(
+        `https://api.github.com/repos/${opcoes.repositorio}/actions/workflows/${arquivo}/runs?${params.toString()}`,
+        { method: "GET", headers },
+      );
+      if (!resRuns.ok) {
+        const detalhe = await resRuns.text();
+        return {
+          sucesso: false,
+          statusHttp: resRuns.status,
+          estadoWorkflow: dadosWf.state,
+          execucoesRecentes: [],
+          erro: `HTTP ${resRuns.status}: ${detalhe}`,
+        };
+      }
+
+      const dadosRuns = (await resRuns.json()) as {
+        workflow_runs?: Array<{
+          id?: number | string;
+          conclusion?: string | null;
+          event?: string;
+          created_at?: string;
+          html_url?: string;
+        }>;
+      };
+
+      const execucoesRecentes = (dadosRuns.workflow_runs ?? []).map((r) => ({
+        id: r.id ?? "",
+        conclusao: String(r.conclusion ?? ""),
+        evento: String(r.event ?? ""),
+        criadoEmIso: String(r.created_at ?? ""),
+        htmlUrl: r.html_url,
+      }));
+
+      return {
+        sucesso: true,
+        statusHttp: resRuns.status,
+        estadoWorkflow: dadosWf.state,
+        execucoesRecentes,
+      };
+    } catch (erro: unknown) {
+      const msg = erro instanceof Error ? erro.message : String(erro);
+      return {
+        sucesso: false,
+        statusHttp: 0,
+        execucoesRecentes: [],
+        erro: msg,
+      };
+    }
+  }
+
+  async dispararWorkflowDispatch(
+    opcoes: OpcoesDispararWorkflowGithub,
+  ): Promise<ResultadoDispararWorkflowGithub> {
+    try {
+      const token = await this.obterTokenInstalacao(
+        opcoes.clientId,
+        opcoes.privateKey,
+        opcoes.installationId,
+      );
+      const headersJson = {
+        ...this.montarHeadersGithub(token),
+        "Content-Type": "application/json",
+      };
+      const arquivo = encodeURIComponent(opcoes.arquivoWorkflow);
+      const resposta = await this.fetchImpl(
+        `https://api.github.com/repos/${opcoes.repositorio}/actions/workflows/${arquivo}/dispatches`,
+        {
+          method: "POST",
+          headers: headersJson,
+          body: JSON.stringify({ ref: opcoes.ref }),
+        },
+      );
+      if (!resposta.ok) {
+        const detalhe = await resposta.text();
+        return {
+          sucesso: false,
+          statusHttp: resposta.status,
+          erro: `HTTP ${resposta.status}: ${detalhe}`,
+        };
+      }
+      return {
+        sucesso: true,
+        statusHttp: resposta.status,
+      };
+    } catch (erro: unknown) {
+      const msg = erro instanceof Error ? erro.message : String(erro);
+      return {
+        sucesso: false,
+        statusHttp: 0,
         erro: msg,
       };
     }
@@ -1652,32 +1792,47 @@ function ehBranchProducaoOuRelease(branch: string): boolean {
 
 const PREFIXO_STEP_VALIDACAO_PR = "[VALIDACAO_PR]";
 
-function ehWorkflowCriticoArestaDb(
+/**
+ * Allowlist explícita de workflows de produção/infraestrutura cujo impacto justifica
+ * alerta imediato no canal `incidentes_prod` (prioridade 5, P0).
+ */
+function ehWorkflowCriticoProducao(
   repositorio: string,
   nomeWorkflow: string,
   caminhoWorkflow: string,
   branch: string,
 ): boolean {
-  if (repositorio !== "aresta-climb/aresta_db") {
-    return false;
-  }
   const caminhoNormalizado = caminhoWorkflow.toLowerCase();
-  const ehDeploy =
-    caminhoNormalizado.endsWith("/deploy.yml") ||
-    caminhoNormalizado === "deploy.yml" ||
-    nomeWorkflow === "Deploy para Cloudflare R2 e D1" ||
-    nomeWorkflow === "Compilar e Publicar Catálogo R2";
-  if (ehDeploy) {
-    return true;
+  if (repositorio === "aresta-climb/aresta_db") {
+    const ehDeploy =
+      caminhoNormalizado.endsWith("/deploy.yml") ||
+      caminhoNormalizado === "deploy.yml" ||
+      nomeWorkflow === "Deploy para Cloudflare R2 e D1" ||
+      nomeWorkflow === "Compilar e Publicar Catálogo R2";
+    if (ehDeploy) {
+      return true;
+    }
+    const ehMonitorRelease =
+      caminhoNormalizado.endsWith("/monitor-release-editor.yml") ||
+      caminhoNormalizado === "monitor-release-editor.yml" ||
+      nomeWorkflow === "Monitor de Release do Editor";
+    return ehMonitorRelease && ehBranchProducaoOuRelease(branch);
   }
-  const ehMonitorRelease =
-    caminhoNormalizado.endsWith("/monitor-release-editor.yml") ||
-    caminhoNormalizado === "monitor-release-editor.yml" ||
-    nomeWorkflow === "Monitor de Release do Editor";
-  return ehMonitorRelease && ehBranchProducaoOuRelease(branch);
+  if (repositorio === "aresta-climb/aresta_backend") {
+    const ehSmokeBorda =
+      caminhoNormalizado.endsWith("/smoke-pos-deploy-borda.yml") ||
+      caminhoNormalizado === "smoke-pos-deploy-borda.yml" ||
+      nomeWorkflow === "Smoke Sintético Pós-Deploy na Borda (Read-Only)";
+    return ehSmokeBorda && ehBranchProducaoOuRelease(branch);
+  }
+  return false;
 }
 
-function ehWorkflowPrArestaDb(
+/**
+ * Allowlist explícita dos workflows de PR comunitário do `aresta_db` cujo erro interno
+ * bloqueia contribuidores ou a integração de croquis (`pr-db-validator.yml` e `pr-integrator.yml`).
+ */
+function ehWorkflowPrCriticoArestaDb(
   repositorio: string,
   nomeWorkflow: string,
   caminhoWorkflow: string,
@@ -1687,80 +1842,25 @@ function ehWorkflowPrArestaDb(
   }
   const caminhoNormalizado = caminhoWorkflow.toLowerCase();
   return (
-    /pr-(db-validator|code-validator|integrator)\.yml$/.test(caminhoNormalizado) ||
+    /pr-(db-validator|integrator)\.yml$/.test(caminhoNormalizado) ||
     nomeWorkflow === "Validador do Database (PR)" ||
-    nomeWorkflow === "Validador de Código (Unit Tests)" ||
     nomeWorkflow === "Integrador de Pull Requests"
   );
 }
 
 /**
- * Identifica workflows recorrentes de validação pré-produção (Robô Caótico, Smoke pré-release,
- * Smoke Docker GCP recorrente, Smoke E2E recorrente e Auditoria de Mutation Testing) cujas falhas
- * pertencem ao canal `bugs_pre_prod` e nunca devem disparar alarme de produção.
+ * Identifica execuções dinâmicas automatizadas do Dependabot (que o GitHub reporta em `main`)
+ * para ignorá-las sem abrir Issues nem disparar alertas.
  */
-function ehWorkflowValidacaoPreProd(
+function ehWorkflowDependabot(
   caminhoWorkflow: string,
-  nomeWorkflow: string,
-): boolean {
-  const caminho = caminhoWorkflow.toLowerCase();
-  const nome = nomeWorkflow.toLowerCase();
-  if (
-    /(robo-caotico|caos-recorrente|smoke-pos-build|smoke-docker-gcp-recorrente|smoke-e2e-recorrente|auditoria-mutacao).*\.ya?ml$/
-      .test(caminho)
-  ) {
-    return true;
-  }
-  return (
-    nome.includes("robô caótico") ||
-    nome.includes("robo caotico") ||
-    nome.includes("smoke pós-build") ||
-    nome.includes("smoke pos-build") ||
-    nome.includes("smoke docker gcp") ||
-    nome.includes("smoke e2e recorrente") ||
-    nome.includes("mutation testing")
-  );
-}
-
-/**
- * Identifica os pipelines unificados de release de aplicativos móveis e do Editor Desktop.
- */
-function ehWorkflowReleaseAppOuEditor(
-  caminhoWorkflow: string,
-  nomeWorkflow: string,
+  eventoGatilho: string,
+  loginAtor: string,
 ): boolean {
   const caminho = caminhoWorkflow.toLowerCase();
   return (
-    caminho.endsWith("/release_new_app_version.yml") ||
-    caminho === "release_new_app_version.yml" ||
-    caminho.endsWith("/release-editor.yml") ||
-    caminho === "release-editor.yml" ||
-    nomeWorkflow === "Unified App Release" ||
-    nomeWorkflow === "Lançamento Editor Aresta"
-  );
-}
-
-/**
- * Verifica se o nome de um job falho em workflow de release representa exclusivamente etapa
- * pré-corte/pré-publicação (validação de testes, Robô Caótico ou Build+Smoke pré-corte).
- */
-function ehJobPrePublicacaoRelease(nomeJob: string): boolean {
-  const normalizado = nomeJob.toLowerCase();
-  if (
-    normalizado.includes("cortar") ||
-    normalizado.includes("publicar") ||
-    normalizado.includes("submeter") ||
-    normalizado.includes("submit") ||
-    normalizado.includes("deploy")
-  ) {
-    return false;
-  }
-  return (
-    normalizado.includes("preparar versão") ||
-    normalizado.includes("prepare_release") ||
-    normalizado.includes("smoke") ||
-    normalizado.includes("caótico") ||
-    normalizado.includes("caotico")
+    caminho.startsWith("dynamic/dependabot") ||
+    (eventoGatilho.toLowerCase() === "dynamic" && loginAtor.toLowerCase() === "dependabot[bot]")
   );
 }
 
@@ -1830,44 +1930,83 @@ async function classificarWebhookGithub(
     const eventoGatilho = String(execucao?.event || "").trim();
     const commitMsg = String(execucao?.head_commit?.message || "").split("\n")[0];
     const autor = String(execucao?.head_commit?.author?.name || "N/A");
-    const houveFalha =
+    const loginAtor = String(execucao?.actor?.login || payload?.sender?.login || "");
+    const ehFalhaDireta =
       conclusao === "failure" || conclusao === "timed_out" || conclusao === "startup_failure";
+    const ehCancelamentoAgendado =
+      conclusao === "cancelled" &&
+      eventoGatilho === "schedule" &&
+      ehBranchProducaoOuRelease(branch);
 
-    if (!houveFalha) {
+    if (
+      (!ehFalhaDireta && !ehCancelamentoAgendado) ||
+      ehWorkflowDependabot(caminhoWorkflow, eventoGatilho, loginAtor)
+    ) {
       return null;
     }
 
-    const ehCriticoDb = ehWorkflowCriticoArestaDb(
+    const clienteGithub = obterClienteGithubApp(env);
+    const runId = execucao?.id;
+
+    if (ehCancelamentoAgendado) {
+      const arquivoWorkflow = extrairNomeArquivoWorkflow(caminhoWorkflow);
+      if (!clienteGithub?.obterStatusWorkflowRecorrente || !arquivoWorkflow) {
+        return null;
+      }
+      const resHistorico = await clienteGithub.obterStatusWorkflowRecorrente({
+        clientId: env.ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID || "",
+        privateKey: env.ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY || "",
+        installationId: env.ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID || "",
+        repositorio,
+        arquivoWorkflow,
+        branch,
+        evento: "schedule",
+        limite: 5,
+      });
+      if (!resHistorico.sucesso) {
+        await relatarErroSentry(
+          new Error(
+            `Falha ao consultar histórico de cancelamentos agendados (${repositorio}/${arquivoWorkflow})`,
+          ),
+          {
+            dsn: env.SENTRY_DSN,
+            servico: "aresta-alertas-worker",
+            nivel: "error",
+            tags: {
+              etapa: "consultar_historico_cancelamento_schedule",
+              repositorio,
+              status_http: String(resHistorico.statusHttp),
+            },
+            extras: { repositorio, arquivoWorkflow, runId, erro: resHistorico.erro },
+          },
+          env.relatorSentry ?? relatorSentryPadrao,
+        );
+        return null;
+      }
+      if (!atingiuMinimoFalhasConsecutivasCancelamento(resHistorico.execucoesRecentes, runId ?? "")) {
+        return null;
+      }
+    }
+
+    const ehCriticoProd = ehWorkflowCriticoProducao(
       repositorio,
       nomeWorkflow,
       caminhoWorkflow,
       branch,
     );
-    const ehPrDb = ehWorkflowPrArestaDb(repositorio, nomeWorkflow, caminhoWorkflow);
-    const ehValidacaoPreProd =
-      ehWorkflowValidacaoPreProd(caminhoWorkflow, nomeWorkflow) &&
-      ehBranchProducaoOuRelease(branch);
-    const ehReleaseAppOuEditor =
-      ehWorkflowReleaseAppOuEditor(caminhoWorkflow, nomeWorkflow) &&
-      ehBranchProducaoOuRelease(branch);
-    const ehFalhaGeralBranchCritica =
-      conclusao === "failure" && ehBranchProducaoOuRelease(branch);
+    const ehPrCriticoDb = ehWorkflowPrCriticoArestaDb(
+      repositorio,
+      nomeWorkflow,
+      caminhoWorkflow,
+    );
+    const ehFalhaBranchCritica = ehBranchProducaoOuRelease(branch);
 
-    if (
-      !ehCriticoDb &&
-      !ehPrDb &&
-      !ehValidacaoPreProd &&
-      !ehReleaseAppOuEditor &&
-      !ehFalhaGeralBranchCritica
-    ) {
+    if (!ehCriticoProd && !ehPrCriticoDb && !ehFalhaBranchCritica) {
       return null;
     }
 
     let nomesStepsFalhos: string[] = [];
-    let nomesJobsFalhos: string[] = [];
     let erroConsultaSteps = "";
-    const clienteGithub = obterClienteGithubApp(env);
-    const runId = execucao?.id;
 
     if (clienteGithub?.obterStepsFalhosWorkflowRun && runId !== undefined) {
       const resSteps = await clienteGithub.obterStepsFalhosWorkflowRun({
@@ -1879,7 +2018,6 @@ async function classificarWebhookGithub(
       });
       if (resSteps.sucesso) {
         nomesStepsFalhos = resSteps.nomesStepsFalhos;
-        nomesJobsFalhos = resSteps.nomesJobsFalhos ?? [];
       } else {
         erroConsultaSteps = resSteps.erro || `HTTP ${resSteps.statusHttp}`;
         await relatarErroSentry(
@@ -1900,7 +2038,7 @@ async function classificarWebhookGithub(
           env.relatorSentry ?? relatorSentryPadrao,
         );
       }
-    } else if (ehPrDb && runId !== undefined) {
+    } else if (ehPrCriticoDb && runId !== undefined) {
       erroConsultaSteps = "cliente GitHub App não configurado";
       await relatarErroSentry(
         new Error(
@@ -1927,7 +2065,7 @@ async function classificarWebhookGithub(
         ? `${conclusao} (falha ao consultar steps: ${erroConsultaSteps})`
         : conclusao;
 
-    if (ehPrDb) {
+    if (ehPrCriticoDb) {
       const apenasRecusaLegitima =
         conclusao !== "startup_failure" &&
         conclusao !== "timed_out" &&
@@ -1938,23 +2076,16 @@ async function classificarWebhookGithub(
       }
     }
 
-    const ehFalhaPrePublicacaoRelease =
-      ehReleaseAppOuEditor &&
-      nomesJobsFalhos.length > 0 &&
-      nomesJobsFalhos.every((nomeJob) => ehJobPrePublicacaoRelease(nomeJob));
-    const ehPreProdCi = ehValidacaoPreProd || ehFalhaPrePublicacaoRelease;
-    const ehCriticoP0 = ehCriticoDb || ehPrDb;
-    const prefixoTitulo = ehCriticoDb
+    const ehCriticoP0 = ehCriticoProd || ehPrCriticoDb;
+    const prefixoTitulo = ehCriticoProd
       ? "🚨 [FALHA DE DEPLOY/CI]"
-      : ehPrDb
+      : ehPrCriticoDb
         ? "🚨 [ERRO NO WORKFLOW DE PR]"
-        : ehPreProdCi
-          ? "🧪 [FALHA DE CI PRÉ-PROD]"
-          : "🔴 [FALHA DE CI/CD]";
+        : "🧪 [FALHA DE CI PRÉ-PROD]";
 
     return {
-      categoria: ehPreProdCi ? "bugs_pre_prod" : "incidentes_prod",
-      prioridadeNtfy: ehCriticoP0 ? 5 : ehPreProdCi ? 3 : 4,
+      categoria: ehCriticoP0 ? "incidentes_prod" : "bugs_pre_prod",
+      prioridadeNtfy: ehCriticoP0 ? 5 : 2,
       assuntoFallback: `[CONTINGÊNCIA ALERTA] ${prefixoTitulo} ${nomeWorkflow} em ${repositorio}`,
       urlOrigem: urlRun || undefined,
       texto: [
@@ -1983,14 +2114,12 @@ async function classificarWebhookGithub(
         ].join("\n"),
         labels: ehCriticoP0
           ? ["origem:producao", "emergencia", "prioridade:p0-critica"]
-          : ehPreProdCi
-            ? ["origem:teste", "bug", "prioridade:p2-media"]
-            : ["origem:producao", "bug", "prioridade:p1-alta"],
+          : ["origem:teste", "bug", "prioridade:p2-media"],
       },
     };
   }
 
-  // 1b. Falha de Deploy externo via Check Run (Cloudflare Pages / Workers Builds) -> incidentes_prod (prio 4)
+  // 1b. Falha de Deploy externo via Check Run (Cloudflare Pages / Workers Builds) -> bugs_pre_prod (prio 2 silencioso)
   if (eventoGithub === "check_run" && acao === "completed") {
     const checkRun = payload?.check_run;
     const conclusao = checkRun?.conclusion;
@@ -2008,12 +2137,12 @@ async function classificarWebhookGithub(
       const autor = String(checkRun?.check_suite?.head_commit?.author?.name || "");
 
       return {
-        categoria: "incidentes_prod",
-        prioridadeNtfy: 4,
-        assuntoFallback: `[CONTINGÊNCIA ALERTA] 🔴 Falha de Deploy em ${repositorio}: ${nomeCheck}`,
+        categoria: "bugs_pre_prod",
+        prioridadeNtfy: 2,
+        assuntoFallback: `[CONTINGÊNCIA ALERTA] 🧪 Falha de Deploy Pré-Prod em ${repositorio}: ${nomeCheck}`,
         urlOrigem: urlDetalhes,
         texto: [
-          `*🔴 [FALHA DE DEPLOY] ${repositorio}: ${nomeCheck} (\`${branch}\`)*`,
+          `*🧪 [FALHA DE DEPLOY PRÉ-PROD] ${repositorio}: ${nomeCheck} (\`${branch}\`)*`,
           `• *Repositório:* \`${repositorio}\``,
           `• *Serviço / Check:* ${nomeCheck} (\`${branch}\`)`,
           `• *Commit:* ${commitMsg} (${autor})`,
@@ -2021,23 +2150,23 @@ async function classificarWebhookGithub(
         ].join("\n"),
         dadosIssueOperacional: {
           repositorio,
-          titulo: `🔴 [FALHA DE DEPLOY] ${nomeCheck} (${branch})`,
+          titulo: `🧪 [FALHA DE DEPLOY PRÉ-PROD] ${nomeCheck} (${branch})`,
           corpo: [
-            "### 🔴 Falha de Deploy (Check Run)",
+            "### 🧪 Falha de Deploy Pré-Prod (Check Run)",
             "",
             `- **Repositório:** \`${repositorio}\``,
             `- **Serviço / Check:** ${nomeCheck} (\`${branch}\`)`,
             `- **Commit:** ${commitMsg} (${autor})`,
             `- **Logs do Deploy:** ${urlDetalhes}`,
           ].join("\n"),
-          labels: ["origem:producao", "bug", "prioridade:p1-alta"],
+          labels: ["origem:teste", "bug", "prioridade:p2-media"],
         },
       };
     }
     return null;
   }
 
-  // 1c. Falha de Deploy externo via Commit Status (Vercel) -> incidentes_prod (prio 4)
+  // 1c. Falha de Deploy externo via Commit Status (Vercel) -> bugs_pre_prod (prio 2 silencioso)
   if (eventoGithub === "status") {
     const estado = String(payload?.state || "");
     const descricao = String(payload?.description || "");
@@ -2059,12 +2188,12 @@ async function classificarWebhookGithub(
       const autor = String(payload?.commit?.commit?.author?.name || "");
 
       return {
-        categoria: "incidentes_prod",
-        prioridadeNtfy: 4,
-        assuntoFallback: `[CONTINGÊNCIA ALERTA] 🔴 Falha de Deploy (${contexto}) em ${repositorio}`,
+        categoria: "bugs_pre_prod",
+        prioridadeNtfy: 2,
+        assuntoFallback: `[CONTINGÊNCIA ALERTA] 🧪 Falha de Deploy Pré-Prod (${contexto}) em ${repositorio}`,
         urlOrigem: urlAlvo,
         texto: [
-          `*🔴 [FALHA DE DEPLOY] (${contexto}) em ${repositorio} (\`${branchCritica}\`)*`,
+          `*🧪 [FALHA DE DEPLOY PRÉ-PROD] (${contexto}) em ${repositorio} (\`${branchCritica}\`)*`,
           `• *Repositório:* \`${repositorio}\``,
           `• *Provedor:* ${contexto} (\`${branchCritica}\`)`,
           `• *Detalhe:* ${descricao}`,
@@ -2073,9 +2202,9 @@ async function classificarWebhookGithub(
         ].join("\n"),
         dadosIssueOperacional: {
           repositorio,
-          titulo: `🔴 [FALHA DE DEPLOY] ${contexto} (${branchCritica})`,
+          titulo: `🧪 [FALHA DE DEPLOY PRÉ-PROD] ${contexto} (${branchCritica})`,
           corpo: [
-            `### 🔴 Falha de Deploy (${contexto})`,
+            `### 🧪 Falha de Deploy Pré-Prod (${contexto})`,
             "",
             `- **Repositório:** \`${repositorio}\``,
             `- **Provedor:** ${contexto} (\`${branchCritica}\`)`,
@@ -2083,7 +2212,7 @@ async function classificarWebhookGithub(
             `- **Commit:** ${commitMsg} (${autor})`,
             `- **Logs do Deploy:** ${urlAlvo}`,
           ].join("\n"),
-          labels: ["origem:producao", "bug", "prioridade:p1-alta"],
+          labels: ["origem:teste", "bug", "prioridade:p2-media"],
         },
       };
     }
@@ -3044,12 +3173,12 @@ export async function processarRequisicaoAlertas(
           repositorioEvento &&
           nomeWorkflow &&
           (ehBranchProducaoOuRelease(branch) ||
-            ehWorkflowCriticoArestaDb(repositorioEvento, nomeWorkflow, caminhoWorkflow, branch))
+            ehWorkflowCriticoProducao(repositorioEvento, nomeWorkflow, caminhoWorkflow, branch))
         ) {
           titulosParaFechar = [
-            `🔴 [FALHA DE CI/CD] ${nomeWorkflow} (${branch})`,
-            `🚨 [FALHA DE DEPLOY/CI] ${nomeWorkflow} (${branch})`,
             `🧪 [FALHA DE CI PRÉ-PROD] ${nomeWorkflow} (${branch})`,
+            `🚨 [FALHA DE DEPLOY/CI] ${nomeWorkflow} (${branch})`,
+            `🔴 [FALHA DE CI/CD] ${nomeWorkflow} (${branch})`,
             `🐛 [FALHA DE CI/CD] ${nomeWorkflow} (${branch})`,
           ];
           comentarioResolucao =
@@ -3070,6 +3199,7 @@ export async function processarRequisicaoAlertas(
           ehBranchProducaoOuRelease(branch)
         ) {
           titulosParaFechar = [
+            `🧪 [FALHA DE DEPLOY PRÉ-PROD] ${nomeCheck} (${branch})`,
             `🔴 [FALHA DE DEPLOY] ${nomeCheck} (${branch})`,
             `🐛 [FALHA DE DEPLOY] ${nomeCheck} (${branch})`,
           ];
@@ -3256,6 +3386,198 @@ export interface ContextoExecucaoAlertas {
 }
 
 /**
+ * Audita diariamente os 14 workflows recorrentes do ecossistema (*dead-man's switch*).
+ * Abre Issue operacional (reutilizando os títulos canônicos de auto-close) e dispara alerta
+ * no canal adequado (`incidentes_prod` para borda, `bugs_pre_prod` para pré-prod) caso algum
+ * workflow esteja desativado ou sem execução concluída dentro da janela máxima esperada.
+ */
+async function auditarWorkflowsRecorrentes(
+  env: AmbienteAlertas,
+): Promise<{ verificados: number; anomaliasDetectadas: number }> {
+  const clienteGithub = obterClienteGithubApp(env);
+  if (!clienteGithub?.obterStatusWorkflowRecorrente) {
+    return { verificados: 0, anomaliasDetectadas: 0 };
+  }
+
+  const agoraMs = env.agoraMsFn ? env.agoraMsFn() : Date.now();
+  let anomaliasDetectadas = 0;
+
+  for (const wf of CATALOGO_WORKFLOWS_RECORRENTES) {
+    const status = await clienteGithub.obterStatusWorkflowRecorrente({
+      clientId: env.ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID || "",
+      privateKey: env.ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY || "",
+      installationId: env.ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID || "",
+      repositorio: wf.repositorio,
+      arquivoWorkflow: wf.arquivoWorkflow,
+      branch: "main",
+      limite: 5,
+    });
+
+    if (!status.sucesso) {
+      await relatarErroSentry(
+        new Error(
+          `Falha ao consultar saúde do workflow recorrente ${wf.repositorio}/${wf.arquivoWorkflow}`,
+        ),
+        {
+          dsn: env.SENTRY_DSN,
+          servico: "aresta-alertas-worker",
+          nivel: "error",
+          tags: {
+            etapa: "vigia_workflows_recorrentes",
+            repositorio: wf.repositorio,
+            status_http: String(status.statusHttp),
+          },
+          extras: {
+            repositorio: wf.repositorio,
+            arquivoWorkflow: wf.arquivoWorkflow,
+            erro: status.erro,
+          },
+        },
+        env.relatorSentry ?? relatorSentryPadrao,
+      );
+      continue;
+    }
+
+    const avaliacao = avaliarSaudeWorkflowRecorrente(wf, status, agoraMs);
+    if (avaliacao.saudavel) {
+      continue;
+    }
+
+    anomaliasDetectadas += 1;
+    const caminhoWorkflow = `.github/workflows/${wf.arquivoWorkflow}`;
+    const ehCriticoProd = ehWorkflowCriticoProducao(
+      wf.repositorio,
+      wf.nomeWorkflow,
+      caminhoWorkflow,
+      "main",
+    );
+    const prefixoTitulo = ehCriticoProd
+      ? "🚨 [FALHA DE DEPLOY/CI]"
+      : "🧪 [FALHA DE CI PRÉ-PROD]";
+    const descricaoMotivo =
+      avaliacao.motivo === "workflow_desativado"
+        ? `Workflow fora do estado \`active\` (estado atual: \`${avaliacao.estadoWorkflow}\`)`
+        : avaliacao.motivo === "sem_execucao_recente"
+          ? "Nenhuma execução concluída encontrada na branch `main`"
+          : `Sem execução concluída há **${avaliacao.horasSemExecucao}h** (janela máxima: ${wf.janelaMaximaSemExecucaoHoras}h; última em \`${avaliacao.ultimaExecucaoIso}\`)`;
+    const urlWorkflow = `https://github.com/${wf.repositorio}/actions/workflows/${wf.arquivoWorkflow}`;
+
+    await despacharNotificacaoComFallback(
+      {
+        categoria: ehCriticoProd ? "incidentes_prod" : "bugs_pre_prod",
+        prioridadeNtfy: ehCriticoProd ? 5 : 2,
+        assuntoFallback: `[CONTINGÊNCIA ALERTA] ${prefixoTitulo} ${wf.nomeWorkflow} em ${wf.repositorio}`,
+        urlOrigem: avaliacao.urlUltimaExecucao || urlWorkflow,
+        texto: [
+          `*${prefixoTitulo} ${wf.repositorio}: ${wf.nomeWorkflow} (\`main\`)*`,
+          `• *Repositório:* \`${wf.repositorio}\``,
+          `• *Workflow:* ${wf.nomeWorkflow} (\`${wf.arquivoWorkflow}\`)`,
+          `• *Diagnóstico (Vigia Diário):* ${descricaoMotivo}`,
+          `• *Painel do Workflow:* ${urlWorkflow}`,
+        ].join("\n"),
+        dadosIssueOperacional: {
+          repositorio: wf.repositorio,
+          titulo: `${prefixoTitulo} ${wf.nomeWorkflow} (main)`,
+          corpo: [
+            `### ${prefixoTitulo} — Vigia de Workflows Recorrentes`,
+            "",
+            `- **Repositório:** \`${wf.repositorio}\``,
+            `- **Workflow:** ${wf.nomeWorkflow} (\`${wf.arquivoWorkflow}\`)`,
+            `- **Diagnóstico:** ${descricaoMotivo}`,
+            ...(avaliacao.urlUltimaExecucao
+              ? [`- **Última Execução:** ${avaliacao.urlUltimaExecucao}`]
+              : []),
+            `- **Painel do Workflow:** ${urlWorkflow}`,
+          ].join("\n"),
+          labels: ehCriticoProd
+            ? ["origem:producao", "emergencia", "prioridade:p0-critica"]
+            : ["origem:teste", "bug", "prioridade:p2-media"],
+        },
+      },
+      env,
+    );
+  }
+
+  return {
+    verificados: CATALOGO_WORKFLOWS_RECORRENTES.length,
+    anomaliasDetectadas,
+  };
+}
+
+/**
+ * Dispara deterministicamente via `workflow_dispatch` os workflows contínuos de 30 min
+ * (`CATALOGO_DISPAROS_WORKFLOWS_30M`), reportando qualquer falha ao Sentry sem derrubar o cron.
+ */
+export async function dispararWorkflowsAgendados30m(
+  env: AmbienteAlertas,
+): Promise<{ disparados: number; falhas: number }> {
+  const clienteGithub = obterClienteGithubApp(env);
+  if (!clienteGithub?.dispararWorkflowDispatch) {
+    return { disparados: 0, falhas: 0 };
+  }
+
+  let disparados = 0;
+  let falhas = 0;
+  for (const wf of CATALOGO_DISPAROS_WORKFLOWS_30M) {
+    const res = await clienteGithub.dispararWorkflowDispatch({
+      clientId: env.ARESTA_CLIMB_BOT_GITHUB_APP_CLIENT_ID || "",
+      privateKey: env.ARESTA_CLIMB_BOT_GITHUB_APP_PRIVATE_KEY || "",
+      installationId: env.ARESTA_CLIMB_BOT_GITHUB_APP_INSTALLATION_ID || "",
+      repositorio: wf.repositorio,
+      arquivoWorkflow: wf.arquivoWorkflow,
+      ref: wf.ref,
+    });
+    if (res.sucesso) {
+      disparados += 1;
+      continue;
+    }
+    falhas += 1;
+    await relatarErroSentry(
+      new Error(
+        `Falha ao disparar workflow_dispatch ${wf.repositorio}/${wf.arquivoWorkflow} (${wf.ref}): HTTP ${res.statusHttp}`,
+      ),
+      {
+        dsn: env.SENTRY_DSN,
+        servico: "aresta-alertas-worker",
+        nivel: "error",
+        fingerprint: ["disparo-workflow-30m-falha", wf.repositorio, wf.arquivoWorkflow],
+        tags: {
+          etapa: "disparo_workflows_30m",
+          repositorio: wf.repositorio,
+          status_http: String(res.statusHttp),
+        },
+        extras: {
+          repositorio: wf.repositorio,
+          arquivoWorkflow: wf.arquivoWorkflow,
+          ref: wf.ref,
+          erro: res.erro,
+        },
+      },
+      env.relatorSentry ?? relatorSentryPadrao,
+    );
+  }
+  return { disparados, falhas };
+}
+
+/**
+ * Resolve um slug dedicado do Sentry Crons para cada expressão cron do Worker,
+ * impedindo que agendamentos distintos (5 min, 30 min em `:07/:37` e diário `13:00 UTC`)
+ * sobrescrevam o `monitor_config.schedule` uns dos outros no mesmo monitor.
+ */
+export function resolverSlugMonitorSentryCron(
+  monitorSlugBase: string,
+  expressaoCron: string,
+): string {
+  if (expressaoCron === CRON_DISPARO_DATALAKE_30M) {
+    return `${monitorSlugBase}-disparo-datalake-30m`;
+  }
+  if (expressaoCron === CRON_VIGIA_WORKFLOWS_RECORRENTES) {
+    return `${monitorSlugBase}-vigia-workflows`;
+  }
+  return monitorSlugBase;
+}
+
+/**
  * Executa o gatilho agendado (`scheduled`) do Worker com monitoramento Sentry Crons
  * (`in_progress` -> `ok`/`error`) e reporte Fail-Fast de exceções não tratadas ao Sentry.
  */
@@ -3264,9 +3586,10 @@ export async function executarCronAlertas(
   controller?: { cron?: string },
 ): Promise<void> {
   const inicioMs = Date.now();
-  const monitorSlug = env.SENTRY_CRONS_MONITOR_SLUG?.trim() || "aresta-alertas-worker";
+  const monitorSlugBase = env.SENTRY_CRONS_MONITOR_SLUG?.trim() || "aresta-alertas-worker";
   const ambiente = env.SENTRY_ENVIRONMENT?.trim() || "producao";
   const expressaoCron = controller?.cron || "*/5 * * * *";
+  const monitorSlug = resolverSlugMonitorSentryCron(monitorSlugBase, expressaoCron);
   const checkInId = gerarIdCheckInSentry();
 
   await enviarCheckInSentryCrons(
@@ -3283,6 +3606,12 @@ export async function executarCronAlertas(
 
   try {
     await processarFilaRetentativas(env);
+    if (controller?.cron === CRON_DISPARO_DATALAKE_30M) {
+      await dispararWorkflowsAgendados30m(env);
+    }
+    if (controller?.cron === CRON_VIGIA_WORKFLOWS_RECORRENTES) {
+      await auditarWorkflowsRecorrentes(env);
+    }
     const duracaoSegundos = Math.max(0, Date.now() - inicioMs) / 1000;
     await enviarCheckInSentryCrons(
       {
@@ -3334,6 +3663,18 @@ export class CoordenadorAlertasDurableObject
   }
 }
 
+const ERRO_REDE_DO_TRANSITORIO_REGEX = /network connection lost/i;
+
+function ehErroTransitorioDurableObject(erro: unknown): boolean {
+  if (typeof erro === "object" && erro !== null && "retryable" in erro) {
+    if ((erro as { retryable?: unknown }).retryable === true) {
+      return true;
+    }
+  }
+  const msg = erro instanceof Error ? erro.message : String(erro);
+  return ERRO_REDE_DO_TRANSITORIO_REGEX.test(msg);
+}
+
 async function rotearOuProcessarRequisicaoAlertas(
   requisicao: Request,
   env: AmbienteAlertas,
@@ -3343,7 +3684,18 @@ async function rotearOuProcessarRequisicaoAlertas(
     const caminho = url.pathname.replace(/\/+$/, "") || "/";
 
     if (caminho === "/webhook/sentry" || caminho === "/webhook/github") {
-      const corpoBruto = await requisicao.text();
+      let corpoBruto: string;
+      try {
+        corpoBruto = await requisicao.text();
+      } catch (erroLeitura) {
+        const detalhe = erroLeitura instanceof Error
+          ? erroLeitura.message
+          : String(erroLeitura);
+        throw new Error(
+          `Falha ao ler corpo do webhook '${caminho}': ${detalhe}`,
+          { cause: erroLeitura },
+        );
+      }
 
       // Valida HMAC-SHA256 na borda antes de instanciar ou acordar qualquer Durable Object
       if (caminho === "/webhook/sentry") {
@@ -3391,19 +3743,43 @@ async function rotearOuProcessarRequisicaoAlertas(
         requisicao.headers,
         payload,
       );
-      const requisicaoEncaminhada = new Request(requisicao.url, {
-        method: requisicao.method,
-        headers: requisicao.headers,
-        body: corpoBruto,
-      });
+      const criarRequisicaoEncaminhada = () =>
+        new Request(requisicao.url, {
+          method: requisicao.method,
+          headers: requisicao.headers,
+          body: corpoBruto,
+        });
 
       if (chaveCoordenacao) {
-        const idDo = env.COORDENADOR_ALERTAS_DO.idFromName(chaveCoordenacao);
-        const stub = env.COORDENADOR_ALERTAS_DO.get(idDo);
-        return await stub.fetch(requisicaoEncaminhada);
+        const coordenadorDo = env.COORDENADOR_ALERTAS_DO;
+        const encaminharAoDo = async (): Promise<Response> => {
+          const idDo = coordenadorDo.idFromName(chaveCoordenacao);
+          const stub = coordenadorDo.get(idDo);
+          return await stub.fetch(criarRequisicaoEncaminhada());
+        };
+
+        try {
+          return await encaminharAoDo();
+        } catch (erroPrimeiraTentativa) {
+          if (!ehErroTransitorioDurableObject(erroPrimeiraTentativa)) {
+            throw erroPrimeiraTentativa;
+          }
+          // Desconexão transitória de Durable Object (ex.: eviction/migração): reobtém stub novo e retenta 1 vez (operação idempotente no DO).
+          try {
+            return await encaminharAoDo();
+          } catch (erroSegundaTentativa) {
+            const detalhe = erroSegundaTentativa instanceof Error
+              ? erroSegundaTentativa.message
+              : String(erroSegundaTentativa);
+            throw new Error(
+              `Falha ao encaminhar webhook '${caminho}' ao Durable Object '${chaveCoordenacao}' após 2 tentativas: ${detalhe}`,
+              { cause: erroSegundaTentativa },
+            );
+          }
+        }
       }
 
-      return await processarRequisicaoAlertas(requisicaoEncaminhada, env);
+      return await processarRequisicaoAlertas(criarRequisicaoEncaminhada(), env);
     }
   }
 

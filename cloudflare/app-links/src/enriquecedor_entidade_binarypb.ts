@@ -11,10 +11,16 @@ import {
   GrauVia_GrauVia,
   Grupo,
   Pico,
+  SecaoPaginas,
   Setor,
   TipoParede_TipoParede,
   ViaMultiplasEnfiadas_TipoViaMultiplasEnfiadas,
 } from "../../../aresta_api/proto/generated/ts/croqui.ts";
+import {
+  OrigemTraducaoPacote_Enum,
+  PacoteTraducaoCroqui,
+} from "../../../aresta_api/proto/generated/ts/traducao_croqui.ts";
+import { IdiomaOficialAresta } from "../../../aresta_api/openapi/generated/ts/idiomas_oficiais.ts";
 import {
   ResumoEntidadeLink,
   SubentidadeVitrine,
@@ -28,6 +34,13 @@ import {
   extrairPreviaMapaEscaladaVitrine,
   PreviaMapaEscaladaVitrine,
 } from "./extrator_previa_mapa_vitrine.ts";
+import {
+  idiomasBcp47Equivalentes,
+  inferirDirecaoTagBcp47,
+  obterDicionarioVitrine,
+  obterMetadadosIdiomaVitrine,
+  sanitizarTagBcp47Vitrine,
+} from "./i18n_vitrine.ts";
 
 export interface EquivalenciaGrauVia {
   br: string;
@@ -83,11 +96,41 @@ export interface FichaTecnicaEscaladaVitrine {
 
 export interface SecaoMarkdownExtraVitrine {
   titulo: string;
+  subtitulo?: string | null;
   html: string;
+  emIdiomaOriginal?: boolean;
+  tituloEmIdiomaOriginal?: boolean;
+  subtituloEmIdiomaOriginal?: boolean;
+}
+
+/** Estado de transparência editorial da tradução dos textos exibidos na página da entidade. */
+export interface TransparenciaTraducaoVitrine {
+  status: "nenhum" | "ia" | "desatualizada" | "original_fallback";
+  idiomaOriginal: string;
+  dirConteudoOriginal: "rtl" | "ltr";
+}
+
+/** Resultado da consulta prévia de disponibilidade de pacote de tradução em `Croqui`. */
+export type LocalizacaoTraducaoCroqui =
+  | { status: "mesmo_idioma"; idiomaOriginal: string }
+  | { status: "ausente"; idiomaOriginal: string }
+  | { status: "inconsistente"; locale: string; idiomaOriginal: string }
+  | {
+      status: "disponivel";
+      locale: string;
+      checksumSha256: string;
+      idiomaOriginal: string;
+    };
+
+/** Opções de localização e sobreposição de tradução para `extrairDetalhesEntidadeBinaryPb`. */
+export interface OpcoesExtracaoDetalhesVitrine {
+  idioma?: IdiomaOficialAresta;
+  pacoteTraducao?: PacoteTraducaoCroqui | null;
 }
 
 export interface DetalhesEntidadeVitrine {
   descricoesHtml: string[];
+  descricoesEmIdiomaOriginal?: boolean[];
   secoesExtras: SecaoMarkdownExtraVitrine[];
   textoResumoPlano: string | null;
   estatisticasModalidades: ItemEstatisticaModalidade[];
@@ -97,6 +140,7 @@ export interface DetalhesEntidadeVitrine {
   previaMapaEscalada?: PreviaMapaEscaladaVitrine;
   bannerMapaThumbnail?: BannerMapaThumbnailVitrine;
   viasIrmasSetor: SubentidadeVitrine[];
+  transparenciaTraducao?: TransparenciaTraducaoVitrine;
 }
 
 const GRAUS_VIA_INTEIROS: ReadonlyArray<[number, string, string | null, string | null]> = [
@@ -232,18 +276,6 @@ const MAPA_DURACAO = new Map<number, string>([
   [GrauDuracao_GrauDuracao.D7, "D7"],
 ]);
 
-const MAPA_PAREDE = new Map<number, string>([
-  [TipoParede_TipoParede.POSITIVO, "Positivo"],
-  [TipoParede_TipoParede.VERTICAL, "Vertical"],
-  [TipoParede_TipoParede.NEGATIVO, "Negativo"],
-]);
-
-const MAPA_TIPO_MULTIPLAS = new Map<number, string>([
-  [ViaMultiplasEnfiadas_TipoViaMultiplasEnfiadas.TODA_FIXA, "Toda fixa"],
-  [ViaMultiplasEnfiadas_TipoViaMultiplasEnfiadas.MISTA, "Mista (fixa e móvel)"],
-  [ViaMultiplasEnfiadas_TipoViaMultiplasEnfiadas.TODA_MOVEL, "Toda em móvel"],
-]);
-
 const PLACEHOLDERS_EXATOS = new Set([
   "sem nome",
   "via sem nome",
@@ -307,12 +339,16 @@ function formatarMarkdownInline(linhaBruta: string): string {
   // Código inline `...`
   html = html.replace(/`([^`]+)`/g, "<code>$1</code>");
 
-  // Links [texto](url) restritos a https://, http:// ou caminho relativo /
+  // Links [texto](url) restritos a https://, http:// ou caminho relativo simples (bloqueando // e /\)
   html = html.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_m, rotulo: string, urlEscapada: string) => {
     if (/^https?:\/\//i.test(urlEscapada)) {
       return `<a href="${urlEscapada}" target="_blank" rel="noopener noreferrer">${rotulo}</a>`;
     }
-    if (urlEscapada.startsWith("/")) {
+    if (
+      urlEscapada.startsWith("/") &&
+      !urlEscapada.startsWith("//") &&
+      !urlEscapada.startsWith("/\\")
+    ) {
       return `<a href="${urlEscapada}">${rotulo}</a>`;
     }
     return rotulo;
@@ -420,69 +456,129 @@ function extrairResumoPlano(textosMarkdown: string[]): string | null {
   return bruto.length <= 160 ? bruto : `${bruto.slice(0, 157).trimEnd()}...`;
 }
 
-/** Obtém a equivalência BR / Francesa / YDS para um valor do enum `GrauVia`. */
+/** Obtém a equivalência BR / Francesa / YDS para um valor do enum `GrauVia`, localizando `Projeto`. */
 export function obterEquivalenciaGrauVia(
-  grauEnum: number
+  grauEnum: number,
+  idioma: IdiomaOficialAresta = "pt"
 ): EquivalenciaGrauVia | null {
   if (grauEnum <= 0) {
     return null;
   }
-  return MAPA_GRAU_VIA.get(grauEnum) ?? null;
+  const base = MAPA_GRAU_VIA.get(grauEnum) ?? null;
+  if (!base) {
+    return null;
+  }
+  if (grauEnum === GrauVia_GrauVia.PROJETO && idioma !== "pt") {
+    return {
+      br: obterDicionarioVitrine(idioma).grauProjeto,
+      fr: base.fr,
+      yds: base.yds,
+    };
+  }
+  return base;
 }
 
-function extrairContadoresModalidades(pre?: {
-  total_esportivas: number;
-  total_moveis: number;
-  total_boulders: number;
-  total_multiplas_enfiadas: number;
-  total_highlines: number;
-}): ItemEstatisticaModalidade[] {
+function obterGrauBoulderLocalizado(
+  grauEnum: number,
+  idioma: IdiomaOficialAresta
+): string | null {
+  if (grauEnum === GrauBoulder_GrauBoulder.PROJETO) {
+    return obterDicionarioVitrine(idioma).grauProjeto;
+  }
+  return MAPA_GRAU_BOULDER.get(grauEnum) ?? null;
+}
+
+function obterParedeLocalizada(
+  paredeEnum: number,
+  idioma: IdiomaOficialAresta
+): string | null {
+  const dic = obterDicionarioVitrine(idioma);
+  if (paredeEnum === TipoParede_TipoParede.POSITIVO) return dic.paredePositivo;
+  if (paredeEnum === TipoParede_TipoParede.VERTICAL) return dic.paredeVertical;
+  if (paredeEnum === TipoParede_TipoParede.NEGATIVO) return dic.paredeNegativo;
+  return null;
+}
+
+function obterTipoMultiplasLocalizado(
+  tipoEnum: number,
+  idioma: IdiomaOficialAresta
+): string | null {
+  const dic = obterDicionarioVitrine(idioma);
+  if (tipoEnum === ViaMultiplasEnfiadas_TipoViaMultiplasEnfiadas.TODA_FIXA) {
+    return dic.protecaoTodaFixa;
+  }
+  if (tipoEnum === ViaMultiplasEnfiadas_TipoViaMultiplasEnfiadas.MISTA) {
+    return dic.protecaoMista;
+  }
+  if (tipoEnum === ViaMultiplasEnfiadas_TipoViaMultiplasEnfiadas.TODA_MOVEL) {
+    return dic.protecaoTodaMovel;
+  }
+  return null;
+}
+
+function extrairContadoresModalidades(
+  pre:
+    | {
+        total_esportivas: number;
+        total_moveis: number;
+        total_boulders: number;
+        total_multiplas_enfiadas: number;
+        total_highlines: number;
+      }
+    | undefined,
+  idioma: IdiomaOficialAresta
+): ItemEstatisticaModalidade[] {
   if (!pre) {
     return [];
   }
+  const dic = obterDicionarioVitrine(idioma);
   const pares: Array<[string, number]> = [
-    ["Esportivas", pre.total_esportivas],
-    ["Tradicional / Móvel", pre.total_moveis],
-    ["Boulders", pre.total_boulders],
-    ["Múltiplas enfiadas", pre.total_multiplas_enfiadas],
-    ["Highlines", pre.total_highlines],
+    [dic.contadorEsportivas, pre.total_esportivas],
+    [dic.contadorTradicionais, pre.total_moveis],
+    [dic.contadorBoulders, pre.total_boulders],
+    [dic.contadorMultiplas, pre.total_multiplas_enfiadas],
+    [dic.contadorHighlines, pre.total_highlines],
   ];
   return pares
     .filter(([, qtd]) => qtd > 0)
     .map(([rotulo, quantidade]) => ({ rotulo, quantidade }));
 }
 
-function resumirEscaladaIrma(esc: Escalada): SubentidadeVitrine | null {
+function resumirEscaladaIrma(
+  esc: Escalada,
+  idioma: IdiomaOficialAresta
+): SubentidadeVitrine | null {
   const uid = esc.uid.trim();
   if (!uid) return null;
 
+  const dic = obterDicionarioVitrine(idioma);
   let nome = "";
   let grau: string | null = null;
   let modalidade: string | null = null;
 
   if (esc.via_esportiva) {
     nome = esc.via_esportiva.nome.trim();
-    grau = obterEquivalenciaGrauVia(esc.via_esportiva.dificuldade)?.br ?? null;
-    modalidade = "Esportiva";
+    grau = obterEquivalenciaGrauVia(esc.via_esportiva.dificuldade, idioma)?.br ?? null;
+    modalidade = dic.modalidadeEsportiva;
   } else if (esc.via_movel) {
     nome = esc.via_movel.nome.trim();
-    grau = obterEquivalenciaGrauVia(esc.via_movel.dificuldade)?.br ?? null;
-    modalidade = "Tradicional";
+    grau = obterEquivalenciaGrauVia(esc.via_movel.dificuldade, idioma)?.br ?? null;
+    modalidade = dic.modalidadeTradicional;
   } else if (esc.boulder) {
     nome = esc.boulder.nome.trim();
-    grau = MAPA_GRAU_BOULDER.get(esc.boulder.dificuldade) ?? null;
-    modalidade = "Boulder";
+    grau = obterGrauBoulderLocalizado(esc.boulder.dificuldade, idioma);
+    modalidade = dic.modalidadeBoulder;
   } else if (esc.via_multiplas_enfiadas) {
     nome = esc.via_multiplas_enfiadas.nome.trim();
     const dif =
       esc.via_multiplas_enfiadas.dificuldade_maxima ||
       esc.via_multiplas_enfiadas.dificuldade_media;
-    grau = obterEquivalenciaGrauVia(dif)?.br ?? null;
-    modalidade = "Múltiplas enfiadas";
+    grau = obterEquivalenciaGrauVia(dif, idioma)?.br ?? null;
+    modalidade = dic.modalidadeMultiplas;
   } else if (esc.highline) {
     nome = esc.highline.nome.trim();
     grau = esc.highline.distancia > 0 ? `${esc.highline.distancia}m` : null;
-    modalidade = "Highline";
+    modalidade = dic.modalidadeHighline;
   }
 
   if (ehNomeEscaladaPlaceholder(nome)) {
@@ -498,61 +594,347 @@ function resumirEscaladaIrma(esc: Escalada): SubentidadeVitrine | null {
   };
 }
 
+/**
+ * Consulta `croqui.idioma_original`, `precomputados.idiomas_traducao_disponiveis` e
+ * `croqui.arquivos_externos` para decidir se há pacote `traducoes/<tag>.binarypb` pronto na CDN.
+ */
+export function localizarPacoteTraducaoCroqui(
+  croqui: Croqui,
+  idiomaAlvo: IdiomaOficialAresta
+): LocalizacaoTraducaoCroqui {
+  const idiomaOriginal = sanitizarTagBcp47Vitrine(croqui.idioma_original);
+  const tagAlvo = obterMetadadosIdiomaVitrine(idiomaAlvo).codigo_bcp47;
+  if (idiomasBcp47Equivalentes(tagAlvo, idiomaOriginal)) {
+    return { status: "mesmo_idioma", idiomaOriginal };
+  }
+
+  const disponiveis =
+    croqui.precomputados && croqui.precomputados.idiomas_traducao_disponiveis.length > 0
+      ? croqui.precomputados.idiomas_traducao_disponiveis
+      : (croqui.picos[0]?.precomputados?.idiomas_traducao_disponiveis ?? []);
+
+  const tagEncontrada = disponiveis.find((cand) =>
+    idiomasBcp47Equivalentes(tagAlvo, cand)
+  );
+  if (!tagEncontrada) {
+    return { status: "ausente", idiomaOriginal };
+  }
+
+  const caminhoEsperado = `traducoes/${tagEncontrada}.binarypb`;
+  const arq = croqui.arquivos_externos.find(
+    (item) => item.caminho.trim().replace(/^\/+/, "") === caminhoEsperado
+  );
+  const checksum = arq?.checksum_sha256.trim() ?? "";
+  if (!checksum) {
+    return { status: "inconsistente", locale: tagEncontrada, idiomaOriginal };
+  }
+
+  return {
+    status: "disponivel",
+    locale: tagEncontrada,
+    checksumSha256: checksum,
+    idiomaOriginal,
+  };
+}
+
+class RastreadorTraducaoEntidade {
+  private readonly idiomaOriginal: string;
+  private readonly mesmoIdioma: boolean;
+  private readonly origemGeral: number;
+  private readonly desatualizada: boolean;
+  private readonly camposPorChave = new Map<string, string>();
+  private totalCamposAutorais = 0;
+  private totalTraduzidos = 0;
+  private totalFallback = 0;
+
+  constructor(
+    croqui: Croqui,
+    idioma: IdiomaOficialAresta,
+    pacote?: PacoteTraducaoCroqui | null
+  ) {
+    this.idiomaOriginal = sanitizarTagBcp47Vitrine(
+      pacote?.idioma_original || croqui.idioma_original
+    );
+    const tagAlvo = obterMetadadosIdiomaVitrine(idioma).codigo_bcp47;
+    this.mesmoIdioma = idiomasBcp47Equivalentes(tagAlvo, this.idiomaOriginal);
+    this.origemGeral =
+      pacote?.precomputados?.origem_geral ?? OrigemTraducaoPacote_Enum.INDEFINIDO;
+    this.desatualizada = Boolean(
+      pacote?.precomputados?.contem_traducao_desatualizada
+    );
+
+    if (pacote && !this.mesmoIdioma) {
+      for (const [uid, entidade] of Object.entries(pacote.entidades)) {
+        for (const [campo, valor] of Object.entries(entidade.campos)) {
+          if (valor.trim()) {
+            this.camposPorChave.set(`${uid}::${campo}`, valor);
+          }
+        }
+      }
+    }
+  }
+
+  resolverComStatus(
+    uid: string,
+    campo: string,
+    textoOriginal: string
+  ): { texto: string; emIdiomaOriginal: boolean } {
+    if (!textoOriginal.trim() || this.mesmoIdioma) {
+      return { texto: textoOriginal, emIdiomaOriginal: false };
+    }
+    this.totalCamposAutorais++;
+    const traduzido = uid.trim()
+      ? this.camposPorChave.get(`${uid.trim()}::${campo}`)
+      : undefined;
+    if (traduzido) {
+      this.totalTraduzidos++;
+      return { texto: traduzido, emIdiomaOriginal: false };
+    }
+    this.totalFallback++;
+    return { texto: textoOriginal, emIdiomaOriginal: true };
+  }
+
+  resolver(uid: string, campo: string, textoOriginal: string): string {
+    return this.resolverComStatus(uid, campo, textoOriginal).texto;
+  }
+
+  get estaNoMesmoIdioma(): boolean {
+    return this.mesmoIdioma;
+  }
+
+  finalizarTransparencia(): TransparenciaTraducaoVitrine {
+    const dirConteudoOriginal = inferirDirecaoTagBcp47(this.idiomaOriginal);
+    if (this.mesmoIdioma || this.totalCamposAutorais === 0) {
+      return {
+        status: "nenhum",
+        idiomaOriginal: this.idiomaOriginal,
+        dirConteudoOriginal,
+      };
+    }
+    if (this.totalTraduzidos > 0) {
+      if (this.desatualizada) {
+        return {
+          status: "desatualizada",
+          idiomaOriginal: this.idiomaOriginal,
+          dirConteudoOriginal,
+        };
+      }
+      if (
+        this.origemGeral === OrigemTraducaoPacote_Enum.TOTALMENTE_IA ||
+        this.origemGeral === OrigemTraducaoPacote_Enum.MISTA_IA_E_HUMANA
+      ) {
+        return {
+          status: "ia",
+          idiomaOriginal: this.idiomaOriginal,
+          dirConteudoOriginal,
+        };
+      }
+      return {
+        status: "nenhum",
+        idiomaOriginal: this.idiomaOriginal,
+        dirConteudoOriginal,
+      };
+    }
+    return {
+      status: "original_fallback",
+      idiomaOriginal: this.idiomaOriginal,
+      dirConteudoOriginal,
+    };
+  }
+}
+
+function adicionarSecaoPaginasCroqui(
+  secoesExtras: SecaoMarkdownExtraVitrine[],
+  croquiUid: string,
+  chaveSecao: "regras" | "explorar" | "comunidade",
+  tituloBase: string,
+  secao: SecaoPaginas | undefined,
+  rastreador: RastreadorTraducaoEntidade
+): void {
+  if (!secao) return;
+  const mdBaseOriginal = secao.conteudo?.conteudo ?? "";
+  if (mdBaseOriginal.trim()) {
+    const resBase = rastreador.resolverComStatus(
+      croquiUid,
+      `paginas.${chaveSecao}.conteudo`,
+      mdBaseOriginal
+    );
+    const htmlBase = renderizarMarkdownSeguroHtml(resBase.texto);
+    if (htmlBase) {
+      secoesExtras.push({
+        titulo: tituloBase,
+        html: htmlBase,
+        ...(resBase.emIdiomaOriginal ? { emIdiomaOriginal: true } : {}),
+      });
+    }
+  }
+  for (const sub of secao.subpaginas) {
+    const mdSubOriginal = sub.conteudo?.conteudo ?? "";
+    const tituloOriginal = sub.titulo.trim();
+    if (!tituloOriginal || !mdSubOriginal.trim()) continue;
+    const resTitulo = rastreador.resolverComStatus(sub.uid, "titulo", tituloOriginal);
+    const subtituloOriginal = sub.subtitulo.trim();
+    const resSubtitulo = subtituloOriginal
+      ? rastreador.resolverComStatus(sub.uid, "subtitulo", subtituloOriginal)
+      : null;
+    const resMd = rastreador.resolverComStatus(sub.uid, "conteudo", mdSubOriginal);
+    const htmlSub = renderizarMarkdownSeguroHtml(resMd.texto);
+    if (htmlSub) {
+      secoesExtras.push({
+        titulo: resTitulo.texto,
+        subtitulo: resSubtitulo ? resSubtitulo.texto : null,
+        html: htmlSub,
+        ...(resMd.emIdiomaOriginal ? { emIdiomaOriginal: true } : {}),
+        ...(resTitulo.emIdiomaOriginal ? { tituloEmIdiomaOriginal: true } : {}),
+        ...(resSubtitulo?.emIdiomaOriginal ? { subtituloEmIdiomaOriginal: true } : {}),
+      });
+    }
+  }
+}
+
 function textoOuNulo(valor: string): string | null {
   const limpo = valor.trim();
   return limpo ? limpo : null;
+}
+
+function urlHttpSeguraOuNula(valor: string): string | null {
+  const limpo = valor.trim();
+  return /^https?:\/\//i.test(limpo) ? limpo : null;
 }
 
 function positivoOuNulo(valor: number): number | null {
   return valor > 0 ? valor : null;
 }
 
-function extrairDetalhesCroqui(croqui: Croqui): DetalhesEntidadeVitrine {
+function extrairDetalhesCroqui(
+  croqui: Croqui,
+  idioma: IdiomaOficialAresta,
+  rastreador: RastreadorTraducaoEntidade
+): DetalhesEntidadeVitrine {
+  const dic = obterDicionarioVitrine(idioma);
   const picoPrincipal: Pico | undefined = croqui.picos[0];
-  const textosBrutos: string[] = [];
-  if (croqui.descricao.trim()) textosBrutos.push(croqui.descricao.trim());
-  if (
-    picoPrincipal?.descricao.trim() &&
-    picoPrincipal.descricao.trim() !== croqui.descricao.trim()
-  ) {
-    textosBrutos.push(picoPrincipal.descricao.trim());
+  const blocosDescricao: Array<{ texto: string; emIdiomaOriginal: boolean }> = [];
+  const resumoOriginal = croqui.resumo.trim() || croqui.descricao.trim();
+  if (resumoOriginal) {
+    const resResumo = rastreador.resolverComStatus(
+      croqui.uid,
+      "resumo",
+      resumoOriginal
+    );
+    blocosDescricao.push(resResumo);
+  }
+  const descricaoPicoOriginal = picoPrincipal?.descricao.trim() ?? "";
+  if (descricaoPicoOriginal && descricaoPicoOriginal !== resumoOriginal) {
+    blocosDescricao.push(
+      croqui.resumo.trim()
+        ? {
+            texto: descricaoPicoOriginal,
+            emIdiomaOriginal: !rastreador.estaNoMesmoIdioma,
+          }
+        : rastreador.resolverComStatus(croqui.uid, "resumo", descricaoPicoOriginal)
+    );
   }
 
   const secoesExtras: SecaoMarkdownExtraVitrine[] = [];
-  for (const botao of croqui.botoes) {
-    const mdBotao = botao.destino?.secao_textual?.conteudo ?? "";
-    const htmlBotao = renderizarMarkdownSeguroHtml(mdBotao);
-    if (botao.texto.trim() && htmlBotao) {
-      secoesExtras.push({ titulo: botao.texto.trim(), html: htmlBotao });
+  if (croqui.paginas) {
+    adicionarSecaoPaginasCroqui(
+      secoesExtras,
+      croqui.uid,
+      "regras",
+      dic.secaoRegrasTitulo,
+      croqui.paginas.regras,
+      rastreador
+    );
+    adicionarSecaoPaginasCroqui(
+      secoesExtras,
+      croqui.uid,
+      "explorar",
+      dic.secaoExplorarTitulo,
+      croqui.paginas.explorar,
+      rastreador
+    );
+    adicionarSecaoPaginasCroqui(
+      secoesExtras,
+      croqui.uid,
+      "comunidade",
+      dic.secaoComunidadeTitulo,
+      croqui.paginas.comunidade,
+      rastreador
+    );
+  }
+  if (secoesExtras.length === 0) {
+    for (const botao of croqui.botoes) {
+      const mdBotaoOriginal = botao.destino?.secao_textual?.conteudo ?? "";
+      if (botao.texto.trim() && mdBotaoOriginal.trim()) {
+        const resTituloBotao = rastreador.resolverComStatus(
+          botao.uid,
+          "titulo",
+          botao.texto.trim()
+        );
+        const resMdBotao = rastreador.resolverComStatus(
+          botao.uid,
+          "conteudo",
+          mdBotaoOriginal
+        );
+        const htmlBotao = renderizarMarkdownSeguroHtml(resMdBotao.texto);
+        if (htmlBotao) {
+          secoesExtras.push({
+            titulo: resTituloBotao.texto,
+            html: htmlBotao,
+            ...(resMdBotao.emIdiomaOriginal ? { emIdiomaOriginal: true } : {}),
+            ...(resTituloBotao.emIdiomaOriginal ? { tituloEmIdiomaOriginal: true } : {}),
+          });
+        }
+      }
     }
   }
 
   const creditos = croqui.creditos.map((c) => c.trim()).filter(Boolean);
-  const patrocinadores: PatrocinadorVitrine[] = (picoPrincipal?.patrocinadores ?? [])
+  const listaPatrocinadores =
+    croqui.patrocinadores.length > 0
+      ? croqui.patrocinadores
+      : (picoPrincipal?.patrocinadores ?? []);
+  const patrocinadores: PatrocinadorVitrine[] = listaPatrocinadores
     .filter((p) => p.nome.trim().length > 0)
-    .map((p) => ({
-      nome: p.nome.trim(),
-      mensagem: textoOuNulo(p.mensagem),
-      urlLink: textoOuNulo(p.url_link),
-    }));
+    .map((p) => {
+      const msgOrig = textoOuNulo(p.mensagem);
+      return {
+        nome: p.nome.trim(),
+        mensagem: msgOrig ? rastreador.resolver(p.uid, "mensagem", msgOrig) : null,
+        urlLink: urlHttpSeguraOuNula(p.url_link),
+      };
+    });
 
-  const nomeAssociacao = picoPrincipal
-    ? textoOuNulo(picoPrincipal.nome_associacao)
-    : null;
-  const urlFiliacaoAssociacao = picoPrincipal
-    ? textoOuNulo(picoPrincipal.url_filiacao_associacao)
-    : null;
+  const nomeAssociacao =
+    textoOuNulo(croqui.nome_associacao) ??
+    (picoPrincipal ? textoOuNulo(picoPrincipal.nome_associacao) : null);
+  const urlFiliacaoAssociacao =
+    urlHttpSeguraOuNula(croqui.url_filiacao_associacao) ??
+    (picoPrincipal ? urlHttpSeguraOuNula(picoPrincipal.url_filiacao_associacao) : null);
 
   const possuiInstitucional =
     creditos.length > 0 || Boolean(nomeAssociacao) || patrocinadores.length > 0;
 
-  const bannerMapaThumbnail = extrairBannerMapaThumbnailPico(croqui) ?? undefined;
+  const preModalidades = croqui.precomputados ?? picoPrincipal?.precomputados;
+  const bannerMapaThumbnail =
+    extrairBannerMapaThumbnailPico(croqui, idioma) ?? undefined;
+
+  const descricoesHtml: string[] = [];
+  const descricoesEmIdiomaOriginal: boolean[] = [];
+  for (const bloco of blocosDescricao) {
+    const html = renderizarMarkdownSeguroHtml(bloco.texto);
+    if (html) {
+      descricoesHtml.push(html);
+      descricoesEmIdiomaOriginal.push(bloco.emIdiomaOriginal);
+    }
+  }
 
   return {
-    descricoesHtml: textosBrutos.map(renderizarMarkdownSeguroHtml).filter(Boolean),
+    descricoesHtml,
+    descricoesEmIdiomaOriginal,
     secoesExtras,
-    textoResumoPlano: extrairResumoPlano(textosBrutos),
-    estatisticasModalidades: extrairContadoresModalidades(picoPrincipal?.precomputados),
+    textoResumoPlano: extrairResumoPlano(blocosDescricao.map((b) => b.texto)),
+    estatisticasModalidades: extrairContadoresModalidades(preModalidades, idioma),
     institucionalPico: possuiInstitucional
       ? {
           creditos,
@@ -563,30 +945,42 @@ function extrairDetalhesCroqui(croqui: Croqui): DetalhesEntidadeVitrine {
       : undefined,
     bannerMapaThumbnail,
     viasIrmasSetor: [],
+    transparenciaTraducao: rastreador.finalizarTransparencia(),
   };
 }
 
 function extrairDetalhesGrupo(
   croqui: Croqui,
-  grupo: Grupo
+  grupo: Grupo,
+  idioma: IdiomaOficialAresta,
+  rastreador: RastreadorTraducaoEntidade
 ): DetalhesEntidadeVitrine {
-  const html = renderizarMarkdownSeguroHtml(grupo.descricao);
+  const resDesc = rastreador.resolverComStatus(grupo.uid, "descricao", grupo.descricao);
+  const html = renderizarMarkdownSeguroHtml(resDesc.texto);
   return {
     descricoesHtml: html ? [html] : [],
+    descricoesEmIdiomaOriginal: html ? [resDesc.emIdiomaOriginal] : [],
     secoesExtras: [],
-    textoResumoPlano: extrairResumoPlano([grupo.descricao]),
-    estatisticasModalidades: extrairContadoresModalidades(grupo.precomputados),
+    textoResumoPlano: extrairResumoPlano([resDesc.texto]),
+    estatisticasModalidades: extrairContadoresModalidades(
+      grupo.precomputados,
+      idioma
+    ),
     bannerMapaThumbnail:
-      extrairBannerMapaThumbnailGrupo(croqui, grupo) ?? undefined,
+      extrairBannerMapaThumbnailGrupo(croqui, grupo, idioma) ?? undefined,
     viasIrmasSetor: [],
+    transparenciaTraducao: rastreador.finalizarTransparencia(),
   };
 }
 
 function extrairDetalhesSetor(
   croqui: Croqui,
-  setor: Setor
+  setor: Setor,
+  idioma: IdiomaOficialAresta,
+  rastreador: RastreadorTraducaoEntidade
 ): DetalhesEntidadeVitrine {
-  const html = renderizarMarkdownSeguroHtml(setor.descricao);
+  const resDesc = rastreador.resolverComStatus(setor.uid, "descricao", setor.descricao);
+  const html = renderizarMarkdownSeguroHtml(resDesc.texto);
   const possuiLogistica =
     setor.sinal_de_celular ||
     setor.amigavel_a_criancas ||
@@ -594,9 +988,13 @@ function extrairDetalhesSetor(
 
   return {
     descricoesHtml: html ? [html] : [],
+    descricoesEmIdiomaOriginal: html ? [resDesc.emIdiomaOriginal] : [],
     secoesExtras: [],
-    textoResumoPlano: extrairResumoPlano([setor.descricao]),
-    estatisticasModalidades: extrairContadoresModalidades(setor.precomputados),
+    textoResumoPlano: extrairResumoPlano([resDesc.texto]),
+    estatisticasModalidades: extrairContadoresModalidades(
+      setor.precomputados,
+      idioma
+    ),
     logisticaSetor: possuiLogistica
       ? {
           sinalDeCelular: setor.sinal_de_celular,
@@ -605,31 +1003,43 @@ function extrairDetalhesSetor(
         }
       : undefined,
     bannerMapaThumbnail:
-      extrairBannerMapaThumbnailSetor(croqui, setor) ?? undefined,
+      extrairBannerMapaThumbnailSetor(croqui, setor, idioma) ?? undefined,
     viasIrmasSetor: [],
+    transparenciaTraducao: rastreador.finalizarTransparencia(),
   };
 }
 
 function extrairDetalhesEscalada(
-  ctxMapa: ContextoExtracaoPreviaEscalada
+  ctxMapa: ContextoExtracaoPreviaEscalada,
+  idioma: IdiomaOficialAresta,
+  rastreador: RastreadorTraducaoEntidade
 ): DetalhesEntidadeVitrine {
+  const dic = obterDicionarioVitrine(idioma);
   const esc = ctxMapa.escalada;
   const setorPai = ctxMapa.setorPai;
-  let descricaoPrincipal = "";
+  let resDescricaoPrincipal: { texto: string; emIdiomaOriginal: boolean } = {
+    texto: "",
+    emIdiomaOriginal: false,
+  };
   const secoesExtras: SecaoMarkdownExtraVitrine[] = [];
   let ficha: FichaTecnicaEscaladaVitrine;
 
   if (esc.via_esportiva) {
     const v = esc.via_esportiva;
-    descricaoPrincipal = v.descricao;
+    resDescricaoPrincipal = rastreador.resolverComStatus(
+      esc.uid,
+      "descricao",
+      v.descricao
+    );
+    const ancoragemOrig = textoOuNulo(v.tipo_ancoragem);
     ficha = {
       destaque: v.destaque,
-      equivalenciaGrau: obterEquivalenciaGrauVia(v.dificuldade),
+      equivalenciaGrau: obterEquivalenciaGrauVia(v.dificuldade, idioma),
       grauBoulder: null,
       grauArtificial: MAPA_GRAU_ARTIFICIAL.get(v.dificuldade_artificial) ?? null,
       exposicao: MAPA_EXPOSICAO.get(v.exposicao) ?? null,
       duracao: null,
-      tipoParede: MAPA_PAREDE.get(v.tipo_parede) ?? null,
+      tipoParede: obterParedeLocalizada(v.tipo_parede, idioma),
       extensaoMetros: positivoOuNulo(v.extensao),
       alturaMetros: null,
       numeroEnfiadas: null,
@@ -637,7 +1047,9 @@ function extrairDetalhesEscalada(
       estiloProtecaoMultiplas: null,
       protecoesIntermediarias: positivoOuNulo(v.quantidade_protecoes_intermediarias),
       protecoesParada: positivoOuNulo(v.quantidade_protecoes_parada),
-      tipoAncoragem: textoOuNulo(v.tipo_ancoragem),
+      tipoAncoragem: ancoragemOrig
+        ? rastreador.resolver(esc.uid, "tipo_ancoragem", ancoragemOrig)
+        : null,
       equipamentoMovel: null,
       conquistadores: v.conquistadores.map((c) => c.trim()).filter(Boolean),
       dataAbertura: textoOuNulo(v.data_abertura),
@@ -645,15 +1057,21 @@ function extrairDetalhesEscalada(
     };
   } else if (esc.via_movel) {
     const v = esc.via_movel;
-    descricaoPrincipal = v.descricao;
+    resDescricaoPrincipal = rastreador.resolverComStatus(
+      esc.uid,
+      "descricao",
+      v.descricao
+    );
+    const ancoragemOrig = textoOuNulo(v.tipo_ancoragem);
+    const moveisOrig = textoOuNulo(v.protecoes_moveis);
     ficha = {
       destaque: v.destaque,
-      equivalenciaGrau: obterEquivalenciaGrauVia(v.dificuldade),
+      equivalenciaGrau: obterEquivalenciaGrauVia(v.dificuldade, idioma),
       grauBoulder: null,
       grauArtificial: MAPA_GRAU_ARTIFICIAL.get(v.dificuldade_artificial) ?? null,
       exposicao: MAPA_EXPOSICAO.get(v.exposicao) ?? null,
       duracao: null,
-      tipoParede: MAPA_PAREDE.get(v.tipo_parede) ?? null,
+      tipoParede: obterParedeLocalizada(v.tipo_parede, idioma),
       extensaoMetros: positivoOuNulo(v.extensao),
       alturaMetros: null,
       numeroEnfiadas: null,
@@ -661,23 +1079,31 @@ function extrairDetalhesEscalada(
       estiloProtecaoMultiplas: null,
       protecoesIntermediarias: positivoOuNulo(v.quantidade_protecoes_intermediarias),
       protecoesParada: positivoOuNulo(v.quantidade_protecoes_parada),
-      tipoAncoragem: textoOuNulo(v.tipo_ancoragem),
-      equipamentoMovel: textoOuNulo(v.protecoes_moveis),
+      tipoAncoragem: ancoragemOrig
+        ? rastreador.resolver(esc.uid, "tipo_ancoragem", ancoragemOrig)
+        : null,
+      equipamentoMovel: moveisOrig
+        ? rastreador.resolver(esc.uid, "protecoes_moveis", moveisOrig)
+        : null,
       conquistadores: v.conquistadores.map((c) => c.trim()).filter(Boolean),
       dataAbertura: textoOuNulo(v.data_abertura),
       dataManutencao: textoOuNulo(v.data_manutencao),
     };
   } else if (esc.boulder) {
     const b = esc.boulder;
-    descricaoPrincipal = b.descricao;
+    resDescricaoPrincipal = rastreador.resolverComStatus(
+      esc.uid,
+      "descricao",
+      b.descricao
+    );
     ficha = {
       destaque: b.destaque,
       equivalenciaGrau: null,
-      grauBoulder: MAPA_GRAU_BOULDER.get(b.dificuldade) ?? null,
+      grauBoulder: obterGrauBoulderLocalizado(b.dificuldade, idioma),
       grauArtificial: null,
       exposicao: null,
       duracao: null,
-      tipoParede: MAPA_PAREDE.get(b.tipo_parede) ?? null,
+      tipoParede: obterParedeLocalizada(b.tipo_parede, idioma),
       extensaoMetros: null,
       alturaMetros: null,
       numeroEnfiadas: null,
@@ -693,11 +1119,16 @@ function extrairDetalhesEscalada(
     };
   } else if (esc.via_multiplas_enfiadas) {
     const m = esc.via_multiplas_enfiadas;
-    descricaoPrincipal = m.descricao;
+    resDescricaoPrincipal = rastreador.resolverComStatus(
+      esc.uid,
+      "descricao",
+      m.descricao
+    );
     const difPrincipal = m.dificuldade_maxima || m.dificuldade_media;
+    const equipOrig = textoOuNulo(m.equipamento_recomendado);
     ficha = {
       destaque: m.destaque,
-      equivalenciaGrau: obterEquivalenciaGrauVia(difPrincipal),
+      equivalenciaGrau: obterEquivalenciaGrauVia(difPrincipal, idioma),
       grauBoulder: null,
       grauArtificial: MAPA_GRAU_ARTIFICIAL.get(m.dificuldade_artificial) ?? null,
       exposicao: MAPA_EXPOSICAO.get(m.exposicao) ?? null,
@@ -707,26 +1138,52 @@ function extrairDetalhesEscalada(
       alturaMetros: null,
       numeroEnfiadas: positivoOuNulo(m.numero_enfiadas),
       comprimentoMaiorEnfiadaMetros: positivoOuNulo(m.comprimento_maior_enfiada),
-      estiloProtecaoMultiplas:
-        MAPA_TIPO_MULTIPLAS.get(m.tipo_via_multiplas_enfiadas) ?? null,
+      estiloProtecaoMultiplas: obterTipoMultiplasLocalizado(
+        m.tipo_via_multiplas_enfiadas,
+        idioma
+      ),
       protecoesIntermediarias: positivoOuNulo(m.quantidade_costuras_intermediarias),
       protecoesParada: positivoOuNulo(m.quantidade_equipamentos_parada),
       tipoAncoragem: null,
-      equipamentoMovel: textoOuNulo(m.equipamento_recomendado),
+      equipamentoMovel: equipOrig
+        ? rastreador.resolver(esc.uid, "equipamento_recomendado", equipOrig)
+        : null,
       conquistadores: m.conquistadores.map((c) => c.trim()).filter(Boolean),
       dataAbertura: textoOuNulo(m.data_abertura),
       dataManutencao: textoOuNulo(m.data_manutencao),
     };
   } else {
     const h = esc.highline!;
-    descricaoPrincipal = h.descricao;
-    const htmlAcesso = renderizarMarkdownSeguroHtml(h.descricao_acesso);
+    resDescricaoPrincipal = rastreador.resolverComStatus(
+      esc.uid,
+      "descricao",
+      h.descricao
+    );
+    const resAcesso = rastreador.resolverComStatus(
+      esc.uid,
+      "descricao_acesso",
+      h.descricao_acesso
+    );
+    const htmlAcesso = renderizarMarkdownSeguroHtml(resAcesso.texto);
     if (htmlAcesso) {
-      secoesExtras.push({ titulo: "Acesso ao Highline", html: htmlAcesso });
+      secoesExtras.push({
+        titulo: dic.highlineAcessoTitulo,
+        html: htmlAcesso,
+        ...(resAcesso.emIdiomaOriginal ? { emIdiomaOriginal: true } : {}),
+      });
     }
-    const htmlAncoragem = renderizarMarkdownSeguroHtml(h.descricao_ancoragem);
+    const resAncoragem = rastreador.resolverComStatus(
+      esc.uid,
+      "descricao_ancoragem",
+      h.descricao_ancoragem
+    );
+    const htmlAncoragem = renderizarMarkdownSeguroHtml(resAncoragem.texto);
     if (htmlAncoragem) {
-      secoesExtras.push({ titulo: "Ancoragem", html: htmlAncoragem });
+      secoesExtras.push({
+        titulo: dic.highlineAncoragemTitulo,
+        html: htmlAncoragem,
+        ...(resAncoragem.emIdiomaOriginal ? { emIdiomaOriginal: true } : {}),
+      });
     }
     ficha = {
       destaque: h.destaque,
@@ -754,26 +1211,38 @@ function extrairDetalhesEscalada(
   const viasIrmasSetor: SubentidadeVitrine[] = [];
   for (const candidata of setorPai.escaladas) {
     if (candidata.uid === esc.uid) continue;
-    const resumo = resumirEscaladaIrma(candidata);
+    const resumo = resumirEscaladaIrma(candidata, idioma);
     if (resumo) {
       viasIrmasSetor.push(resumo);
     }
   }
 
-  const htmlDesc = renderizarMarkdownSeguroHtml(descricaoPrincipal);
+  const previaMapaEscalada =
+    extrairPreviaMapaEscaladaVitrine({
+      ...ctxMapa,
+      idioma,
+      resolverTextoPoi: (poiUid, textoOriginal) =>
+        rastreador.resolver(poiUid, "texto_visivel", textoOriginal),
+    }) ?? undefined;
+
+  const htmlDesc = renderizarMarkdownSeguroHtml(resDescricaoPrincipal.texto);
   return {
     descricoesHtml: htmlDesc ? [htmlDesc] : [],
+    descricoesEmIdiomaOriginal: htmlDesc
+      ? [resDescricaoPrincipal.emIdiomaOriginal]
+      : [],
     secoesExtras,
-    textoResumoPlano: extrairResumoPlano([descricaoPrincipal]),
+    textoResumoPlano: extrairResumoPlano([resDescricaoPrincipal.texto]),
     estatisticasModalidades: [],
     fichaTecnicaEscalada: ficha,
-    previaMapaEscalada: extrairPreviaMapaEscaladaVitrine(ctxMapa) ?? undefined,
+    previaMapaEscalada,
     viasIrmasSetor,
+    transparenciaTraducao: rastreador.finalizarTransparencia(),
   };
 }
 
 interface ContextoSetorHierarquia {
-  pico: Pico;
+  pico: Pico | null;
   grupo: Grupo | null;
   setor: Setor;
 }
@@ -784,8 +1253,11 @@ function listarHierarquiaCroqui(croqui: Croqui): {
 } {
   const grupos: Grupo[] = [];
   const setores: ContextoSetorHierarquia[] = [];
-  for (const pico of croqui.picos) {
-    for (const item of pico.setores_ou_grupos) {
+  const adicionarItens = (
+    itens: Croqui["setores_ou_grupos"],
+    pico: Pico | null
+  ): void => {
+    for (const item of itens) {
       if (item.setor?.conteudo) {
         setores.push({ pico, grupo: null, setor: item.setor.conteudo });
       } else if (item.grupo?.conteudo) {
@@ -798,33 +1270,54 @@ function listarHierarquiaCroqui(croqui: Croqui): {
         }
       }
     }
+  };
+
+  if (croqui.setores_ou_grupos.length > 0) {
+    adicionarItens(croqui.setores_ou_grupos, croqui.picos[0] ?? null);
+  } else {
+    for (const pico of croqui.picos) {
+      adicionarItens(pico.setores_ou_grupos, pico);
+    }
   }
   return { grupos, setores };
 }
 
 /**
  * Localiza uma entidade (`croqui`, `grupo`, `setor` ou `escalada`) pelo `uid` dentro do
- * pacote `Croqui` decodificado e extrai todos os metadados editoriais e técnicos para SSR.
+ * pacote `Croqui` decodificado e extrai todos os metadados editoriais e técnicos para SSR,
+ * aplicando localização de enums e overlay opcional de `PacoteTraducaoCroqui`.
  */
 export function extrairDetalhesEntidadeBinaryPb(
   croqui: Croqui,
   tipo: ResumoEntidadeLink["tipo"],
-  uid: string
+  uid: string,
+  opcoes: OpcoesExtracaoDetalhesVitrine = {}
 ): DetalhesEntidadeVitrine | null {
+  const idioma = opcoes.idioma ?? "pt";
+  const rastreador = new RastreadorTraducaoEntidade(
+    croqui,
+    idioma,
+    opcoes.pacoteTraducao
+  );
+
   if (tipo === "croqui") {
-    return croqui.uid === uid ? extrairDetalhesCroqui(croqui) : null;
+    return croqui.uid === uid
+      ? extrairDetalhesCroqui(croqui, idioma, rastreador)
+      : null;
   }
 
   const { grupos, setores } = listarHierarquiaCroqui(croqui);
 
   if (tipo === "grupo") {
     const grupo = grupos.find((g) => g.uid === uid);
-    return grupo ? extrairDetalhesGrupo(croqui, grupo) : null;
+    return grupo ? extrairDetalhesGrupo(croqui, grupo, idioma, rastreador) : null;
   }
 
   if (tipo === "setor") {
     const ctxSetor = setores.find((s) => s.setor.uid === uid);
-    return ctxSetor ? extrairDetalhesSetor(croqui, ctxSetor.setor) : null;
+    return ctxSetor
+      ? extrairDetalhesSetor(croqui, ctxSetor.setor, idioma, rastreador)
+      : null;
   }
 
   for (const ctxSetor of setores) {
@@ -837,13 +1330,17 @@ export function extrairDetalhesEntidadeBinaryPb(
         esc.via_multiplas_enfiadas ||
         esc.highline)
     ) {
-      return extrairDetalhesEscalada({
-        croqui,
-        picoPai: ctxSetor.pico,
-        grupoPai: ctxSetor.grupo,
-        setorPai: ctxSetor.setor,
-        escalada: esc,
-      });
+      return extrairDetalhesEscalada(
+        {
+          croqui,
+          picoPai: ctxSetor.pico,
+          grupoPai: ctxSetor.grupo,
+          setorPai: ctxSetor.setor,
+          escalada: esc,
+        },
+        idioma,
+        rastreador
+      );
     }
   }
   return null;

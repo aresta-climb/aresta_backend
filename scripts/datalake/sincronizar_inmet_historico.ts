@@ -57,6 +57,7 @@ export interface ResumoSincronizacaoInmet {
   anosConsultados: number[];
   anosBaixados: number[];
   anosInalterados: number[];
+  anosPendentesPublicacao: number[];
 }
 
 /** Retorna `[ano - 1, ano]` em janeiro/fevereiro UTC e `[ano]` nos demais meses. */
@@ -64,6 +65,25 @@ export function anosAlvoSincronizacaoInmet(agora: Date): number[] {
   const ano = agora.getUTCFullYear();
   const mesUtc = agora.getUTCMonth() + 1;
   return mesUtc === 1 || mesUtc === 2 ? [ano - 1, ano] : [ano];
+}
+
+/**
+ * Retorna `true` exclusivamente quando um `HTTP 404` ocorre para o arquivo do ano civil
+ * recém-iniciado (`ano === agora.getUTCFullYear()`) durante janeiro ou fevereiro UTC e esse
+ * ano ainda nunca foi publicado anteriormente no portal INMET (evita alarme falso na virada
+ * de ano sem mascarar remoção de arquivos já publicados nem falhas a partir de março).
+ */
+export function ehAnoNovoAindaNaoPublicadoInmet(
+  ano: number,
+  agora: Date,
+  jaSincronizadoAntes: boolean,
+): boolean {
+  const mesUtc = agora.getUTCMonth() + 1;
+  return (
+    ano === agora.getUTCFullYear() &&
+    (mesUtc === 1 || mesUtc === 2) &&
+    !jaSincronizadoAntes
+  );
 }
 
 /**
@@ -138,6 +158,7 @@ export async function sincronizarHistoricoInmet(
   const anosConsultados = anosAlvoSincronizacaoInmet(agora);
   const anosBaixados: number[] = [];
   const anosInalterados: number[] = [];
+  const anosPendentesPublicacao: number[] = [];
 
   let anoEmProcessamento: number | undefined;
   try {
@@ -156,7 +177,19 @@ export async function sincronizarHistoricoInmet(
         signal: AbortSignal.timeout(timeoutMs),
       });
       await respHead.body?.cancel();
+      const anterior = estado.inmet_por_ano[String(ano)];
       if (respHead.status !== 200) {
+        if (
+          respHead.status === 404 &&
+          ehAnoNovoAindaNaoPublicadoInmet(
+            ano,
+            agora,
+            Boolean(anterior?.drive_file_id),
+          )
+        ) {
+          anosPendentesPublicacao.push(ano);
+          continue;
+        }
         throw new Error(
           `HEAD INMET (${urlZip}) falhou: HTTP ${respHead.status}.`,
         );
@@ -175,7 +208,6 @@ export async function sincronizarHistoricoInmet(
         );
       }
 
-      const anterior = estado.inmet_por_ano[String(ano)];
       const inalterado = Boolean(
         anterior &&
           anterior.drive_file_id &&
@@ -202,7 +234,7 @@ export async function sincronizarHistoricoInmet(
       }
       const lengthGet =
         extrairContentLength(respGet.headers.get("content-length")) ??
-        contentLength;
+          contentLength;
       const bytesZip = new Uint8Array(await respGet.arrayBuffer());
       validarIntegridadeZip(bytesZip, lengthGet);
 
@@ -245,7 +277,12 @@ export async function sincronizarHistoricoInmet(
       anosBaixados.push(ano);
     }
 
-    return { anosConsultados, anosBaixados, anosInalterados };
+    return {
+      anosConsultados,
+      anosBaixados,
+      anosInalterados,
+      anosPendentesPublicacao,
+    };
   } catch (erro) {
     await relatarErroSentry(
       erro,

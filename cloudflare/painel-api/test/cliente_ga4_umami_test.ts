@@ -305,12 +305,29 @@ Deno.test("cliente_ga4_umami: Panorama divide batchRunReports em lotes <= 5, apl
         ),
       );
     }
-    if (url.includes("type=url")) {
+    if (url.includes("/api/websites/site-cc/stats")) {
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            pageviews: 180,
+            visitors: 110,
+            visits: 130,
+            bounces: 35,
+            totaltime: 1900,
+          }),
+          { status: 200 },
+        ),
+      );
+    }
+    if (url.includes("type=path")) {
       return Promise.resolve(
         new Response(JSON.stringify([{ x: "/", y: 300 }, { x: "/croquis", y: 200 }]), {
           status: 200,
         }),
       );
+    }
+    if (url.includes("type=url")) {
+      return Promise.resolve(new Response("Bad Request", { status: 400 }));
     }
     if (url.includes("type=country")) {
       return Promise.resolve(new Response(JSON.stringify([{ x: "BR", y: 450 }]), { status: 200 }));
@@ -323,6 +340,7 @@ Deno.test("cliente_ga4_umami: Panorama divide batchRunReports em lotes <= 5, apl
     propertyIdGa4: "540204745",
     oauthFallback: { clientId: "cid", clientSecret: "sec", refreshToken: "rtok" },
     umamiWebsiteId: "site-1",
+    umamiWebsiteIdArestaCc: "site-cc",
     umamiApiToken: "umami-tok",
     obterMapaNomesCroquis: () => Promise.resolve(new Map([["br_mg_cipo", "Serra do Cipó"]])),
     cache,
@@ -343,6 +361,7 @@ Deno.test("cliente_ga4_umami: Panorama divide batchRunReports em lotes <= 5, apl
   assertEquals(res.latencia_por_tier, []);
   assertEquals(res.fonte_ga4_indisponivel, null);
   assertEquals(res.umami_erro, null);
+  assertEquals(res.umami_aresta_cc_erro, null);
   assertEquals(res.escaladores_ativos.valor_atual, 150);
   assertEquals(res.escaladores_ativos.variacao_pct, 50);
   // 200/2 (0.7.3) + 50 (0.7.4) = 150 atual; 100/2 = 50 anterior -> +200%
@@ -365,6 +384,8 @@ Deno.test("cliente_ga4_umami: Panorama divide batchRunReports em lotes <= 5, apl
   assertEquals(res.aberturas_online_vs_offline[0].chave, "online");
   assertEquals(res.umami_web?.pageviews, 500);
   assertEquals(res.umami_web?.paginas_principais[0].chave, "/");
+  assertEquals(res.umami_aresta_cc?.pageviews, 180);
+  assertEquals(urlsChamadas.some((u) => u.includes("/api/websites/site-cc/stats")), true);
 
   // Segunda chamada idêntica deve vir do cache (nenhuma chamada de rede extra)
   const totalUrlsAntes = urlsChamadas.length;
@@ -439,6 +460,7 @@ Deno.test("cliente_ga4_umami: nao cacheia resposta quando Umami ou GA4 falham e 
     serviceAccountJson: "{json-invalido}",
     oauthFallback: { clientId: "cid", clientSecret: "sec", refreshToken: "rtok" },
     umamiWebsiteId: "site-1",
+    umamiWebsiteIdArestaCc: "site-cc",
     umamiApiToken: "tok",
     cache,
     provedorToken: new ProvedorTokenGoogle({ fetchFn: fetchMock }),
@@ -455,6 +477,8 @@ Deno.test("cliente_ga4_umami: nao cacheia resposta quando Umami ou GA4 falham e 
   });
   assertEquals(r1.umami_web, null);
   assertEquals(r1.umami_erro !== null, true);
+  assertEquals(r1.umami_aresta_cc, null);
+  assertEquals(r1.umami_aresta_cc_erro !== null, true);
   assertEquals(r1.latencia_pendente_cadastro_ga4, false);
   assertEquals(r1.latencia_por_tier[0].media_ms, 150);
   // Reportou contingência OAuth + erro do Umami ao Sentry

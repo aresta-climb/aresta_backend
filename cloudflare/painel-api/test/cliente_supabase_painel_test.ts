@@ -88,6 +88,11 @@ Deno.test("cliente_supabase_painel: RPCs RBAC, traducao de erros 409/404/400, li
           new Response(JSON.stringify({ message: "USUARIO_JA_POSSUI_CONTA_ATIVA" }), { status: 400 }),
         );
       }
+      if (corpo.p_email === "protegido@arestaclimb.com") {
+        return Promise.resolve(
+          new Response(JSON.stringify({ message: "ADMIN_PROTEGIDO" }), { status: 400 }),
+        );
+      }
       if (corpo.p_email === "invalido") {
         return Promise.resolve(
           new Response(JSON.stringify({ message: "EMAIL_INVALIDO" }), { status: 400 }),
@@ -101,6 +106,7 @@ Deno.test("cliente_supabase_painel: RPCs RBAC, traducao de erros 409/404/400, li
             user_id: null,
             papel: corpo.p_papel,
             ativo: true,
+            protegido: false,
             croquis_permitidos: corpo.p_croquis_permitidos,
             criado_em: "2026-12-26T00:00:00Z",
             atualizado_em: "2026-12-26T00:00:00Z",
@@ -110,6 +116,11 @@ Deno.test("cliente_supabase_painel: RPCs RBAC, traducao de erros 409/404/400, li
       );
     }
     if (url.endsWith("/rest/v1/rpc/revogar_conta_painel")) {
+      if (corpo.p_conta_id === "c-protegida") {
+        return Promise.resolve(
+          new Response(JSON.stringify({ message: "ADMIN_PROTEGIDO" }), { status: 400 }),
+        );
+      }
       if (corpo.p_conta_id === "c-inexistente") {
         return Promise.resolve(
           new Response(JSON.stringify({ message: "CONTA_NAO_ENCONTRADA" }), { status: 400 }),
@@ -127,6 +138,7 @@ Deno.test("cliente_supabase_painel: RPCs RBAC, traducao de erros 409/404/400, li
       );
     }
     if (url.includes("/rest/v1/papeis_painel?")) {
+      assertEquals(url.includes("protegido"), true);
       return Promise.resolve(
         new Response(
           JSON.stringify([
@@ -136,6 +148,7 @@ Deno.test("cliente_supabase_painel: RPCs RBAC, traducao de erros 409/404/400, li
               user_id: "u-1",
               papel: "autor_croqui",
               ativo: true,
+              protegido: false,
               criado_em: "2026-12-25T00:00:00Z",
               atualizado_em: "2026-12-25T00:00:00Z",
             },
@@ -232,6 +245,25 @@ Deno.test("cliente_supabase_painel: RPCs RBAC, traducao de erros 409/404/400, li
   assertEquals(errConflito409.statusHttp, 409);
   assertEquals(errConflito409.codigo, "USUARIO_JA_POSSUI_CONTA_ATIVA");
 
+  const errProtegidoSalvar = await assertRejects(
+    () =>
+      cliente.salvarContaPainel("u-1", {
+        email: "protegido@arestaclimb.com",
+        papel: "dev",
+        croquis_permitidos: [],
+      }),
+    ErroDominioPainel,
+  );
+  assertEquals(errProtegidoSalvar.statusHttp, 409);
+  assertEquals(errProtegidoSalvar.codigo, "ADMIN_PROTEGIDO");
+
+  const errProtegidoRevogar = await assertRejects(
+    () => cliente.revogarContaPainel("u-1", "c-protegida"),
+    ErroDominioPainel,
+  );
+  assertEquals(errProtegidoRevogar.statusHttp, 409);
+  assertEquals(errProtegidoRevogar.codigo, "ADMIN_PROTEGIDO");
+
   const err400 = await assertRejects(
     () =>
       cliente.salvarContaPainel("u-1", {
@@ -254,6 +286,7 @@ Deno.test("cliente_supabase_painel: RPCs RBAC, traducao de erros 409/404/400, li
 
   const listagem = await cliente.listarContasEAuditoria();
   assertEquals(listagem.contas[0].croquis_permitidos, ["br_mg_cipo"]);
+  assertEquals(listagem.contas[0].protegido, false);
   assertEquals(listagem.auditoria_recente.length, 1);
 
   const snap = await cliente.obterSnapshotSaudeBanco();
@@ -279,6 +312,7 @@ Deno.test("cliente_supabase_painel: RPCs RBAC, traducao de erros 409/404/400, li
                 user_id: null,
                 papel: "dev",
                 ativo: true,
+                protegido: false,
                 criado_em: "2026-12-26T00:00:00Z",
                 atualizado_em: "2026-12-26T00:00:00Z",
               },
@@ -317,6 +351,7 @@ Deno.test("cliente_supabase_painel: RPCs RBAC, traducao de erros 409/404/400, li
                 user_id: null,
                 papel: "dev",
                 ativo: true,
+                protegido: false,
                 criado_em: "2026-12-26T00:00:00Z",
                 atualizado_em: "2026-12-26T00:00:00Z",
               },
@@ -346,11 +381,6 @@ Deno.test("cliente_supabase_painel: RPCs RBAC, traducao de erros 409/404/400, li
               ultima_atualizacao_por_fonte: { cemaden: "2026-12-26T00:00:00Z" },
               ultimo_quadro_pardig_utc: "2026-12-26T00:00:00Z",
               saude_fontes: {},
-              cache_estado_tempo_real: {
-                mes_cota_bigquery_utc: "2026-12",
-                bytes_cobrados_bigquery_mes: 1024,
-                ultimo_init_weathernext_utc: "2026-12-26T00:00:00Z",
-              },
               atualizado_em: "2026-12-26T00:03:00Z",
             },
           ]),
@@ -362,14 +392,10 @@ Deno.test("cliente_supabase_painel: RPCs RBAC, traducao de erros 409/404/400, li
   const estadoClima = await clienteEstadoClima.obterEstadoOrquestradorClima();
   assertEquals(
     urlEstadoClima.endsWith(
-      "/rest/v1/estado_orquestrador_clima?chave=eq.principal&select=ultima_atualizacao_por_fonte,ultimo_quadro_pardig_utc,saude_fontes,cache_estado_tempo_real,atualizado_em&limit=1",
+      "/rest/v1/estado_orquestrador_clima?chave=eq.principal&select=ultima_atualizacao_por_fonte,ultimo_quadro_pardig_utc,saude_fontes,atualizado_em&limit=1",
     ),
     true,
   );
   assertEquals(estadoClima?.atualizado_em, "2026-12-26T00:03:00Z");
   assertEquals(estadoClima?.ultimo_quadro_pardig_utc, "2026-12-26T00:00:00Z");
-  assertEquals(
-    estadoClima?.cache_estado_tempo_real.ultimo_init_weathernext_utc,
-    "2026-12-26T00:00:00Z",
-  );
 });

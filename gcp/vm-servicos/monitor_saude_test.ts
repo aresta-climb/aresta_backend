@@ -9,6 +9,7 @@ import {
   analisarMemoriaProcMeminfo,
   analisarRespostaHttpBruta,
   analisarSaidaDf,
+  ATRASO_RETRY_DOCKER_API_PADRAO_MS,
   avaliarContainersDocker,
   avaliarSaudeVm,
   carregarConfiguracaoMonitorEnv,
@@ -25,7 +26,9 @@ import {
   INTERVALO_BATIMENTO_PERSISTENCIA_MS,
   LIMITE_IDADE_INDICE_DINAMICO_PADRAO_MIN,
   LIMITE_LOAD_5M_PADRAO,
+  MAX_TENTATIVAS_DOCKER_API_PADRAO,
   type MetricasVm,
+  TIMEOUT_DOCKER_API_PADRAO_MS,
   URL_DOCKER_API_PADRAO,
   URL_INDICE_DINAMICO_PADRAO,
 } from "./monitor_saude.ts";
@@ -812,13 +815,93 @@ Deno.test("monitor_saude: consulta containers via HTTP somente leitura no docker
   assertEquals(sinalRecebido instanceof AbortSignal, true);
   assertEquals(containers.length, 2);
 
+  let chamadas403 = 0;
   await assertRejects(
     () =>
       consultarContainersViaHttp("http://docker-socket-proxy:2375", {
-        fetchFn: () => Promise.resolve(new Response("Forbidden", { status: 403 })),
+        atrasoRetryMs: 0,
+        fetchFn: () => {
+          chamadas403++;
+          return Promise.resolve(new Response("Forbidden", { status: 403 }));
+        },
       }),
     Error,
     "HTTP 403",
+  );
+  assertEquals(chamadas403, 1);
+
+  // Timeout padrão elevado para 15 s + 1 retry curto em falhas transitórias (timeout/rede/5xx) com erro enriquecido (Issues #50/#142)
+  assertEquals(TIMEOUT_DOCKER_API_PADRAO_MS, 15_000);
+  assertEquals(MAX_TENTATIVAS_DOCKER_API_PADRAO, 2);
+  assertEquals(ATRASO_RETRY_DOCKER_API_PADRAO_MS, 1_000);
+
+  let chamadasTimeout = 0;
+  const containersAposRetryTimeout = await consultarContainersViaHttp(
+    "http://docker-socket-proxy:2375",
+    {
+      atrasoRetryMs: 0,
+      fetchFn: () => {
+        chamadasTimeout++;
+        if (chamadasTimeout === 1) {
+          return Promise.reject(new DOMException("Signal timed out.", "TimeoutError"));
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify([{ Names: ["/ntfy"], State: "running", Status: "Up 4 days" }]),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      },
+    },
+  );
+  assertEquals(chamadasTimeout, 2);
+  assertEquals(containersAposRetryTimeout.length, 1);
+
+  let chamadas503 = 0;
+  const containersAposRetry503 = await consultarContainersViaHttp(
+    "http://docker-socket-proxy:2375",
+    {
+      atrasoRetryMs: 0,
+      fetchFn: () => {
+        chamadas503++;
+        if (chamadas503 === 1) {
+          return Promise.resolve(new Response("Service Unavailable", { status: 503 }));
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify([{ Names: ["/ntfy"], State: "running", Status: "Up 4 days" }]),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      },
+    },
+  );
+  assertEquals(chamadas503, 2);
+  assertEquals(containersAposRetry503.length, 1);
+
+  let chamadasEsgotadas = 0;
+  await assertRejects(
+    () =>
+      consultarContainersViaHttp("http://docker-socket-proxy:2375", {
+        atrasoRetryMs: 0,
+        fetchFn: () => {
+          chamadasEsgotadas++;
+          return Promise.reject(new DOMException("Signal timed out.", "TimeoutError"));
+        },
+      }),
+    Error,
+    "http://docker-socket-proxy:2375/containers/json?all=1, timeout=15000ms, tentativa=2/2): Signal timed out.",
+  );
+  assertEquals(chamadasEsgotadas, 2);
+
+  await assertRejects(
+    () =>
+      consultarContainersViaHttp("http://docker-socket-proxy:2375", {
+        maxTentativas: 1,
+        fetchFn: () => Promise.reject("conexao reiniciada"),
+      }),
+    Error,
+    "conexao reiniciada",
   );
 });
 
@@ -862,6 +945,7 @@ Deno.test("monitor_saude: coletarMetricasHostVm classifica falhas por coletor co
       () =>
         coletarMetricasHostVm(cfgBase, {
           executarDf: dfOk,
+          atrasoRetryDockerMs: 0,
           fetchDockerApi: () =>
             Promise.reject(new TypeError("dns error: Temporary failure in name resolution")),
           fetchPipeline: pipelineOk,

@@ -285,6 +285,156 @@ Deno.test("smoke_rbac_painel_docker: valida RLS, trigger pós-exclusão, carênc
   );
   assertEquals(resRevogarPreCadastro.status, 200);
 
+  // 3b. Admin fundador protegido (`protegido = true`): vincula no primeiro login, mas bloqueia
+  // revogação, rebaixamento, desativação de `protegido` e DELETE direto mesmo com outro admin ativo
+  const adminProtegidoAuth = await criarUsuarioAuth({
+    supabaseUrl,
+    chavePublicavel,
+    chaveSecreta,
+    email: `admin-protegido-${sufixo}@arestaclimb.test`,
+    senha: `SenhaForte!${sufixo}9`,
+    emailConfirmado: true,
+  });
+  const resCriarProtegido = await chamarRpc(
+    supabaseUrl,
+    chaveSecreta,
+    chaveSecreta,
+    "salvar_conta_painel",
+    {
+      p_ator_user_id: admin1.id,
+      p_email: adminProtegidoAuth.email,
+      p_papel: "admin",
+      p_croquis_permitidos: [],
+      p_ativo: true,
+    },
+  );
+  assertEquals(resCriarProtegido.status, 200);
+  const contaProtegida = resCriarProtegido.corpo as { id: string; protegido: boolean };
+  assertEquals(contaProtegida.protegido, false);
+
+  const resMarcarProtegido = await fetch(
+    `${supabaseUrl}/rest/v1/papeis_painel?id=eq.${contaProtegida.id}`,
+    {
+      method: "PATCH",
+      headers: {
+        apikey: chaveSecreta,
+        Authorization: `Bearer ${chaveSecreta}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ protegido: true }),
+    },
+  );
+  await resMarcarProtegido.body?.cancel();
+  assert(
+    resMarcarProtegido.status === 200 || resMarcarProtegido.status === 204,
+    `Falha ao marcar admin como protegido (${resMarcarProtegido.status})`,
+  );
+
+  // Primeiro login confirmado de admin protegido pré-cadastrado DEVE vincular user_id normalmente
+  const sessaoProtegido = await chamarRpc(
+    supabaseUrl,
+    chaveSecreta,
+    chaveSecreta,
+    "resolver_sessao_painel",
+    {
+      p_user_id: adminProtegidoAuth.id,
+      p_email: adminProtegidoAuth.email,
+      p_email_confirmado: true,
+    },
+  );
+  assertEquals(sessaoProtegido.status, 200);
+  assertEquals((sessaoProtegido.corpo as { autorizado: boolean; papel: string }).autorizado, true);
+  assertEquals((sessaoProtegido.corpo as { papel: string }).papel, "admin");
+
+  // Mesmo havendo 2 admins ativos vinculados (admin1 + adminProtegido), revogar/rebaixar/deletar falha com ADMIN_PROTEGIDO
+  const resRevogarProtegido = await chamarRpc(
+    supabaseUrl,
+    chaveSecreta,
+    chaveSecreta,
+    "revogar_conta_painel",
+    {
+      p_ator_user_id: admin1.id,
+      p_conta_id: contaProtegida.id,
+    },
+  );
+  assertEquals(resRevogarProtegido.status, 400);
+  assert(
+    JSON.stringify(resRevogarProtegido.corpo).includes("ADMIN_PROTEGIDO"),
+    `Esperado ADMIN_PROTEGIDO em revogar_conta_painel, recebido: ${JSON.stringify(resRevogarProtegido.corpo)}`,
+  );
+
+  const resRebaixarProtegido = await chamarRpc(
+    supabaseUrl,
+    chaveSecreta,
+    chaveSecreta,
+    "salvar_conta_painel",
+    {
+      p_ator_user_id: admin1.id,
+      p_email: adminProtegidoAuth.email,
+      p_papel: "dev",
+      p_croquis_permitidos: [],
+      p_ativo: true,
+    },
+  );
+  assertEquals(resRebaixarProtegido.status, 400);
+  assert(
+    JSON.stringify(resRebaixarProtegido.corpo).includes("ADMIN_PROTEGIDO"),
+    `Esperado ADMIN_PROTEGIDO em salvar_conta_painel, recebido: ${JSON.stringify(resRebaixarProtegido.corpo)}`,
+  );
+
+  const resDesproteger = await fetch(
+    `${supabaseUrl}/rest/v1/papeis_painel?id=eq.${contaProtegida.id}`,
+    {
+      method: "PATCH",
+      headers: {
+        apikey: chaveSecreta,
+        Authorization: `Bearer ${chaveSecreta}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ protegido: false }),
+    },
+  );
+  const textoDesproteger = await resDesproteger.text();
+  assertEquals(resDesproteger.status, 400);
+  assert(
+    textoDesproteger.includes("ADMIN_PROTEGIDO"),
+    `Esperado ADMIN_PROTEGIDO ao remover flag protegido, recebido: ${textoDesproteger}`,
+  );
+
+  const resDeleteProtegido = await fetch(
+    `${supabaseUrl}/rest/v1/papeis_painel?id=eq.${contaProtegida.id}`,
+    {
+      method: "DELETE",
+      headers: {
+        apikey: chaveSecreta,
+        Authorization: `Bearer ${chaveSecreta}`,
+      },
+    },
+  );
+  const textoDeleteProtegido = await resDeleteProtegido.text();
+  assertEquals(resDeleteProtegido.status, 400);
+  assert(
+    textoDeleteProtegido.includes("ADMIN_PROTEGIDO"),
+    `Esperado ADMIN_PROTEGIDO em DELETE direto, recebido: ${textoDeleteProtegido}`,
+  );
+
+  // Salvar mantendo papel admin e ativo=true retorna protegido=true normalmente
+  const resSalvarProtegidoOk = await chamarRpc(
+    supabaseUrl,
+    chaveSecreta,
+    chaveSecreta,
+    "salvar_conta_painel",
+    {
+      p_ator_user_id: admin1.id,
+      p_email: adminProtegidoAuth.email,
+      p_papel: "admin",
+      p_croquis_permitidos: [],
+      p_ativo: true,
+    },
+  );
+  assertEquals(resSalvarProtegidoOk.status, 200);
+  assertEquals((resSalvarProtegidoOk.corpo as { protegido: boolean }).protegido, true);
+
   // 4. Revogação + novo pré-cadastro com novo e-mail para o mesmo user_id (sem colisão 23505)
   const resDev1 = await chamarRpc(
     supabaseUrl,

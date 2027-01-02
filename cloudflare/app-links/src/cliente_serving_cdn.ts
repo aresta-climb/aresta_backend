@@ -9,6 +9,11 @@ import {
   Indice,
   decodificarIndice,
 } from "../../../aresta_api/proto/generated/ts/indice.ts";
+import {
+  PacoteTraducaoCroqui,
+  decodificarPacoteTraducaoCroqui,
+} from "../../../aresta_api/proto/generated/ts/traducao_croqui.ts";
+import { idiomasBcp47Equivalentes } from "./i18n_vitrine.ts";
 
 /** Interface mínima do cache programático do Cloudflare Workers (`ctx.cache`). */
 export interface CacheWorkersPurga {
@@ -41,7 +46,43 @@ export interface ResultadoPacoteCroquiServing {
 export interface ClienteServingCdn {
   obterSnapshotIndice(): Promise<SnapshotIndiceServing>;
   obterPacoteCroqui(idSlug: string): Promise<ResultadoPacoteCroquiServing>;
+  obterPacoteTraducaoCroqui(
+    idSlug: string,
+    locale: string,
+    checksumSha256: string,
+    croquiUidEsperado?: string
+  ): Promise<PacoteTraducaoCroqui>;
   obterThumbnail(idSlug: string, metodo: string): Promise<RespostaThumbnailOg>;
+}
+
+/**
+ * Valida invariantes pós-decodificação de `PacoteTraducaoCroqui` (Fail-Fast):
+ * rejeita payload vazio, idioma divergente do solicitado ou `croqui_uid` incompatível.
+ */
+export function validarPacoteTraducaoDecodificado(
+  bytes: Uint8Array,
+  localeSolicitado: string,
+  croquiUidEsperado?: string
+): PacoteTraducaoCroqui {
+  if (bytes.byteLength === 0) {
+    throw new Error(
+      `Pacote de tradução ${localeSolicitado} vazio (0 bytes) retornado pela CDN`
+    );
+  }
+  const pacote = decodificarPacoteTraducaoCroqui(bytes);
+  const idiomaPacote = pacote.idioma.trim();
+  if (!idiomaPacote || !idiomasBcp47Equivalentes(idiomaPacote, localeSolicitado)) {
+    throw new Error(
+      `Pacote de tradução inválido: idioma '${idiomaPacote || "(vazio)"}' diverge do solicitado '${localeSolicitado}'`
+    );
+  }
+  const uidEsperado = croquiUidEsperado?.trim() ?? "";
+  if (uidEsperado && pacote.croqui_uid.trim() !== uidEsperado) {
+    throw new Error(
+      `Pacote de tradução inválido: croqui_uid '${pacote.croqui_uid.trim() || "(vazio)"}' diverge do esperado '${uidEsperado}'`
+    );
+  }
+  return pacote;
 }
 
 export const URL_BASE_SERVING_CDN_V4 = "https://serving.arestaclimb.com/v4";
@@ -80,9 +121,16 @@ function criarOpcoesFetchCdn(
 export class ClienteServingCdnHttp implements ClienteServingCdn {
   constructor(private readonly fetchFn: typeof fetch = globalThis.fetch) {}
 
+  private executarFetch(
+    url: string,
+    opcoes: RequestInit
+  ): Promise<Response> {
+    return this.fetchFn.call(globalThis, url, opcoes);
+  }
+
   private async carregarIndice(): Promise<Indice | null> {
     const url = `${URL_BASE_SERVING_CDN_V4}/indice.binarypb`;
-    const resposta = await this.fetchFn(
+    const resposta = await this.executarFetch(
       url,
       criarOpcoesFetchCdn("GET", TTL_CDN_SETE_DIAS_SEGUNDOS)
     );
@@ -149,7 +197,7 @@ export class ClienteServingCdnHttp implements ClienteServingCdn {
       : TTL_CDN_SETE_DIAS_SEGUNDOS;
 
     const url = `${URL_BASE_SERVING_CDN_V4}/${caminhoRelativo}${sufixoVersao}`;
-    const resposta = await this.fetchFn(url, criarOpcoesFetchCdn("GET", ttlCdn));
+    const resposta = await this.executarFetch(url, criarOpcoesFetchCdn("GET", ttlCdn));
     if (resposta.status === 404) {
       return { croqui: null, checksumThumbnailCurto };
     }
@@ -163,6 +211,36 @@ export class ClienteServingCdnHttp implements ClienteServingCdn {
       croqui: decodificarCroqui(new Uint8Array(await resposta.arrayBuffer())),
       checksumThumbnailCurto,
     };
+  }
+
+  async obterPacoteTraducaoCroqui(
+    idSlug: string,
+    locale: string,
+    checksumSha256: string,
+    croquiUidEsperado?: string
+  ): Promise<PacoteTraducaoCroqui> {
+    const slugLimpo = idSlug.trim();
+    const localeLimpo = locale.trim();
+    const checksumLimpo = checksumSha256.trim();
+    if (!slugLimpo || !localeLimpo || !checksumLimpo) {
+      throw new Error(
+        "Parâmetros inválidos ao buscar pacote de tradução de croqui na CDN"
+      );
+    }
+
+    const url = `${URL_BASE_SERVING_CDN_V4}/${encodeURIComponent(slugLimpo)}/traducoes/${encodeURIComponent(localeLimpo)}.binarypb?v=${encodeURIComponent(checksumLimpo)}`;
+    const resposta = await this.executarFetch(
+      url,
+      criarOpcoesFetchCdn("GET", TTL_CDN_UM_ANO_IMUTAVEL_SEGUNDOS)
+    );
+    if (!resposta.ok) {
+      throw new Error(
+        `Falha HTTP ${resposta.status} ao buscar traducoes/${localeLimpo}.binarypb de ${slugLimpo} na CDN`
+      );
+    }
+
+    const bytes = new Uint8Array(await resposta.arrayBuffer());
+    return validarPacoteTraducaoDecodificado(bytes, localeLimpo, croquiUidEsperado);
   }
 
   async obterThumbnail(
@@ -180,7 +258,7 @@ export class ClienteServingCdnHttp implements ClienteServingCdn {
       : TTL_CDN_SETE_DIAS_SEGUNDOS;
 
     const url = `${URL_BASE_SERVING_CDN_V4}/thumbnails/${encodeURIComponent(idSlug)}.webp${sufixoVersao}`;
-    const resposta = await this.fetchFn(url, criarOpcoesFetchCdn(metodo, ttlCdn));
+    const resposta = await this.executarFetch(url, criarOpcoesFetchCdn(metodo, ttlCdn));
 
     return {
       status: resposta.status,

@@ -52,7 +52,6 @@ export class ClienteSupabasePainelFake implements InterfaceClienteSupabasePainel
   public estadoOrquestradorClima: EstadoOrquestradorClimaPainel | null = {
     ultima_atualizacao_por_fonte: {},
     saude_fontes: {},
-    cache_estado_tempo_real: {},
     atualizado_em: "2026-12-26T00:00:00Z",
   };
 
@@ -65,6 +64,17 @@ export class ClienteSupabasePainelFake implements InterfaceClienteSupabasePainel
       this.usuariosEmCarencia.add(userId);
     } else {
       this.usuariosEmCarencia.delete(userId);
+    }
+  }
+
+  /** Marca ou desmarca uma conta como administradora protegida no fake em memória. */
+  public marcarContaProtegida(email: string, protegido = true): void {
+    const emailNorm = email.trim().toLowerCase();
+    const conta = [...this.contasPorId.values()].find(
+      (c) => c.email_normalizado === emailNorm,
+    );
+    if (conta) {
+      conta.protegido = protegido;
     }
   }
 
@@ -198,6 +208,16 @@ export class ClienteSupabasePainelFake implements InterfaceClienteSupabasePainel
     const agoraIso = new Date().toISOString();
 
     if (existente) {
+      if (existente.protegido && (req.papel !== "admin" || !ativo)) {
+        return Promise.reject(
+          new ErroDominioPainel(
+            "ADMIN_PROTEGIDO",
+            409,
+            "Operação bloqueada: administrador protegido não pode ser removido, desativado ou rebaixado.",
+          ),
+        );
+      }
+
       if (
         existente.papel === "admin" &&
         existente.ativo &&
@@ -268,6 +288,7 @@ export class ClienteSupabasePainelFake implements InterfaceClienteSupabasePainel
       jaVinculado: false,
       papel: req.papel,
       ativo,
+      protegido: false,
       croquis_permitidos: croquis,
       criado_em: agoraIso,
       atualizado_em: agoraIso,
@@ -291,6 +312,16 @@ export class ClienteSupabasePainelFake implements InterfaceClienteSupabasePainel
     if (!conta) {
       return Promise.reject(
         new ErroDominioPainel("CONTA_NAO_ENCONTRADA", 404, "Conta não encontrada."),
+      );
+    }
+
+    if (conta.protegido) {
+      return Promise.reject(
+        new ErroDominioPainel(
+          "ADMIN_PROTEGIDO",
+          409,
+          "Operação bloqueada: administrador protegido não pode ser removido, desativado ou rebaixado.",
+        ),
       );
     }
 

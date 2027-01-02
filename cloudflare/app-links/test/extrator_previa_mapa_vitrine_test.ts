@@ -792,3 +792,80 @@ Deno.test("extrairBannerMapaThumbnailSetor, Grupo e Pico contam mapas únicos co
     textoBotao: "🗺 Abrir os 4 mapas interativos deste pico no App",
   });
 });
+
+Deno.test("extrator_previa_mapa_vitrine: localiza banners e barra de conversao em 9 idiomas, aplica resolverTextoPoi e usa dual-read v4 raiz sem duplicar picos[0]", () => {
+  const croquiV4 = criarCroquiBase("serra-do-cipo");
+  croquiV4.arquivos_externos = [
+    { caminho: "imagens/geral_v4.webp", checksum_sha256: "h_gv4" },
+    { caminho: "imagens/setor_v4.webp", checksum_sha256: "h_sv4" },
+    { caminho: "imagens/legado_duplicado.webp", checksum_sha256: "h_leg" },
+  ];
+
+  const mapaGeral = criarMapaTeste("imagens/geral_v4.webp", 1600, 1000);
+  const mapaSetor = criarMapaTeste("imagens/setor_v4.webp", 1600, 1000);
+  mapaSetor.pontos_de_interesse = [
+    {
+      uid: "POI_TRAD_001",
+      id: "p1",
+      label: "",
+      rotulo: "",
+      texto_visivel: "Início da via",
+      tamanho_fonte: 14,
+      cor: "#FFD600",
+      preenchido: false,
+      circulo: { x: 800, y: 500, raio: 30 },
+    },
+  ];
+  mapaSetor.referencias = [
+    {
+      alvo_uid: "ESC_V4_000001",
+      pontos_uids: ["POI_TRAD_001"],
+      ids: [],
+      grupo: "",
+      setor: "",
+      escalada: "",
+    },
+  ];
+
+  const setorV4 = decodificarSetor(new Uint8Array(0));
+  setorV4.mapas = [mapaSetor];
+  const escV4 = decodificarEscalada(new Uint8Array(0));
+  escV4.uid = "ESC_V4_000001";
+  setorV4.escaladas = [escV4];
+
+  croquiV4.mapas_gerais = { conteudo: { mapas: [mapaGeral] } };
+  croquiV4.setores_ou_grupos = [{ setor: { conteudo: setorV4 } }];
+  // Espelho dual-write legado em picos[0]: não pode ser recontado quando v4 raiz existe
+  const picoEspelho = decodificarPico(new Uint8Array(0));
+  picoEspelho.mapas_gerais = {
+    conteudo: { mapas: [criarMapaTeste("imagens/legado_duplicado.webp")] },
+  };
+  croquiV4.picos = [picoEspelho];
+
+  const bannerPicoEn = extrairBannerMapaThumbnailPico(croquiV4, "en");
+  assertEquals(bannerPicoEn, {
+    urlImagemFundo:
+      "https://serving.arestaclimb.com/v4/serra-do-cipo/imagens/geral_v4.webp?v=h_gv4",
+    totalMapasInterativos: 2,
+    textoBotao: "🗺 Open all 2 interactive maps of this crag in the App",
+  });
+
+  const previaEn = extrairPreviaMapaEscaladaVitrine({
+    croqui: croquiV4,
+    picoPai: null,
+    grupoPai: null,
+    setorPai: setorV4,
+    escalada: escV4,
+    idioma: "en",
+    resolverTextoPoi: (uid, orig) =>
+      uid === "POI_TRAD_001" ? "Route start" : orig,
+  });
+  assert(previaEn !== null);
+  assert(previaEn.textoBarraConversao.includes("Static preview"));
+  assertEquals(
+    previaEn.elementosDestaque[0].tipo === "circulo"
+      ? previaEn.elementosDestaque[0].textoVisivel
+      : "",
+    "Route start"
+  );
+});

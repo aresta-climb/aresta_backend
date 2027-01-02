@@ -173,6 +173,9 @@ describe("Integração Real em Workerd/Miniflare — 8 Cloudflare Workers", () =
       const instancia = await iniciarWorkerEmWorkerd("app-links", {
         d1Databases: ["DB"],
         r2Buckets: ["PERFIL_BUCKET"],
+        outboundService() {
+          return new Response(null, { status: 404 });
+        },
         bindings: {
           SUPABASE_URL: "https://yzkhiaoqtxvvcyyuwmqg.supabase.co",
           SUPABASE_PUBLISHABLE_KEY: "sb_publishable_teste_workerd",
@@ -203,6 +206,20 @@ describe("Integração Real em Workerd/Miniflare — 8 Cloudflare Workers", () =
           )
           .bind(
             "via_workerd_01",
+            "escalada",
+            "crq_workerd_01",
+            "Face Leste Clássica",
+            "5º",
+            "tradicional",
+          )
+          .run();
+
+        await db
+          .prepare(
+            "INSERT INTO catalogo_aresta (uid, tipo, croqui_uid, nome, escalada_grau, escalada_tipo) VALUES (?, ?, ?, ?, ?, ?)",
+          )
+          .bind(
+            "VIAWORKERD0001",
             "escalada",
             "crq_workerd_01",
             "Face Leste Clássica",
@@ -258,6 +275,76 @@ describe("Integração Real em Workerd/Miniflare — 8 Cloudflare Workers", () =
           itensBusca.some((item) => item.uid === "via_workerd_01"),
           "Índice de busca deve retornar entidade consultada no D1 real",
         );
+
+        const resVitrineAr = await instancia.mf.dispatchFetch(
+          "https://arestaclimb.com/ar/croquis",
+        );
+        const htmlAr = await resVitrineAr.text();
+        assert.equal(resVitrineAr.status, 200, htmlAr);
+        assert.match(htmlAr, /<html lang="ar" dir="rtl"/);
+        assert.match(htmlAr, /hreflang="x-default" href="https:\/\/arestaclimb\.com\/croquis"/);
+
+        const resEntidadeJa = await instancia.mf.dispatchFetch(
+          "https://arestaclimb.com/ja/croquis/VIAWORKERD0001/sp-pedra-do-bau-face-leste-classica",
+        );
+        const htmlJa = await resEntidadeJa.text();
+        assert.equal(resEntidadeJa.status, 200, htmlJa);
+        assert.match(htmlJa, /<html lang="ja" dir="ltr"/);
+        assert.match(
+          htmlJa,
+          /aresta:\/\/arestaclimb\.com\/croquis\/VIAWORKERD0001\/sp-pedra-do-bau-face-leste-classica/,
+        );
+        assert.match(
+          htmlJa,
+          /app-argument=https:\/\/arestaclimb\.com\/croquis\/VIAWORKERD0001\/sp-pedra-do-bau-face-leste-classica/,
+        );
+
+        const resSitemapIndex = await instancia.mf.dispatchFetch(
+          "https://arestaclimb.com/croquis/sitemap.xml",
+        );
+        assert.equal(resSitemapIndex.status, 200);
+        const xmlIndex = await resSitemapIndex.text();
+        assert.match(xmlIndex, /<sitemapindex/);
+        assert.match(xmlIndex, /https:\/\/arestaclimb\.com\/croquis\/sitemap-ja\.xml/);
+
+        const resSubsitemapJa = await instancia.mf.dispatchFetch(
+          "https://arestaclimb.com/croquis/sitemap-ja.xml",
+        );
+        assert.equal(resSubsitemapJa.status, 200);
+        const xmlJa = await resSubsitemapJa.text();
+        assert.match(xmlJa, /xmlns:xhtml="http:\/\/www\.w3\.org\/1999\/xhtml"/);
+        assert.match(xmlJa, /hreflang="x-default"/);
+
+        const resCurtoEs = await instancia.mf.dispatchFetch(
+          "https://aresta.cc/q/VIAWORKERD0001",
+          {
+            headers: { "Accept-Language": "es-MX,es;q=0.9" },
+            redirect: "manual",
+          },
+        );
+        assert.equal(resCurtoEs.status, 302);
+        assert.equal(resCurtoEs.headers.get("vary"), "Accept-Language");
+        assert.match(
+          resCurtoEs.headers.get("cache-control") ?? "",
+          /private/,
+        );
+        assert.match(
+          resCurtoEs.headers.get("location") ?? "",
+          /^https:\/\/arestaclimb\.com\/es\/croquis\/VIAWORKERD0001\//,
+        );
+
+        const resCurtoFr = await instancia.mf.dispatchFetch(
+          "https://aresta.cc/sm/VIAWORKERD0001?lang=fr&campanha=verao",
+          { redirect: "manual" },
+        );
+        assert.equal(resCurtoFr.status, 301);
+        assert.equal(resCurtoFr.headers.get("vary"), null);
+        const locFr = resCurtoFr.headers.get("location") ?? "";
+        assert.match(
+          locFr,
+          /^https:\/\/arestaclimb\.com\/fr\/croquis\/VIAWORKERD0001\//,
+        );
+        assert.equal(locFr.includes("lang=fr"), false);
 
         const resMidiaHostInvalido = await instancia.mf.dispatchFetch(
           "https://serving.arestaclimb.com/api/v1/perfil/midia/avatar.webp",
@@ -379,10 +466,52 @@ describe("Integração Real em Workerd/Miniflare — 8 Cloudflare Workers", () =
         );
         assert.equal(resPagina.status, 200);
         assert.equal(resPagina.headers.get("x-frame-options"), "DENY");
+        assert.equal(resPagina.headers.get("vary"), "Accept-Language");
         assert.ok(resPagina.headers.get("content-security-policy"));
         const html = await resPagina.text();
         assert.match(html, /Inspeção Chapeleta Workerd/);
         assert.match(html, /Chapeleta Inox 316L inspecionada/);
+
+        // Negociação multilíngue real no workerd: Accept-Language: ja vs ?lang=ja (sem colisão nem mutação de headers) e ?lang=ar RTL
+        const resAlJa = await instancia.mf.dispatchFetch(
+          `https://fixalog.app/v/${idSessao}`,
+          { headers: { "Accept-Language": "ja-JP,ja;q=0.9" } },
+        );
+        assert.equal(resAlJa.status, 200);
+        assert.equal(resAlJa.headers.get("vary"), "Accept-Language");
+        assert.match(await resAlJa.text(), /<html lang="ja" dir="ltr">/);
+
+        const resQJa = await instancia.mf.dispatchFetch(
+          `https://fixalog.app/v/${idSessao}?lang=ja`,
+        );
+        assert.equal(resQJa.status, 200);
+        assert.equal(resQJa.headers.get("vary"), null);
+        const htmlQJa = await resQJa.text();
+        assert.match(htmlQJa, /<html lang="ja" dir="ltr">/);
+        assert.match(htmlQJa, /v=1&amp;lang=ja/);
+
+        // Hit real do cacheBorda no workerd (sem TypeError de Headers imutáveis)
+        const resQJaHit = await instancia.mf.dispatchFetch(
+          `https://fixalog.app/v/${idSessao}?lang=ja`,
+        );
+        assert.equal(resQJaHit.status, 200);
+        assert.equal(resQJaHit.headers.get("vary"), null);
+
+        const resAr = await instancia.mf.dispatchFetch(
+          `https://fixalog.app/v/${idSessao}?lang=ar`,
+        );
+        assert.equal(resAr.status, 200);
+        const htmlAr = await resAr.text();
+        assert.match(htmlAr, /<html lang="ar" dir="rtl">/);
+        assert.match(htmlAr, /<div class="conteudo-laudo-epub" lang="pt-BR" dir="ltr">/);
+
+        // ?v= inválido retorna 400 HTML localizado (sem D1_TYPE_ERROR no workerd)
+        const resVersaoInvalida = await instancia.mf.dispatchFetch(
+          `https://fixalog.app/v/${idSessao}?v=abc&lang=en`,
+        );
+        assert.equal(resVersaoInvalida.status, 400);
+        assert.equal(resVersaoInvalida.headers.get("cache-control"), "no-store");
+        assert.match(await resVersaoInvalida.text(), /<html lang="en" dir="ltr">/);
 
         const resEpub = await instancia.mf.dispatchFetch(
           `https://fixalog.app/v/${idSessao}/epub`,

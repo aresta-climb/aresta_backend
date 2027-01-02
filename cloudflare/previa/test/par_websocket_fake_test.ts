@@ -60,7 +60,12 @@ Deno.test("criarParWebSocketFake: entrega mensagens bidirecionalmente e propaga 
 Deno.test("criarAmbientePreviaFake: responde /auth/v1/user, auditoria PostgREST e falha rápido em URL desconhecida", async () => {
   const jwt = criarJwtSintaticoTeste("usr_1");
   const env = criarAmbientePreviaFake({
-    [jwt]: { id: "usr_1", email: "u@aresta.com", nomeCompleto: "Escalada" },
+    [jwt]: {
+      id: "usr_1",
+      email: "u@aresta.com",
+      nomeCompleto: "Escalada",
+      appMetadata: { editor_bloqueado: true },
+    },
   });
 
   const resAuthOk = await env.executarFetch!(
@@ -68,7 +73,9 @@ Deno.test("criarAmbientePreviaFake: responde /auth/v1/user, auditoria PostgREST 
     { headers: { Authorization: `Bearer ${jwt}` } },
   );
   assertEquals(resAuthOk.status, 200);
-  assertEquals((await resAuthOk.json()).id, "usr_1");
+  const corpoAuthOk = await resAuthOk.json();
+  assertEquals(corpoAuthOk.id, "usr_1");
+  assertEquals(corpoAuthOk.app_metadata?.editor_bloqueado, true);
 
   const resAuth401 = await env.executarFetch!(
     `${env.SUPABASE_URL}/auth/v1/user`,

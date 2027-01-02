@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
 // SPDX-License-Identifier: MPL-2.0
 
+import { generateKeyPairSync } from "node:crypto";
 import { assertEquals, assertRejects } from "@std/assert";
 import {
   ROTA_INGERIR_METRICAS_VM_GCP,
@@ -264,6 +265,45 @@ Deno.test("roteador_painel: PUT /admin/contas rejeita payload malformado com HTT
     env,
   );
   assertEquals(res400.status, 400);
+
+  // Conta admin protegida retorna HTTP 409 ADMIN_PROTEGIDO em PUT (rebaixar) e DELETE (revogar)
+  const contaFundador = await supabase.salvarContaPainel("u-admin", {
+    email: "fundador@arestaclimb.com",
+    papel: "admin",
+    croquis_permitidos: [],
+  });
+  supabase.marcarContaProtegida("fundador@arestaclimb.com", true);
+
+  const resRebaixarProtegido = await processarRequisicaoPainel(
+    new Request(`https://painel.arestaclimb.com${ROTA_SALVAR_CONTA_PAINEL}`, {
+      method: "PUT",
+      headers: {
+        Authorization: "Bearer jwt-admin",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        email: "fundador@arestaclimb.com",
+        papel: "dev",
+        croquis_permitidos: [],
+      }),
+    }),
+    env,
+  );
+  assertEquals(resRebaixarProtegido.status, 409);
+  assertEquals((await resRebaixarProtegido.json()).codigo, "ADMIN_PROTEGIDO");
+
+  const resRevogarProtegido = await processarRequisicaoPainel(
+    new Request(
+      `https://painel.arestaclimb.com/api/v1/painel/admin/contas/${contaFundador.id}`,
+      {
+        method: "DELETE",
+        headers: { Authorization: "Bearer jwt-admin" },
+      },
+    ),
+    env,
+  );
+  assertEquals(resRevogarProtegido.status, 409);
+  assertEquals((await resRevogarProtegido.json()).codigo, "ADMIN_PROTEGIDO");
 });
 
 Deno.test("roteador_painel: executarCronUptimePainel envia Sentry Crons in_progress->ok, propaga CF Access nos proxies e reporta erro com check-in error em falha R2", async () => {
@@ -861,6 +901,15 @@ Deno.test("roteador_painel: 9 rotas da Fatia 2 (Analytics, Feedbacks, Clima, Dad
     )).status,
     502,
   );
+  assertEquals(
+    (await processarRequisicaoPainel(
+      new Request("https://painel.arestaclimb.com/api/v1/painel/croquis/br_mg_cipo/feedbacks", {
+        headers: { Authorization: "Bearer jwt-admin" },
+      }),
+      { ...envF2, clienteGithubFeedbacks: undefined },
+    )).status,
+    502,
+  );
 
   // Fábricas HTTP reais de Analytics (OAuth), GitHub e Google Drive
   const resPanoHttp = await processarRequisicaoPainel(
@@ -888,6 +937,17 @@ Deno.test("roteador_painel: 9 rotas da Fatia 2 (Analytics, Feedbacks, Clima, Dad
   );
   assertEquals(resPanoHttp.status, 200);
 
+  const { privateKey: chaveGithubTeste } = generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+    publicKeyEncoding: { type: "spki", format: "pem" },
+    privateKeyEncoding: { type: "pkcs1", format: "pem" },
+  });
+  const { privateKey: chaveDriveTeste } = generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+    publicKeyEncoding: { type: "spki", format: "pem" },
+    privateKeyEncoding: { type: "pkcs8", format: "pem" },
+  });
+
   const resGithubHttp = await processarRequisicaoPainel(
     new Request("https://painel.arestaclimb.com/api/v1/painel/croquis/br_mg_cipo/feedbacks", {
       headers: { Authorization: "Bearer jwt-admin" },
@@ -895,8 +955,17 @@ Deno.test("roteador_painel: 9 rotas da Fatia 2 (Analytics, Feedbacks, Clima, Dad
     {
       ...envF2,
       clienteGithubFeedbacks: undefined,
-      GITHUB_READ_TOKEN: "ghp_teste",
-      fetchGithub: () => Promise.resolve(new Response("[]", { status: 200 })),
+      PAINEL_GITHUB_APP_CLIENT_ID: "Iv23liPainelBot",
+      PAINEL_GITHUB_APP_PRIVATE_KEY: chaveGithubTeste,
+      PAINEL_GITHUB_APP_INSTALLATION_ID: "424242",
+      fetchGithub: (entrada) => {
+        if (String(entrada).endsWith("/access_tokens")) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ token: "ghs_ok" }), { status: 201 }),
+          );
+        }
+        return Promise.resolve(new Response("[]", { status: 200 }));
+      },
     },
   );
   assertEquals(resGithubHttp.status, 200);
@@ -909,9 +978,10 @@ Deno.test("roteador_painel: 9 rotas da Fatia 2 (Analytics, Feedbacks, Clima, Dad
     {
       ...envF2,
       clienteGoogleDrive: undefined,
-      GOOGLE_DRIVE_CLIENT_ID: "cid",
-      GOOGLE_DRIVE_CLIENT_SECRET: "sec",
-      GOOGLE_DRIVE_REFRESH_TOKEN: "rtok",
+      PAINEL_GOOGLE_DRIVE_SA_JSON: JSON.stringify({
+        client_email: "painel-drive-readonly@app-escalada-croquis.iam.gserviceaccount.com",
+        private_key: chaveDriveTeste,
+      }),
     },
   );
   assertEquals(resDriveHttp.status, 404);

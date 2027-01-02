@@ -12,7 +12,11 @@ import {
 } from "../../../aresta_api/openapi/generated/ts/previa.ts";
 import { GerenciadorSessao } from "./gerenciador_sessao.ts";
 import { MensagemEvento, RequisicaoProxy, RespostaProxy, MetadadosEditor, SessaoAtiva } from "./tipos.ts";
-import { validarTokenJwt, extrairJwtDeCabecalho } from "./validador_jwt.ts";
+import {
+  extrairJwtDeCabecalho,
+  MENSAGEM_CONTA_BLOQUEADA_EDITOR,
+  validarTokenJwt,
+} from "./validador_jwt.ts";
 import { registrarInicioSessao, registrarFimSessao, obterQuantidadeSessoesAtivasBanco } from "./cliente_auditoria_supabase.ts";
 import {
   InterfaceRelatorSentry,
@@ -791,6 +795,10 @@ export async function tratarRequisicao(
         );
       }
 
+      if (usuario.editorBloqueado) {
+        return criarRespostaJson({ erro: MENSAGEM_CONTA_BLOQUEADA_EDITOR }, 403);
+      }
+
       let bodyJson: MetadadosEditor = {};
       try {
         const text = await request.text();
@@ -954,6 +962,9 @@ export async function tratarRequisicao(
         const usuario = await validarTokenJwt(tokenHeader, env);
         if (!usuario) {
           return criarRespostaJson({ erro: "Não autorizado: token inválido ou expirado." }, 401);
+        }
+        if (usuario.editorBloqueado) {
+          return criarRespostaJson({ erro: MENSAGEM_CONTA_BLOQUEADA_EDITOR }, 403);
         }
 
         const sessaoExistente = gerenciadorAtivo.obterSessao(codigoNormalizado);

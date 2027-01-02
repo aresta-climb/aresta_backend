@@ -24,6 +24,7 @@ export class ClienteAnalyticsPainelFake implements InterfaceClienteAnalyticsPain
   public latenciaPendenteCadastroGa4 = true;
   public fonteGa4Indisponivel: string | null = null;
   public umamiErro: string | null = null;
+  public umamiArestaCcErro: string | null = null;
   public chamadasPanorama: ParametrosConsultaAnalyticsInterno[] = [];
   public chamadasCroqui: Array<{
     croquiId: string;
@@ -61,6 +62,22 @@ export class ClienteAnalyticsPainelFake implements InterfaceClienteAnalyticsPain
           ],
         },
       umami_erro: this.umamiErro,
+      umami_aresta_cc: this.umamiArestaCcErro
+        ? null
+        : {
+          pageviews: 140,
+          visitantes: 95,
+          visitas: 110,
+          rejeicoes: 30,
+          tempo_total_segundos: 1200,
+          paginas_principais: [
+            { chave: "/c/br_mg_cipo", rotulo: "/c/br_mg_cipo", valor: 90, percentual: 64.3 },
+          ],
+          paises_principais: [
+            { chave: "BR", rotulo: "BR", valor: 130, percentual: 92.9 },
+          ],
+        },
+      umami_aresta_cc_erro: this.umamiArestaCcErro,
       escaladores_ativos: { valor_atual: 180, valor_anterior: 150, variacao_pct: 20 },
       tempo_sessao_segundos: { valor_atual: 215, valor_anterior: 200, variacao_pct: 7.5 },
       eventos_por_sessao: { valor_atual: 7.4, valor_anterior: 7.0, variacao_pct: 5.7 },

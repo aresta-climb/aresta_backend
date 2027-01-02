@@ -8,6 +8,7 @@
  * (GA4/Umami, GitHub REST API, Google Drive `GET Range`).
  */
 
+import { generateKeyPairSync } from "node:crypto";
 import { assertEquals } from "@std/assert";
 import type {
   CatalogoPontosDiaR2,
@@ -244,6 +245,7 @@ Deno.test("jornada_analytics_clima_dados: fluxo E2E real dos 3 papeis (admin, de
   const pano = await rPano.json();
   assertEquals(pano.historico_normalizado, true);
   assertEquals(pano.umami_web.pageviews, 420);
+  assertEquals(pano.umami_aresta_cc.pageviews, 140);
 
   // Passo 2: Autor consulta próprio croqui + feedbacks (200) e é bloqueado em outro croqui, clima e dados abertos (403)
   assertEquals(
@@ -378,6 +380,11 @@ Deno.test("jornada_analytics_clima_dados: fluxo E2E real dos 3 papeis (admin, de
     }
     return Promise.resolve(new Response("corpo completo 200", { status: 200 }));
   };
+  const { privateKey: chaveDriveTeste } = generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+    publicKeyEncoding: { type: "spki", format: "pem" },
+    privateKeyEncoding: { type: "pkcs8", format: "pem" },
+  });
   const rCold200 = await processarRequisicaoPainel(
     new Request(
       `https://painel.arestaclimb.com${ROTA_OBTER_CONTEUDO_EPOCH_CLIMA}?camada=cold&data=2026-12-01&pacote=previsoes&arquivo=previsoes/open_meteo_ecmwf_ifs_20261201T000000Z.json.gz`,
@@ -386,7 +393,10 @@ Deno.test("jornada_analytics_clima_dados: fluxo E2E real dos 3 papeis (admin, de
     {
       ...env,
       clienteGoogleDrive: new ClienteGoogleDriveHttp({
-        oauthCredencial: { clientId: "cid", clientSecret: "sec", refreshToken: "rtok" },
+        serviceAccountJson: JSON.stringify({
+          client_email: "painel-drive-readonly@app-escalada-croquis.iam.gserviceaccount.com",
+          private_key: chaveDriveTeste,
+        }),
         provedorToken: new ProvedorTokenGoogle({ fetchFn: fetchDrive200 }),
         fetchFn: fetchDrive200,
       }),

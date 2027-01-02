@@ -1,29 +1,32 @@
 {
-  "name": "aresta-previa-relay",
-  "version": "1.0.0",
-  "description": "Retransmissor leve de streaming e descoberta em memória para prévia e live reload de croquis",
-  "main": "src/index.ts",
-  "scripts": {
-    "setup": "node scripts/setup.mjs",
-    "login": "wrangler login",
-    "whoami": "wrangler whoami",
-    "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
-    "test": "deno test -A --config ../../supabase/functions/deno.json test/"
-  },
-  "keywords": [
-    "aresta",
-    "climbing",
-    "relay",
-    "websocket",
-    "live-reload"
-  ],
-  "author": "Aresta Contributors",
-  "license": "MPL-2.0",
-  "devDependencies": {
-    "wrangler": "^4.177.0"
-  },
-  "dependencies": {
-    "@sentry/cloudflare": "^11.29.0"
-  }
+    "name":  "aresta-previa-relay",
+    "version":  "1.0.0",
+    "description":  "Retransmissor leve de streaming e descoberta em memória para prévia e live reload de croquis",
+    "main":  "src/index.ts",
+    "scripts":  {
+                    "setup":  "node scripts/setup.mjs",
+                    "login":  "wrangler login",
+                    "whoami":  "wrangler whoami",
+                    "dev":  "wrangler dev",
+                    "deploy":  "wrangler deploy",
+                    "test":  "deno test -A --config ../../supabase/functions/deno.json test/"
+                },
+    "keywords":  [
+                     "aresta",
+                     "climbing",
+                     "relay",
+                     "websocket",
+                     "live-reload"
+                 ],
+    "author":  "Aresta Contributors",
+    "license":  "MPL-2.0",
+    "devDependencies":  {
+                            "wrangler":  "^4.177.0"
+                        },
+    "dependencies":  {
+                         "@sentry/cloudflare":  "^11.29.0"
+                     },
+    "overrides":  {
+                      "ws":  "8.23.4"
+                  }
 }

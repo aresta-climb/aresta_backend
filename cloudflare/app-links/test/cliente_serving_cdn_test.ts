@@ -3,6 +3,10 @@
 
 import { assertEquals, assertRejects } from "@std/assert";
 import {
+  codificarPacoteTraducaoCroqui,
+  OrigemTraducaoPacote_Enum,
+} from "../../../aresta_api/proto/generated/ts/traducao_croqui.ts";
+import {
   abreviarChecksumThumbnail,
   ClienteServingCdnHttp,
 } from "../src/cliente_serving_cdn.ts";
@@ -137,4 +141,92 @@ Deno.test("ClienteServingCdnHttp lida com 404, idSlug vazio, ausência de hash n
     Error,
     "Falha HTTP 502 ao buscar compilado.binarypb"
   );
+});
+
+Deno.test("ClienteServingCdnHttp.obterPacoteTraducaoCroqui baixa traducoes/<locale>.binarypb?v=<sha256> com TTL 1 ano e aplica Fail-Fast em 404/5xx/vazio/UID ou idioma divergente", async () => {
+  const bytesTraducao = codificarPacoteTraducaoCroqui({
+    croqui_uid: "CROQUI12345678",
+    idioma: "en",
+    idioma_original: "pt-BR",
+    precomputados: {
+      origem_geral: OrigemTraducaoPacote_Enum.TOTALMENTE_IA,
+      contem_traducao_desatualizada: false,
+      total_campos_traduzidos: 1,
+      total_campos_desatualizados: 0,
+    },
+    entidades: {
+      CROQUI12345678: { campos: { resumo: "Classic limestone in Minas Gerais." } },
+    },
+  });
+
+  let urlChamada = "";
+  let ttlChamado: number | undefined;
+  const clienteOk = new ClienteServingCdnHttp((input, init) => {
+    urlChamada = String(input);
+    ttlChamado = (init as { cf?: { cacheTtl?: number } } | undefined)?.cf?.cacheTtl;
+    return Promise.resolve(new Response(new Uint8Array(bytesTraducao), { status: 200 }));
+  });
+
+  const pacote = await clienteOk.obterPacoteTraducaoCroqui(
+    "br_mg_cipo",
+    "en",
+    "sha256_en_abc",
+    "CROQUI12345678"
+  );
+  assertEquals(
+    urlChamada,
+    "https://serving.arestaclimb.com/v4/br_mg_cipo/traducoes/en.binarypb?v=sha256_en_abc"
+  );
+  assertEquals(ttlChamado, 31536000);
+  assertEquals(pacote.entidades["CROQUI12345678"].campos["resumo"], "Classic limestone in Minas Gerais.");
+
+  // Parâmetros vazios
+  await assertRejects(
+    () => clienteOk.obterPacoteTraducaoCroqui(" ", "en", "sha"),
+    Error,
+    "Parâmetros inválidos"
+  );
+
+  // HTTP 500 ou 404
+  const cliente500 = new ClienteServingCdnHttp(() =>
+    Promise.resolve(new Response("Erro", { status: 500 }))
+  );
+  await assertRejects(
+    () => cliente500.obterPacoteTraducaoCroqui("br_mg_cipo", "en", "sha"),
+    Error,
+    "Falha HTTP 500"
+  );
+
+  // Payload vazio (0 bytes)
+  const clienteVazio = new ClienteServingCdnHttp(() =>
+    Promise.resolve(new Response(new Uint8Array(0), { status: 200 }))
+  );
+  await assertRejects(
+    () => clienteVazio.obterPacoteTraducaoCroqui("br_mg_cipo", "en", "sha"),
+    Error,
+    "vazio (0 bytes)"
+  );
+
+  // Idioma divergente
+  await assertRejects(
+    () => clienteOk.obterPacoteTraducaoCroqui("br_mg_cipo", "ja", "sha", "CROQUI12345678"),
+    Error,
+    "diverge do solicitado"
+  );
+
+  // croqui_uid divergente
+  await assertRejects(
+    () => clienteOk.obterPacoteTraducaoCroqui("br_mg_cipo", "en", "sha", "OUTRO_UID_1234"),
+    Error,
+    "croqui_uid"
+  );
+
+  // Vinculação estrita de `this === globalThis` (compatibilidade com workerd)
+  let receptorRecebido: unknown = null;
+  const fetchEstritoWorkerd = function (this: unknown) {
+    receptorRecebido = this;
+    return Promise.resolve(new Response(null, { status: 404 }));
+  } as unknown as typeof fetch;
+  await new ClienteServingCdnHttp(fetchEstritoWorkerd).obterSnapshotIndice();
+  assertEquals(receptorRecebido, globalThis);
 });

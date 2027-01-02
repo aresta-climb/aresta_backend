@@ -4,6 +4,7 @@
 import { assertEquals } from "@std/assert";
 import {
   analisarRotaLink,
+  analisarRotaSubsitemapVitrine,
   analisarRotaVitrineEntidade,
   extrairSlugThumbnailOg,
 } from "../src/analisador_rota_link.ts";
@@ -189,11 +190,12 @@ Deno.test("analisador_rota_link: extrairSlugThumbnailOg extrai id_slug valido de
   assertEquals(extrairSlugThumbnailOg("/thumbnails/br_mg_cipo.webp"), null);
 });
 
-Deno.test("analisador_rota_link: analisarRotaVitrineEntidade extrai UID na frente, slug opcional, mapa e UTMs em /croquis/<uid>[/<slug>]", () => {
+Deno.test("analisador_rota_link: analisarRotaVitrineEntidade extrai idioma, UID na frente, slug opcional, mapa e UTMs em [/<lang>]/croquis/<uid>[/<slug>]", () => {
   const semSlug = analisarRotaVitrineEntidade(
     new URL(`https://arestaclimb.com/croquis/${UID_VALIDO}`)
   );
   assertEquals(semSlug, {
+    idioma: "pt",
     slugInformado: null,
     metadados: {
       uid: UID_VALIDO,
@@ -207,10 +209,11 @@ Deno.test("analisador_rota_link: analisarRotaVitrineEntidade extrai UID na frent
 
   const comSlugMapaCompartilhamento = analisarRotaVitrineEntidade(
     new URL(
-      `https://arestaclimb.com/croquis/${UID_VALIDO}/mg-pedra-rachada?mapa=1&utm_source=compartilhamento&utm_medium=social`
+      `https://arestaclimb.com/ja/croquis/${UID_VALIDO}/mg-pedra-rachada?mapa=1&utm_source=compartilhamento&utm_medium=social`
     )
   );
   assertEquals(comSlugMapaCompartilhamento, {
+    idioma: "ja",
     slugInformado: "mg-pedra-rachada",
     metadados: {
       uid: UID_VALIDO,
@@ -224,20 +227,47 @@ Deno.test("analisador_rota_link: analisarRotaVitrineEntidade extrai UID na frent
 
   const comQrCodeTrue = analisarRotaVitrineEntidade(
     new URL(
-      `https://arestaclimb.com/croquis/${UID_VALIDO}/setor?mapa=true&utm_source=placa_rocha&utm_medium=qrcode`
+      `https://arestaclimb.com/ar/croquis/${UID_VALIDO}/setor?mapa=true&utm_source=placa_rocha&utm_medium=qrcode`
     )
   );
+  assertEquals(comQrCodeTrue?.idioma, "ar");
   assertEquals(comQrCodeTrue?.metadados.abrir_mapa, true);
   assertEquals(comQrCodeTrue?.metadados.origem_link, "qrcode");
 
   for (const invalida of [
     "https://arestaclimb.com/",
     "https://arestaclimb.com/croquis",
+    "https://arestaclimb.com/pt/croquis/" + UID_VALIDO,
     "https://arestaclimb.com/croquis/busca.json",
     "https://arestaclimb.com/croquis/sitemap.xml",
     `https://arestaclimb.com/outro/${UID_VALIDO}`,
     `https://arestaclimb.com/croquis/${UID_VALIDO}/slug/extra`,
   ]) {
     assertEquals(analisarRotaVitrineEntidade(new URL(invalida)), null);
+  }
+});
+
+Deno.test("analisador_rota_link: analisarRotaSubsitemapVitrine valida idiomas oficiais e paginacao estrita (p>=2)", () => {
+  assertEquals(analisarRotaSubsitemapVitrine("/croquis/sitemap-pt.xml"), {
+    idioma: "pt",
+    pagina: 1,
+  });
+  assertEquals(analisarRotaSubsitemapVitrine("/croquis/sitemap-ar.xml"), {
+    idioma: "ar",
+    pagina: 1,
+  });
+  assertEquals(analisarRotaSubsitemapVitrine("/croquis/sitemap-ja-p2.xml"), {
+    idioma: "ja",
+    pagina: 2,
+  });
+  for (const invalida of [
+    "/croquis/sitemap.xml",
+    "/croquis/sitemap-zz.xml",
+    "/croquis/sitemap-pt-p0.xml",
+    "/croquis/sitemap-pt-p1.xml",
+    "/croquis/sitemap-pt-pabc.xml",
+    "/en/croquis/sitemap-en.xml",
+  ]) {
+    assertEquals(analisarRotaSubsitemapVitrine(invalida), null);
   }
 });

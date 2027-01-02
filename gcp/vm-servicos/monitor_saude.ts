@@ -38,7 +38,9 @@ export const CONTAINERS_ESPERADOS_PADRAO = [
   "docker-socket-proxy",
 ] as const;
 export const URL_DOCKER_API_PADRAO = "http://docker-socket-proxy:2375";
-export const TIMEOUT_DOCKER_API_PADRAO_MS = 5_000;
+export const TIMEOUT_DOCKER_API_PADRAO_MS = 15_000;
+export const MAX_TENTATIVAS_DOCKER_API_PADRAO = 2;
+export const ATRASO_RETRY_DOCKER_API_PADRAO_MS = 1_000;
 export const MONITOR_SLUG_PADRAO = "vm-servicos-saude";
 export const SERVICO_SENTRY_PADRAO = "gcp-vm-servicos-monitor";
 export const URL_INDICE_DINAMICO_PADRAO =
@@ -327,26 +329,62 @@ export function analisarRespostaHttpBruta(
 /**
  * Consulta `GET /containers/json?all=1` via HTTP somente leitura no `docker-socket-proxy`
  * (ex.: `http://docker-socket-proxy:2375`), eliminando o mount direto de `/var/run/docker.sock`.
+ *
+ * Aplica 1 retentativa curta em erros transitórios (timeout, falha de rede ou HTTP 5xx) para
+ * absorver pausas pontuais de CPU steal em `e2-micro` sem mascarar erros 4xx nem quedas reais.
  */
 export async function consultarContainersViaHttp(
   urlBaseDockerApi: string,
-  opcoes?: { fetchFn?: typeof fetch; timeoutMs?: number },
+  opcoes?: {
+    fetchFn?: typeof fetch;
+    timeoutMs?: number;
+    maxTentativas?: number;
+    atrasoRetryMs?: number;
+  },
 ): Promise<ResumoContainerDocker[]> {
   const fetchFn = opcoes?.fetchFn ?? fetch;
   const timeoutMs = opcoes?.timeoutMs ?? TIMEOUT_DOCKER_API_PADRAO_MS;
+  const maxTentativas = Math.max(
+    1,
+    opcoes?.maxTentativas ?? MAX_TENTATIVAS_DOCKER_API_PADRAO,
+  );
+  const atrasoRetryMs = Math.max(
+    0,
+    opcoes?.atrasoRetryMs ?? ATRASO_RETRY_DOCKER_API_PADRAO_MS,
+  );
   const url = `${urlBaseDockerApi.replace(/\/+$/, "")}/containers/json?all=1`;
-  const resp = await fetchFn(url, {
-    method: "GET",
-    headers: { Accept: "application/json" },
-    signal: AbortSignal.timeout(timeoutMs),
-  });
-  if (!resp.ok) {
-    await resp.body?.cancel();
-    throw new Error(
-      `Docker Socket Proxy respondeu HTTP ${resp.status} ao listar contêineres.`,
-    );
+
+  for (let tentativa = 1; ; tentativa++) {
+    let erroTentativa: Error;
+    let podeRetentar = false;
+    try {
+      const resp = await fetchFn(url, {
+        method: "GET",
+        headers: { Accept: "application/json" },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (resp.ok) {
+        return (await resp.json()) as ResumoContainerDocker[];
+      }
+      await resp.body?.cancel();
+      erroTentativa = new Error(
+        `Docker Socket Proxy respondeu HTTP ${resp.status} ao listar contêineres (${url}).`,
+      );
+      podeRetentar = resp.status >= 500;
+    } catch (erro) {
+      const detalhe = erro instanceof Error ? erro.message : String(erro);
+      erroTentativa = new Error(
+        `Falha ao consultar Docker Socket Proxy (${url}, timeout=${timeoutMs}ms, tentativa=${tentativa}/${maxTentativas}): ${detalhe}`,
+        { cause: erro },
+      );
+      podeRetentar = true;
+    }
+
+    if (!podeRetentar || tentativa >= maxTentativas) {
+      throw erroTentativa;
+    }
+    await new Promise<void>((r) => setTimeout(r, atrasoRetryMs));
   }
-  return (await resp.json()) as ResumoContainerDocker[];
 }
 
 /**
@@ -923,6 +961,7 @@ export async function coletarMetricasHostVm(
     executarDf?: (caminhoRaiz: string) => Promise<string>;
     conectarDocker?: (caminhoSocket: string) => Promise<Deno.Conn>;
     fetchDockerApi?: typeof fetch;
+    atrasoRetryDockerMs?: number;
     fetchPipeline?: typeof fetch;
     agoraMs?: () => number;
   },
@@ -941,6 +980,7 @@ export async function coletarMetricasHostVm(
     if (cfg.dockerApiUrl && !adaptadores?.conectarDocker) {
       return consultarContainersViaHttp(cfg.dockerApiUrl, {
         fetchFn: adaptadores?.fetchDockerApi,
+        atrasoRetryMs: adaptadores?.atrasoRetryDockerMs,
       });
     }
     const abrirConexaoDocker = adaptadores?.conectarDocker ?? ((caminhoSocket: string) =>

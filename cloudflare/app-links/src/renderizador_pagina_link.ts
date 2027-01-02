@@ -6,6 +6,7 @@ import {
   ResumoEntidadeLink,
   SubentidadeVitrine,
 } from "../../../aresta_api/openapi/generated/ts/app_links.ts";
+import { IdiomaOficialAresta } from "../../../aresta_api/openapi/generated/ts/idiomas_oficiais.ts";
 import {
   LinhaTrajeto_EstiloTraco,
   NoTrajeto_TipoNo,
@@ -13,6 +14,7 @@ import {
 import {
   DetalhesEntidadeVitrine,
   FichaTecnicaEscaladaVitrine,
+  TransparenciaTraducaoVitrine,
   ehNomeEscaladaPlaceholder,
 } from "./enriquecedor_entidade_binarypb.ts";
 import {
@@ -21,6 +23,17 @@ import {
   MarcadorLinhaSvgVitrine,
   PreviaMapaEscaladaVitrine,
 } from "./extrator_previa_mapa_vitrine.ts";
+import {
+  construirCaminhoLocalizadoVitrine,
+  construirUrlLocalizadaVitrine,
+  construirUrlSiteLocalizado,
+  obterDicionarioVitrine,
+  obterMetadadosIdiomaVitrine,
+  renderizarSeletorIdiomaVitrine,
+  renderizarTagsHreflangVitrine,
+  traduzirModalidadeVitrine,
+  traduzirTipoEntidadeVitrine,
+} from "./i18n_vitrine.ts";
 import {
   DOMINIO_VITRINE_CANONICO,
   construirCaminhoVitrineEntidade,
@@ -65,12 +78,33 @@ export const URL_LOJA_ANDROID =
 export const URL_SCRIPT_UMAMI = "https://analytics.arestaclimb.com/script.js";
 export const ID_WEBSITE_UMAMI = "3ba79f5e-e49f-42d4-9283-586976189124";
 
-const ROTULO_TIPO: Record<ResumoEntidadeLink["tipo"], string> = {
-  croqui: "Croqui de Escalada",
-  grupo: "Grupo de Setores",
-  setor: "Setor de Escalada",
-  escalada: "Via de Escalada",
-};
+/**
+ * Emite `@font-face` same-origin para `NotoSansArabic` exclusivamente em páginas árabes servidas
+ * em `arestaclimb.com`, evitando bloqueio CORS cross-origin em páginas 404 de `aresta.cc`/`app.arestaclimb.com`.
+ */
+export function renderizarEstilosFonteArabeSameOrigin(
+  idioma: IdiomaOficialAresta,
+  mesmaOrigemFontes: boolean
+): string {
+  if (idioma !== "ar" || !mesmaOrigemFontes) {
+    return "";
+  }
+  return `
+    @font-face {
+      font-family: "Noto Sans Arabic";
+      src: url("/fonts/NotoSansArabic-Regular.ttf") format("truetype");
+      font-weight: 400;
+      font-style: normal;
+      font-display: swap;
+    }
+    @font-face {
+      font-family: "Noto Sans Arabic";
+      src: url("/fonts/NotoSansArabic-Bold.ttf") format("truetype");
+      font-weight: 700;
+      font-style: normal;
+      font-display: swap;
+    }`;
+}
 
 const SVG_APPLE_STORE =
   '<svg viewBox="0 0 384 512" aria-hidden="true"><path d="M318.7 268.7c-.2-36.7 16.4-64.4 50-84.8-18.8-26.9-47.2-41.7-84.7-44.6-35.5-2.8-74.3 20.7-88.5 20.7-15 0-49.4-19.7-76.4-19.7C63.3 141.2 4 184.8 4 273.5q0 39.3 14.4 81.2c12.8 36.7 59 126.7 107.2 125.2 25.2-.6 43-17.9 75.8-17.9 31.8 0 48.3 17.9 76.4 17.9 48.6-.7 90.4-82.5 102.6-119.3-65.2-30.7-61.7-90-61.7-91.9zm-56.6-164.2c27.3-32.4 24.8-61.9 24-72.5-24.1 1.4-52 16.4-67.9 34.9-17.5 19.8-27.8 44.3-25.6 71.9 26.1 2 49.9-11.4 69.5-34.3z"/></svg>';
@@ -281,7 +315,7 @@ export const ESTILOS_BASE_DESIGN_SYSTEM = `
       display: flex;
       flex-direction: column;
       line-height: 1.15;
-      text-align: left;
+      text-align: start;
     }
     .store-badge-text small {
       font-size: 9px;
@@ -292,6 +326,82 @@ export const ESTILOS_BASE_DESIGN_SYSTEM = `
     .store-badge-text strong {
       font-size: 13px;
       font-weight: 700;
+    }
+    .seletor-idioma {
+      position: relative;
+    }
+    .seletor-idioma summary {
+      list-style: none;
+      cursor: pointer;
+      padding: 6px 11px;
+      border-radius: var(--radius-full);
+      background: var(--surface);
+      border: 1px solid var(--line);
+      color: var(--text);
+      font-size: 0.78rem;
+      font-weight: 700;
+      white-space: nowrap;
+      user-select: none;
+    }
+    .seletor-idioma summary::-webkit-details-marker {
+      display: none;
+    }
+    .seletor-idioma summary:hover {
+      border-color: var(--accent);
+    }
+    .menu-idioma {
+      position: absolute;
+      inset-inline-end: 0;
+      top: calc(100% + 6px);
+      list-style: none;
+      min-width: 170px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-sm);
+      box-shadow: var(--shadow-sm);
+      padding: 6px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      z-index: 600;
+    }
+    .menu-idioma a {
+      display: block;
+      padding: 7px 10px;
+      border-radius: 8px;
+      font-size: 0.82rem;
+      font-weight: 600;
+      color: var(--text);
+    }
+    .menu-idioma a:hover,
+    .menu-idioma a[aria-current="true"] {
+      background: color-mix(in srgb, var(--accent) 16%, transparent);
+      color: var(--accent);
+    }
+    .aviso-transparencia-traducao {
+      padding: 10px 14px;
+      border-radius: var(--radius-sm);
+      background: color-mix(in srgb, var(--accent) 11%, var(--surface));
+      border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
+      color: var(--text);
+      font-size: 12.5px;
+      line-height: 1.45;
+    }
+    .subtitulo-secao-markdown {
+      font-size: 12.5px;
+      color: var(--muted);
+      font-weight: 600;
+    }
+    html[dir="rtl"] body {
+      font-family: "Noto Sans Arabic", "Geeza Pro", "Segoe UI", Tahoma, Inter, system-ui, sans-serif;
+    }
+    html[dir="rtl"] * {
+      letter-spacing: 0 !important;
+    }
+    @media (max-width: 520px) {
+      .seletor-autonimo {
+        display: none;
+      }
     }
     .site-footer {
       border-top: 1px solid var(--line);
@@ -345,14 +455,13 @@ export function escaparHtml(texto: string): string {
 }
 
 /**
- * Formata a modalidade de escalada com a primeira letra maiúscula.
+ * Formata e localiza a modalidade de escalada para o idioma alvo.
  */
-export function formatarModalidade(modalidade: string | null): string | null {
-  if (!modalidade) {
-    return null;
-  }
-  const limpo = modalidade.trim();
-  return limpo.charAt(0).toUpperCase() + limpo.slice(1).toLowerCase();
+export function formatarModalidade(
+  modalidade: string | null,
+  idioma: IdiomaOficialAresta = "pt"
+): string | null {
+  return traduzirModalidadeVitrine(modalidade, idioma);
 }
 
 /**
@@ -366,17 +475,17 @@ export function removerPrefixoRedundante(
 }
 
 /**
- * Resolve o rótulo semântico principal da entidade.
+ * Resolve o rótulo semântico principal da entidade no idioma alvo.
  */
-export function obterRotuloTipoEntidade(entidade: ResumoEntidadeLink): string {
-  const modalidadeMinuscula = entidade.escalada_tipo?.trim().toLowerCase();
-  if (entidade.tipo === "escalada" && modalidadeMinuscula === "boulder") {
-    return "Boulder";
-  }
-  if (entidade.tipo === "escalada" && modalidadeMinuscula === "highline") {
-    return "Highline";
-  }
-  return ROTULO_TIPO[entidade.tipo];
+export function obterRotuloTipoEntidade(
+  entidade: ResumoEntidadeLink,
+  idioma: IdiomaOficialAresta = "pt"
+): string {
+  return traduzirTipoEntidadeVitrine(
+    entidade.tipo,
+    entidade.escalada_tipo,
+    idioma
+  );
 }
 
 export function formatarLocalizacao(
@@ -389,98 +498,127 @@ export function formatarLocalizacao(
   return cidade || estado || null;
 }
 
-function construirTituloOpenGraph(entidade: ResumoEntidadeLink): string {
+function construirTituloOpenGraph(
+  entidade: ResumoEntidadeLink,
+  idioma: IdiomaOficialAresta
+): string {
+  const dic = obterDicionarioVitrine(idioma);
   if (entidade.tipo === "croqui") {
-    return `${entidade.nome} | Aresta Croquis de Escalada`;
+    return dic.tituloCroquiOg(entidade.nome);
   }
   if (entidade.tipo === "escalada" && entidade.escalada_grau) {
-    return `${entidade.nome} (${entidade.escalada_grau}) — ${entidade.croqui_nome} | Aresta`;
+    return dic.tituloEntidadeGrauOg(
+      entidade.nome,
+      entidade.escalada_grau,
+      entidade.croqui_nome
+    );
   }
-  return `${entidade.nome} — ${entidade.croqui_nome} | Aresta`;
+  return dic.tituloEntidadeOg(entidade.nome, entidade.croqui_nome);
 }
 
 function construirDescricaoOpenGraph(
   entidade: ResumoEntidadeLink,
   abrirMapa: boolean,
-  textoResumoPlano?: string | null
+  textoResumoPlano?: string | null,
+  idioma: IdiomaOficialAresta = "pt"
 ): string {
-  const partes: string[] = [obterRotuloTipoEntidade(entidade)];
-  const modalidadeFormatada = formatarModalidade(entidade.escalada_tipo);
+  const dic = obterDicionarioVitrine(idioma);
+  const partes: string[] = [obterRotuloTipoEntidade(entidade, idioma)];
+  const modalidadeFormatada = formatarModalidade(
+    entidade.escalada_tipo,
+    idioma
+  );
 
   if (modalidadeFormatada) {
-    partes.push(`Modalidade: ${modalidadeFormatada}`);
+    partes.push(dic.metaModalidade(modalidadeFormatada));
   }
   if (entidade.setor_nome) {
     partes.push(
-      `Setor: ${removerPrefixoRedundante(entidade.setor_nome, "Setor")}`
+      dic.metaSetor(removerPrefixoRedundante(entidade.setor_nome, "Setor"))
     );
   }
   if (entidade.grupo_nome) {
     partes.push(
-      `Grupo: ${removerPrefixoRedundante(entidade.grupo_nome, "Grupo")}`
+      dic.metaGrupo(removerPrefixoRedundante(entidade.grupo_nome, "Grupo"))
     );
   }
   if (entidade.tipo !== "croqui") {
-    partes.push(`Croqui: ${entidade.croqui_nome}`);
+    partes.push(dic.metaCroqui(entidade.croqui_nome));
   }
 
   const localizacao = formatarLocalizacao(entidade.cidade, entidade.estado);
   if (localizacao) {
-    partes.push(`Local: ${localizacao}`);
+    partes.push(dic.metaLocal(localizacao));
   }
 
   if (abrirMapa) {
-    partes.push("Mapa interativo");
+    partes.push(dic.mapaInterativo);
   }
 
   const sufixoResumo = textoResumoPlano ? ` ${textoResumoPlano}` : "";
-  return `${partes.join(" • ")}.${sufixoResumo} Abra no aplicativo Aresta para visualizar croquis e rotas offline.`;
+  return `${partes.join(" • ")}.${sufixoResumo} ${dic.sufixoDescricaoOg}`;
 }
 
-export function renderizarBotoesLojas(): string {
+export function renderizarBotoesLojas(
+  idioma: IdiomaOficialAresta = "pt"
+): string {
+  const dic = obterDicionarioVitrine(idioma);
   return `<div class="store-badge-group">
-              <a class="store-badge" href="${URL_LOJA_IOS}" target="_blank" rel="noopener noreferrer" aria-label="Baixar na Apple App Store">
+              <a class="store-badge" href="${URL_LOJA_IOS}" target="_blank" rel="noopener noreferrer" aria-label="${escaparHtml(dic.baixarAppStoreAria)}">
                 ${SVG_APPLE_STORE}
                 <span class="store-badge-text">
-                  <small>Disponível na</small>
+                  <small>${escaparHtml(dic.disponivelNa)}</small>
                   <strong>App Store</strong>
                 </span>
               </a>
-              <a class="store-badge" href="${URL_LOJA_ANDROID}" target="_blank" rel="noopener noreferrer" aria-label="Baixar no Google Play">
+              <a class="store-badge" href="${URL_LOJA_ANDROID}" target="_blank" rel="noopener noreferrer" aria-label="${escaparHtml(dic.baixarGooglePlayAria)}">
                 ${SVG_GOOGLE_PLAY}
                 <span class="store-badge-text">
-                  <small>Disponível no</small>
+                  <small>${escaparHtml(dic.disponivelNa)}</small>
                   <strong>Google Play</strong>
                 </span>
               </a>
             </div>`;
 }
 
-export function renderizarCabecalhoSite(naPaginaIndice = false): string {
+export function renderizarCabecalhoSite(
+  naPaginaIndice = false,
+  idioma: IdiomaOficialAresta = "pt",
+  caminhoBaseSeletor = "/croquis"
+): string {
+  const dic = obterDicionarioVitrine(idioma);
+  const urlSite = construirUrlSiteLocalizado(idioma);
+  const hrefCroquis = construirCaminhoLocalizadoVitrine(idioma, "/croquis");
   const botaoCroquis = naPaginaIndice
     ? ""
-    : `\n        <a href="/croquis" class="btn-site">Croquis</a>`;
+    : `\n        <a href="${escaparHtml(hrefCroquis)}" class="btn-site">${escaparHtml(dic.rotuloCroquis)}</a>`;
   return `<header class="header">
     <div class="nav">
-      <a href="${URL_SITE_PRINCIPAL}" class="logo" aria-label="Aresta Climb - Início">
+      <a href="${escaparHtml(urlSite)}" class="logo" aria-label="${escaparHtml(dic.logoAria)}">
         <img src="${URL_LOGO_APP}" alt="Aresta Climb Logo" class="logo-img" width="32" height="32">
         <span>ARESTA CLIMB</span>
       </a>
       <div class="nav-actions">
-        <button class="theme-toggle" id="themeToggle" type="button" aria-label="Alternar tema claro e escuro">◐</button>${botaoCroquis}
-        <a href="${URL_SITE_PRINCIPAL}" class="btn-site"><span class="texto-desktop-longo">Conhecer o App ↗</span><span class="texto-desktop-curto">App ↗</span></a>
+        ${renderizarSeletorIdiomaVitrine(idioma, caminhoBaseSeletor)}
+        <button class="theme-toggle" id="themeToggle" type="button" aria-label="${escaparHtml(dic.alternarTemaAria)}">◐</button>${botaoCroquis}
+        <a href="${escaparHtml(urlSite)}" class="btn-site"><span class="texto-desktop-longo">${escaparHtml(dic.conhecerAppLongo)}</span><span class="texto-desktop-curto">${escaparHtml(dic.conhecerAppCurto)}</span></a>
       </div>
     </div>
   </header>`;
 }
 
-export function renderizarRodapeSite(): string {
+export function renderizarRodapeSite(
+  idioma: IdiomaOficialAresta = "pt"
+): string {
+  const dic = obterDicionarioVitrine(idioma);
+  const urlSite = construirUrlSiteLocalizado(idioma);
+  const hrefCroquis = construirCaminhoLocalizadoVitrine(idioma, "/croquis");
   return `<footer class="site-footer">
     <div class="footer-inner">
-      <span>© 2026 Aresta Climb · Croquis de escalada 100% offline</span>
+      <span>${escaparHtml(dic.rodapeTexto)}</span>
       <div class="footer-links">
-        <a href="/croquis">Explorar Croquis</a>
-        <a href="${URL_SITE_PRINCIPAL}">arestaclimb.com</a>
+        <a href="${escaparHtml(hrefCroquis)}">${escaparHtml(dic.rodapeExplorarCroquis)}</a>
+        <a href="${escaparHtml(urlSite)}">arestaclimb.com</a>
         <a href="${URL_LOJA_IOS}" target="_blank" rel="noopener noreferrer">App Store</a>
         <a href="${URL_LOJA_ANDROID}" target="_blank" rel="noopener noreferrer">Google Play</a>
       </div>
@@ -493,8 +631,17 @@ interface ItemBreadcrumb {
   caminho: string | null;
 }
 
-function construirBreadcrumbs(entidade: ResumoEntidadeLink): ItemBreadcrumb[] {
-  const itens: ItemBreadcrumb[] = [{ nome: "Croquis", caminho: "/croquis" }];
+function construirBreadcrumbs(
+  entidade: ResumoEntidadeLink,
+  idioma: IdiomaOficialAresta
+): ItemBreadcrumb[] {
+  const dic = obterDicionarioVitrine(idioma);
+  const itens: ItemBreadcrumb[] = [
+    {
+      nome: dic.rotuloCroquis,
+      caminho: construirCaminhoLocalizadoVitrine(idioma, "/croquis"),
+    },
+  ];
 
   if (entidade.tipo !== "croqui") {
     const slugCroqui = construirSlugCanonicoEntidade({
@@ -506,7 +653,10 @@ function construirBreadcrumbs(entidade: ResumoEntidadeLink): ItemBreadcrumb[] {
     });
     itens.push({
       nome: entidade.croqui_nome,
-      caminho: construirCaminhoVitrineEntidade(entidade.croqui_uid, slugCroqui),
+      caminho: construirCaminhoLocalizadoVitrine(
+        idioma,
+        construirCaminhoVitrineEntidade(entidade.croqui_uid, slugCroqui)
+      ),
     });
   }
 
@@ -520,7 +670,10 @@ function construirBreadcrumbs(entidade: ResumoEntidadeLink): ItemBreadcrumb[] {
     });
     itens.push({
       nome: removerPrefixoRedundante(entidade.grupo_nome, "Grupo"),
-      caminho: construirCaminhoVitrineEntidade(entidade.grupo_uid, slugGrupo),
+      caminho: construirCaminhoLocalizadoVitrine(
+        idioma,
+        construirCaminhoVitrineEntidade(entidade.grupo_uid, slugGrupo)
+      ),
     });
   }
 
@@ -534,12 +687,25 @@ function construirBreadcrumbs(entidade: ResumoEntidadeLink): ItemBreadcrumb[] {
     });
     itens.push({
       nome: removerPrefixoRedundante(entidade.setor_nome, "Setor"),
-      caminho: construirCaminhoVitrineEntidade(entidade.setor_uid, slugSetor),
+      caminho: construirCaminhoLocalizadoVitrine(
+        idioma,
+        construirCaminhoVitrineEntidade(entidade.setor_uid, slugSetor)
+      ),
     });
   }
 
   itens.push({ nome: entidade.nome, caminho: null });
   return itens;
+}
+
+/** Serializa JSON com escape estrito para injeção segura dentro de blocos `<script>`. */
+export function serializarJsonSeguroParaScript(valor: unknown): string {
+  return JSON.stringify(valor)
+    .replace(/</g, "\\u003c")
+    .replace(/>/g, "\\u003e")
+    .replace(/&/g, "\\u0026")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
 }
 
 function renderizarJsonLdBreadcrumbs(
@@ -558,25 +724,26 @@ function renderizarJsonLdBreadcrumbs(
         : urlCanonico,
     })),
   };
-  return `<script type="application/ld+json">${JSON.stringify(payload).replace(/</g, "\\u003c")}</script>`;
+  return `<script type="application/ld+json">${serializarJsonSeguroParaScript(payload)}</script>`;
 }
 
 function renderizarSecaoSubentidades(
   entidade: ResumoEntidadeLink,
   subentidades: SubentidadeVitrine[],
+  idioma: IdiomaOficialAresta,
   tituloCustomizado?: string
 ): string {
   if (subentidades.length === 0) {
     return "";
   }
-
+  const dic = obterDicionarioVitrine(idioma);
   const tituloSecao =
     tituloCustomizado ??
     (entidade.tipo === "croqui"
-      ? `Setores e Grupos deste Pico (${subentidades.length})`
+      ? dic.tituloSubentidadesCroqui(subentidades.length)
       : entidade.tipo === "grupo"
-        ? `Setores deste Grupo (${subentidades.length})`
-        : `Vias e Boulders deste Setor (${subentidades.length})`);
+        ? dic.tituloSubentidadesGrupo(subentidades.length)
+        : dic.tituloSubentidadesSetor(subentidades.length));
 
   const itensHtml = subentidades.map((sub) => {
     const slugSub = construirSlugCanonicoEntidade({
@@ -586,21 +753,26 @@ function renderizarSecaoSubentidades(
       cidade: entidade.cidade,
       estado: entidade.estado,
     });
-    const hrefSub = construirCaminhoVitrineEntidade(sub.uid, slugSub);
-    const modSub = formatarModalidade(sub.escalada_tipo ?? null);
+    const hrefSub = construirCaminhoLocalizadoVitrine(
+      idioma,
+      construirCaminhoVitrineEntidade(sub.uid, slugSub)
+    );
+    const modSub = formatarModalidade(sub.escalada_tipo ?? null, idioma);
     const metaPartes: string[] = [];
-    if (sub.tipo === "grupo") metaPartes.push("Grupo de setores");
+    if (sub.tipo === "grupo") metaPartes.push(dic.metaSubGrupo);
     if (sub.tipo === "setor") {
       metaPartes.push(
         sub.grupo_nome
-          ? `Setor • ${removerPrefixoRedundante(sub.grupo_nome, "Grupo")}`
-          : "Setor de escalada"
+          ? dic.metaSubSetorComGrupo(
+              removerPrefixoRedundante(sub.grupo_nome, "Grupo")
+            )
+          : dic.metaSubSetor
       );
     }
     if (modSub) metaPartes.push(modSub);
 
     const badgeGrauHtml = sub.escalada_grau
-      ? `<span class="sub-grau">${escaparHtml(sub.escalada_grau)}</span>`
+      ? `<span class="sub-grau" dir="ltr">${escaparHtml(sub.escalada_grau)}</span>`
       : `<span class="sub-seta" aria-hidden="true">→</span>`;
 
     return `<li>
@@ -617,7 +789,7 @@ function renderizarSecaoSubentidades(
   return `<section class="secao-subentidades" aria-label="${escaparHtml(tituloSecao)}">
         <div class="cabecalho-subentidades">
           <h2>${escaparHtml(tituloSecao)}</h2>
-          <span>Fotos traçadas das paredes e betas completos disponíveis offline no app Aresta.</span>
+          <span>${escaparHtml(dic.subtituloSubentidades)}</span>
         </div>
         <ul class="lista-subentidades">
           ${itensHtml.join("\n          ")}
@@ -626,73 +798,76 @@ function renderizarSecaoSubentidades(
 }
 
 function renderizarBlocoFichaTecnicaEscalada(
-  ficha?: FichaTecnicaEscaladaVitrine
+  ficha: FichaTecnicaEscaladaVitrine | undefined,
+  idioma: IdiomaOficialAresta
 ): string {
   if (!ficha) {
     return "";
   }
-
+  const dic = obterDicionarioVitrine(idioma);
   const linhasFicha: Array<[string, string]> = [];
   if (ficha.equivalenciaGrau) {
     const eq = ficha.equivalenciaGrau;
-    const partesGrau = [`BR ${eq.br}`];
-    if (eq.fr) partesGrau.push(`Francês ${eq.fr}`);
-    if (eq.yds) partesGrau.push(`YDS ${eq.yds}`);
-    linhasFicha.push(["Equivalência de grau", partesGrau.join(" · ")]);
+    const partesGrau = [`${dic.fichaGrauBr} ${eq.br}`];
+    if (eq.fr) partesGrau.push(`${dic.fichaGrauFr} ${eq.fr}`);
+    if (eq.yds) partesGrau.push(`${dic.fichaGrauYds} ${eq.yds}`);
+    linhasFicha.push([dic.fichaEquivalenciaGrau, partesGrau.join(" · ")]);
   } else if (ficha.grauBoulder) {
-    linhasFicha.push(["Graduação V-Scale", ficha.grauBoulder]);
+    linhasFicha.push([dic.fichaGrauVScale, ficha.grauBoulder]);
   }
   if (ficha.grauArtificial) {
-    linhasFicha.push(["Grau em artificial", ficha.grauArtificial]);
+    linhasFicha.push([dic.fichaGrauArtificial, ficha.grauArtificial]);
   }
   if (ficha.tipoParede) {
-    linhasFicha.push(["Inclinação da parede", ficha.tipoParede]);
+    linhasFicha.push([dic.fichaInclinacaoParede, ficha.tipoParede]);
   }
   if (ficha.extensaoMetros) {
-    linhasFicha.push(["Extensão / Comprimento", `${ficha.extensaoMetros} m`]);
+    linhasFicha.push([dic.fichaExtensao, `${ficha.extensaoMetros} m`]);
   }
   if (ficha.alturaMetros) {
-    linhasFicha.push(["Altura", `${ficha.alturaMetros} m`]);
+    linhasFicha.push([dic.fichaAltura, `${ficha.alturaMetros} m`]);
   }
   if (ficha.numeroEnfiadas) {
     const sufixoMaior = ficha.comprimentoMaiorEnfiadaMetros
-      ? ` (maior enfiada: ${ficha.comprimentoMaiorEnfiadaMetros} m)`
+      ? dic.formatarMaiorEnfiada(ficha.comprimentoMaiorEnfiadaMetros)
       : "";
-    linhasFicha.push(["Enfiadas", `${ficha.numeroEnfiadas}${sufixoMaior}`]);
+    linhasFicha.push([dic.fichaEnfiadas, `${ficha.numeroEnfiadas}${sufixoMaior}`]);
   }
   if (ficha.estiloProtecaoMultiplas) {
-    linhasFicha.push(["Estilo de proteção", ficha.estiloProtecaoMultiplas]);
+    linhasFicha.push([dic.fichaEstiloProtecao, ficha.estiloProtecaoMultiplas]);
   }
   if (ficha.protecoesIntermediarias || ficha.protecoesParada) {
     const partesProt: string[] = [];
     if (ficha.protecoesIntermediarias) {
-      partesProt.push(`${ficha.protecoesIntermediarias} proteções`);
+      partesProt.push(
+        dic.formatarProtecoesIntermediarias(ficha.protecoesIntermediarias)
+      );
     }
     if (ficha.protecoesParada) {
-      partesProt.push(`${ficha.protecoesParada} na parada`);
+      partesProt.push(dic.formatarProtecoesParada(ficha.protecoesParada));
     }
-    linhasFicha.push(["Proteções fixas / Costuras", partesProt.join(" · ")]);
+    linhasFicha.push([dic.fichaProtecoesFixas, partesProt.join(" · ")]);
   }
   if (ficha.tipoAncoragem) {
-    linhasFicha.push(["Ancoragem / Parada", ficha.tipoAncoragem]);
+    linhasFicha.push([dic.fichaAncoragem, ficha.tipoAncoragem]);
   }
   if (ficha.equipamentoMovel) {
-    linhasFicha.push(["Equipamento móvel", ficha.equipamentoMovel]);
+    linhasFicha.push([dic.fichaEquipamentoMovel, ficha.equipamentoMovel]);
   }
   if (ficha.exposicao) {
-    linhasFicha.push(["Exposição", ficha.exposicao]);
+    linhasFicha.push([dic.fichaExposicao, ficha.exposicao]);
   }
   if (ficha.duracao) {
-    linhasFicha.push(["Duração estimada", ficha.duracao]);
+    linhasFicha.push([dic.fichaDuracao, ficha.duracao]);
   }
   if (ficha.conquistadores.length > 0) {
-    linhasFicha.push(["Conquista", ficha.conquistadores.join(", ")]);
+    linhasFicha.push([dic.fichaConquista, ficha.conquistadores.join(", ")]);
   }
   if (ficha.dataAbertura) {
-    linhasFicha.push(["Ano / Data de abertura", ficha.dataAbertura]);
+    linhasFicha.push([dic.fichaDataAbertura, ficha.dataAbertura]);
   }
   if (ficha.dataManutencao) {
-    linhasFicha.push(["Última manutenção", ficha.dataManutencao]);
+    linhasFicha.push([dic.fichaUltimaManutencao, ficha.dataManutencao]);
   }
 
   if (!ficha.destaque && linhasFicha.length === 0) {
@@ -700,7 +875,7 @@ function renderizarBlocoFichaTecnicaEscalada(
   }
 
   const seloDestaque = ficha.destaque
-    ? `<div class="selo-destaque-via">★ Destaque do setor</div>`
+    ? `<div class="selo-destaque-via">${escaparHtml(dic.seloDestaqueSetor)}</div>`
     : "";
   const itensDl = linhasFicha
     .map(
@@ -709,23 +884,51 @@ function renderizarBlocoFichaTecnicaEscalada(
     )
     .join("\n              ");
 
-  return `<section class="painel-detalhes-binarypb" aria-label="Ficha técnica da escalada">
+  return `<section class="painel-detalhes-binarypb" aria-label="${escaparHtml(dic.fichaTecnicaAria)}">
             <div class="topo-ficha-tecnica">
-              <h2>Ficha Técnica</h2>
+              <h2>${escaparHtml(dic.fichaTecnicaTitulo)}</h2>
               ${seloDestaque}
             </div>
             ${linhasFicha.length > 0 ? `<dl class="grade-ficha-tecnica">\n              ${itensDl}\n            </dl>` : ""}
           </section>`;
 }
 
+function renderizarBannerTransparenciaTraducao(
+  transparencia: TransparenciaTraducaoVitrine | undefined,
+  idioma: IdiomaOficialAresta
+): string {
+  if (!transparencia || transparencia.status === "nenhum") {
+    return "";
+  }
+  const dic = obterDicionarioVitrine(idioma);
+  let mensagem: string;
+  if (transparencia.status === "desatualizada") {
+    mensagem = dic.avisoTraducaoDesatualizada;
+  } else if (transparencia.status === "ia") {
+    mensagem = dic.avisoTraducaoIa;
+  } else {
+    mensagem = dic.avisoConteudoOriginal(transparencia.idiomaOriginal.toUpperCase());
+  }
+  return `<p class="aviso-transparencia-traducao" role="note">${escaparHtml(mensagem)}</p>`;
+}
+
 function renderizarBlocosEnriquecidosBinaryPb(
-  detalhes?: DetalhesEntidadeVitrine | null
+  detalhes: DetalhesEntidadeVitrine | null | undefined,
+  idioma: IdiomaOficialAresta
 ): string {
   if (!detalhes) {
     return "";
   }
-
+  const dic = obterDicionarioVitrine(idioma);
   const secoes: string[] = [];
+
+  const bannerTransparencia = renderizarBannerTransparenciaTraducao(
+    detalhes.transparenciaTraducao,
+    idioma
+  );
+  if (bannerTransparencia) {
+    secoes.push(bannerTransparencia);
+  }
 
   // 1. Pílulas de contagem por modalidade + logística do setor
   const chips: string[] = detalhes.estatisticasModalidades.map(
@@ -734,42 +937,73 @@ function renderizarBlocosEnriquecidosBinaryPb(
   if (detalhes.logisticaSetor) {
     const log = detalhes.logisticaSetor;
     if (log.sinalDeCelular) {
-      chips.push(`<span class="chip-detalhe">📶 Sinal de celular</span>`);
+      chips.push(`<span class="chip-detalhe">${escaparHtml(dic.logisticaSinalCelular)}</span>`);
     }
     if (log.amigavelACriancas) {
-      chips.push(`<span class="chip-detalhe">🧒 Amigável a crianças</span>`);
+      chips.push(`<span class="chip-detalhe">${escaparHtml(dic.logisticaCriancas)}</span>`);
     }
     if (log.amigavelABebes) {
-      chips.push(`<span class="chip-detalhe">👶 Amigável a bebês</span>`);
+      chips.push(`<span class="chip-detalhe">${escaparHtml(dic.logisticaBebes)}</span>`);
     }
   }
   if (chips.length > 0) {
     secoes.push(
-      `<div class="lista-chips-detalhes" aria-label="Resumo e logística">${chips.join("")}</div>`
+      `<div class="lista-chips-detalhes" aria-label="${escaparHtml(dic.resumoLogisticaAria)}">${chips.join("")}</div>`
     );
   }
 
   // 2. Ficha técnica da escalada
   const htmlFicha = renderizarBlocoFichaTecnicaEscalada(
-    detalhes.fichaTecnicaEscalada
+    detalhes.fichaTecnicaEscalada,
+    idioma
   );
   if (htmlFicha) {
     secoes.push(htmlFicha);
   }
 
-  // 3. Descrições Markdown autorais e seções extras
+  // 3. Descrições Markdown autorais e seções extras (isolando lang/dir apenas nos blocos em fallback original)
   if (detalhes.descricoesHtml.length > 0 || detalhes.secoesExtras.length > 0) {
-    const corpoExtras = detalhes.secoesExtras
-      .map(
-        (sec) =>
-          `<div class="subsecao-markdown"><h3>${escaparHtml(sec.titulo)}</h3>${sec.html}</div>`
-      )
+    const attrFallback = detalhes.transparenciaTraducao
+      ? ` lang="${escaparHtml(detalhes.transparenciaTraducao.idiomaOriginal)}" dir="${detalhes.transparenciaTraducao.dirConteudoOriginal}"`
+      : "";
+    const usarFallbackLegado =
+      detalhes.transparenciaTraducao?.status === "original_fallback";
+
+    const corpoDescricoes = detalhes.descricoesHtml
+      .map((htmlBloco, idx) => {
+        const blocoEmOriginal =
+          detalhes.descricoesEmIdiomaOriginal?.[idx] ?? usarFallbackLegado;
+        return blocoEmOriginal && attrFallback
+          ? `<div class="bloco-idioma-original"${attrFallback}>${htmlBloco}</div>`
+          : htmlBloco;
+      })
       .join("\n            ");
+
+    const corpoExtras = detalhes.secoesExtras
+      .map((sec) => {
+        const attrTitulo =
+          sec.tituloEmIdiomaOriginal && attrFallback ? attrFallback : "";
+        const attrSubtitulo =
+          sec.subtituloEmIdiomaOriginal && attrFallback ? attrFallback : "";
+        const corpoEmOriginal = sec.emIdiomaOriginal ?? usarFallbackLegado;
+        const subHtml = sec.subtitulo
+          ? `<p class="subtitulo-secao-markdown"${attrSubtitulo}>${escaparHtml(sec.subtitulo)}</p>`
+          : "";
+        const corpoSecHtml =
+          corpoEmOriginal && attrFallback
+            ? `<div class="bloco-idioma-original"${attrFallback}>${sec.html}</div>`
+            : sec.html;
+        return `<div class="subsecao-markdown"><h3${attrTitulo}>${escaparHtml(sec.titulo)}</h3>${subHtml}${corpoSecHtml}</div>`;
+      })
+      .join("\n            ");
+
     secoes.push(
-      `<section class="painel-detalhes-binarypb prosa-markdown" aria-label="Descrição e informações">
-            <h2>Sobre este local / linha</h2>
-            ${detalhes.descricoesHtml.join("\n            ")}
+      `<section class="painel-detalhes-binarypb prosa-markdown" aria-label="${escaparHtml(dic.secaoSobreAria)}">
+            <h2>${escaparHtml(dic.secaoSobreTitulo)}</h2>
+            <div class="conteudo-autoral-croqui">
+            ${corpoDescricoes}
             ${corpoExtras}
+            </div>
           </section>`
     );
   }
@@ -780,7 +1014,7 @@ function renderizarBlocosEnriquecidosBinaryPb(
     const blocosInst: string[] = [];
     if (inst.creditos.length > 0) {
       blocosInst.push(
-        `<p class="linha-institucional"><strong>Créditos do guia:</strong> ${escaparHtml(inst.creditos.join(", "))}</p>`
+        `<p class="linha-institucional"><strong>${escaparHtml(dic.rotuloCreditosGuia)}</strong> ${escaparHtml(inst.creditos.join(", "))}</p>`
       );
     }
     if (inst.nomeAssociacao) {
@@ -788,7 +1022,7 @@ function renderizarBlocosEnriquecidosBinaryPb(
         ? `<a class="link-abrir-app" href="${escaparHtml(inst.urlFiliacaoAssociacao)}" target="_blank" rel="noopener noreferrer">${escaparHtml(inst.nomeAssociacao)} ↗</a>`
         : escaparHtml(inst.nomeAssociacao);
       blocosInst.push(
-        `<p class="linha-institucional"><strong>Associação local:</strong> ${linkAssoc}</p>`
+        `<p class="linha-institucional"><strong>${escaparHtml(dic.rotuloAssociacaoLocal)}</strong> ${linkAssoc}</p>`
       );
     }
     if (inst.patrocinadores.length > 0) {
@@ -803,12 +1037,12 @@ function renderizarBlocosEnriquecidosBinaryPb(
         })
         .join(" · ");
       blocosInst.push(
-        `<p class="linha-institucional"><strong>Apoio local:</strong> ${itensPat}</p>`
+        `<p class="linha-institucional"><strong>${escaparHtml(dic.rotuloApoioLocal)}</strong> ${itensPat}</p>`
       );
     }
     secoes.push(
-      `<section class="painel-detalhes-binarypb" aria-label="Créditos e associação local">
-            <h2>Comunidade e Créditos</h2>
+      `<section class="painel-detalhes-binarypb" aria-label="${escaparHtml(dic.secaoInstitucionalAria)}">
+            <h2>${escaparHtml(dic.secaoInstitucionalTitulo)}</h2>
             ${blocosInst.join("\n            ")}
           </section>`
     );
@@ -913,7 +1147,8 @@ function renderizarElementoDestaqueSvg(
 function renderizarPreviaMapaEscaladaHtml(
   previa: PreviaMapaEscaladaVitrine,
   entidade: ResumoEntidadeLink,
-  deepLinkMapaApp: string
+  deepLinkMapaApp: string,
+  idioma: IdiomaOficialAresta
 ): string {
   const w = previa.larguraMapa;
   const h = previa.alturaMapa;
@@ -925,7 +1160,10 @@ function renderizarPreviaMapaEscaladaHtml(
   const elementosSvg = previa.elementosDestaque
     .map(renderizarElementoDestaqueSvg)
     .join("");
-  const altMapa = `Mapa estático da escalada ${entidade.nome} em ${entidade.croqui_nome}`;
+  const altMapa = obterDicionarioVitrine(idioma).altMapaEscalada(
+    entidade.nome,
+    entidade.croqui_nome
+  );
 
   return `<figure class="previa-mapa-escalada">
           <div class="palco-mapa-estatico" style="aspect-ratio: ${w} / ${h}; --razao-mapa: ${razao};">
@@ -956,21 +1194,27 @@ function renderizarBannerMapaThumbnailHtml(
 
 /**
  * Renderiza a página HTML SSR de uma entidade (`croqui`, `grupo`, `setor` ou `escalada`)
- * na rota canônica `https://arestaclimb.com/croquis/<uid>/<slug>`, enriquecida quando
- * `detalhesBinaryPb` está disponível a partir do pacote `compilado.binarypb` no R2.
+ * na rota `https://arestaclimb.com[/<lang>]/croquis/<uid>/<slug>`, preservando `aresta://`
+ * e `apple-itunes-app` sem prefixo de idioma para compatibilidade total com `aresta_app`.
  */
 export function renderizarPaginaEntidade(
   entidade: ResumoEntidadeLink,
   rota: MetadadosRotaLink,
   detalhesBinaryPb?: DetalhesEntidadeVitrine | null,
-  versaoThumbnail?: string | null
+  versaoThumbnail?: string | null,
+  idioma: IdiomaOficialAresta = "pt"
 ): string {
-  const tituloOg = escaparHtml(construirTituloOpenGraph(entidade));
+  const metaIdioma = obterMetadadosIdiomaVitrine(idioma);
+  const dic = obterDicionarioVitrine(idioma);
+  const dir = metaIdioma.eh_rtl ? "rtl" : "ltr";
+
+  const tituloOg = escaparHtml(construirTituloOpenGraph(entidade, idioma));
   const descricaoOg = escaparHtml(
     construirDescricaoOpenGraph(
       entidade,
       rota.abrir_mapa,
-      detalhesBinaryPb?.textoResumoPlano
+      detalhesBinaryPb?.textoResumoPlano,
+      idioma
     )
   );
   const metaRobotsPlaceholder =
@@ -988,11 +1232,12 @@ export function renderizarPaginaEntidade(
     entidade.uid,
     slugCanonico
   );
-  const urlCanonico = construirUrlCanonicaVitrine(entidade);
+  const urlCanonicaPt = construirUrlCanonicaVitrine(entidade);
+  const urlLocalizada = construirUrlLocalizadaVitrine(idioma, caminhoCanonico);
   const deepLinkApp = `aresta://arestaclimb.com${caminhoCanonico}`;
   const deepLinkMapaApp = `${deepLinkApp}?mapa=1`;
 
-  const breadcrumbs = construirBreadcrumbs(entidade);
+  const breadcrumbs = construirBreadcrumbs(entidade, idioma);
   const breadcrumbsHtml = breadcrumbs
     .map((b) =>
       b.caminho
@@ -1002,8 +1247,11 @@ export function renderizarPaginaEntidade(
     .join('<span class="sep-bc" aria-hidden="true">›</span>');
 
   const localizacao = formatarLocalizacao(entidade.cidade, entidade.estado);
-  const rotuloTipo = obterRotuloTipoEntidade(entidade);
-  const modalidadeFormatada = formatarModalidade(entidade.escalada_tipo);
+  const rotuloTipo = obterRotuloTipoEntidade(entidade, idioma);
+  const modalidadeFormatada = formatarModalidade(
+    entidade.escalada_tipo,
+    idioma
+  );
   const nomeSetorLimpo = entidade.setor_nome
     ? removerPrefixoRedundante(entidade.setor_nome, "Setor")
     : null;
@@ -1016,60 +1264,68 @@ export function renderizarPaginaEntidade(
   if (localizacao) partesSubtitulo.push(localizacao);
   if (modalidadeFormatada) partesSubtitulo.push(modalidadeFormatada);
   if (entidade.escalada_grau) {
-    partesSubtitulo.push(`Graduação ${entidade.escalada_grau}`);
+    partesSubtitulo.push(dic.subtituloGraduacao(entidade.escalada_grau));
   }
   if (partesSubtitulo.length === 0) partesSubtitulo.push(rotuloTipo);
   const subtituloResumo = escaparHtml(partesSubtitulo.join(" • "));
 
-  const payloadTelemetriaJson = JSON.stringify({
+  // Não serializa parâmetros crus da query string (utm_source/utm_medium) no HTML SSR cacheável:
+  // o script client-side abaixo lê `window.location.search` no navegador, evitando XSS refletido / cache poisoning.
+  const payloadTelemetriaJson = serializarJsonSeguroParaScript({
     uid: entidade.uid,
     tipo: entidade.tipo,
     id_slug: entidade.id_slug,
-    abrir_mapa: rota.abrir_mapa,
-    origem_link: rota.origem_link,
-    utm_source: rota.utm_source,
-    utm_medium: rota.utm_medium,
+    abrir_mapa: false,
+    origem_link: null,
+    utm_source: null,
+    utm_medium: null,
   });
 
   const cardsContextoHtml: string[] = [];
   if (entidade.tipo !== "croqui") {
-    const hrefCroqui = construirCaminhoVitrineEntidade(
-      entidade.croqui_uid,
-      construirSlugCanonicoEntidade({
-        tipo: "croqui",
-        nome: entidade.croqui_nome,
-        croqui_nome: entidade.croqui_nome,
-        cidade: entidade.cidade,
-        estado: entidade.estado,
-      })
+    const hrefCroqui = construirCaminhoLocalizadoVitrine(
+      idioma,
+      construirCaminhoVitrineEntidade(
+        entidade.croqui_uid,
+        construirSlugCanonicoEntidade({
+          tipo: "croqui",
+          nome: entidade.croqui_nome,
+          croqui_nome: entidade.croqui_nome,
+          cidade: entidade.cidade,
+          estado: entidade.estado,
+        })
+      )
     );
     cardsContextoHtml.push(
       `<li><a class="card-contexto card-contexto-link" href="${escaparHtml(hrefCroqui)}">
               <span class="icone-contexto" aria-hidden="true">⛰</span>
               <div class="texto-contexto">
-                <strong>Croqui: ${escaparHtml(entidade.croqui_nome)}</strong>
-                <span>Ver todos os setores deste pico →</span>
+                <strong>${escaparHtml(dic.cardCroquiTitulo(entidade.croqui_nome))}</strong>
+                <span>${escaparHtml(dic.cardCroquiSub)}</span>
               </div>
             </a></li>`
     );
   }
   if (nomeGrupoLimpo) {
     const hrefGrupo = entidade.grupo_uid
-      ? construirCaminhoVitrineEntidade(
-          entidade.grupo_uid,
-          construirSlugCanonicoEntidade({
-            tipo: "grupo",
-            nome: entidade.grupo_nome!,
-            croqui_nome: entidade.croqui_nome,
-            cidade: entidade.cidade,
-            estado: entidade.estado,
-          })
+      ? construirCaminhoLocalizadoVitrine(
+          idioma,
+          construirCaminhoVitrineEntidade(
+            entidade.grupo_uid,
+            construirSlugCanonicoEntidade({
+              tipo: "grupo",
+              nome: entidade.grupo_nome!,
+              croqui_nome: entidade.croqui_nome,
+              cidade: entidade.cidade,
+              estado: entidade.estado,
+            })
+          )
         )
       : null;
     const conteudoGrupo = `<span class="icone-contexto" aria-hidden="true">🧭</span>
               <div class="texto-contexto">
-                <strong>Grupo: ${escaparHtml(nomeGrupoLimpo)}</strong>
-                <span>Agrupamento de setores do pico</span>
+                <strong>${escaparHtml(dic.cardGrupoTitulo(nomeGrupoLimpo))}</strong>
+                <span>${escaparHtml(dic.cardGrupoSub)}</span>
               </div>`;
     cardsContextoHtml.push(
       hrefGrupo
@@ -1079,21 +1335,24 @@ export function renderizarPaginaEntidade(
   }
   if (nomeSetorLimpo) {
     const hrefSetor = entidade.setor_uid
-      ? construirCaminhoVitrineEntidade(
-          entidade.setor_uid,
-          construirSlugCanonicoEntidade({
-            tipo: "setor",
-            nome: entidade.setor_nome!,
-            croqui_nome: entidade.croqui_nome,
-            cidade: entidade.cidade,
-            estado: entidade.estado,
-          })
+      ? construirCaminhoLocalizadoVitrine(
+          idioma,
+          construirCaminhoVitrineEntidade(
+            entidade.setor_uid,
+            construirSlugCanonicoEntidade({
+              tipo: "setor",
+              nome: entidade.setor_nome!,
+              croqui_nome: entidade.croqui_nome,
+              cidade: entidade.cidade,
+              estado: entidade.estado,
+            })
+          )
         )
       : null;
     const conteudoSetor = `<span class="icone-contexto" aria-hidden="true">📍</span>
               <div class="texto-contexto">
-                <strong>Setor: ${escaparHtml(nomeSetorLimpo)}</strong>
-                <span>Ver todas as vias deste setor →</span>
+                <strong>${escaparHtml(dic.cardSetorTitulo(nomeSetorLimpo))}</strong>
+                <span>${escaparHtml(dic.cardSetorSub)}</span>
               </div>`;
     cardsContextoHtml.push(
       hrefSetor
@@ -1104,10 +1363,10 @@ export function renderizarPaginaEntidade(
   if (entidade.escalada_grau) {
     cardsContextoHtml.push(
       `<li class="card-contexto">
-              <span class="icone-contexto badge-grau" aria-hidden="true">${escaparHtml(entidade.escalada_grau)}</span>
+              <span class="icone-contexto badge-grau" dir="ltr" aria-hidden="true">${escaparHtml(entidade.escalada_grau)}</span>
               <div class="texto-contexto">
-                <strong>Graduação: ${escaparHtml(entidade.escalada_grau)}</strong>
-                <span>Grau técnico registrado no guia</span>
+                <strong>${escaparHtml(dic.cardGraduacaoTitulo(entidade.escalada_grau))}</strong>
+                <span>${escaparHtml(dic.cardGraduacaoSub)}</span>
               </div>
             </li>`
     );
@@ -1117,8 +1376,8 @@ export function renderizarPaginaEntidade(
       `<li class="card-contexto">
               <span class="icone-contexto" aria-hidden="true">🧗</span>
               <div class="texto-contexto">
-                <strong>Modalidade: ${escaparHtml(modalidadeFormatada)}</strong>
-                <span>Estilo e proteções detalhados no aplicativo</span>
+                <strong>${escaparHtml(dic.cardModalidadeTitulo(modalidadeFormatada))}</strong>
+                <span>${escaparHtml(dic.cardModalidadeSub)}</span>
               </div>
             </li>`
     );
@@ -1128,8 +1387,8 @@ export function renderizarPaginaEntidade(
       `<li><a class="card-contexto card-contexto-link" href="${escaparHtml(urlGoogleMaps)}" target="_blank" rel="noopener noreferrer">
               <span class="icone-contexto" aria-hidden="true">🗺</span>
               <div class="texto-contexto">
-                <strong>Ver região no Google Maps ↗</strong>
-                <span>${localizacao ? `${escaparHtml(localizacao)} • ` : ""}Trilhas internas e GPS offline no app</span>
+                <strong>${escaparHtml(dic.cardMapsTitulo)}</strong>
+                <span>${localizacao ? `${escaparHtml(localizacao)} • ` : ""}${escaparHtml(dic.cardMapsSub)}</span>
               </div>
             </a></li>`
     );
@@ -1138,15 +1397,17 @@ export function renderizarPaginaEntidade(
       `<li class="card-contexto">
               <span class="icone-contexto" aria-hidden="true">🗺</span>
               <div class="texto-contexto">
-                <strong>Localização: ${escaparHtml(localizacao)}</strong>
-                <span>Rotas de acesso e aproximação no aplicativo</span>
+                <strong>${escaparHtml(dic.cardLocalizacaoTitulo(localizacao))}</strong>
+                <span>${escaparHtml(dic.cardLocalizacaoSub)}</span>
               </div>
             </li>`
     );
   }
 
-  const blocosEnriquecidosHtml =
-    renderizarBlocosEnriquecidosBinaryPb(detalhesBinaryPb);
+  const blocosEnriquecidosHtml = renderizarBlocosEnriquecidosBinaryPb(
+    detalhesBinaryPb,
+    idioma
+  );
   const previaMapa =
     entidade.tipo === "escalada"
       ? detalhesBinaryPb?.previaMapaEscalada
@@ -1155,7 +1416,12 @@ export function renderizarPaginaEntidade(
     ? "cartao-entidade cartao-com-previa-mapa"
     : "cartao-entidade";
   const blocoMidiaHeroHtml = previaMapa
-    ? renderizarPreviaMapaEscaladaHtml(previaMapa, entidade, deepLinkMapaApp)
+    ? renderizarPreviaMapaEscaladaHtml(
+        previaMapa,
+        entidade,
+        deepLinkMapaApp,
+        idioma
+      )
     : `<div class="hero-midia">
           <img class="miniatura" src="${escaparHtml(imagemOg)}" alt="${tituloOg}">
           <div class="hero-gradiente"></div>
@@ -1171,28 +1437,30 @@ export function renderizarPaginaEntidade(
       : (entidade.subentidades ?? []);
   const tituloRelacionadas =
     entidade.tipo === "escalada" && listaRelacionadas.length > 0
-      ? `Outras Vias neste Setor (${listaRelacionadas.length})`
+      ? dic.tituloViasIrmas(listaRelacionadas.length)
       : undefined;
   const secaoSubentidadesHtml = renderizarSecaoSubentidades(
     entidade,
     listaRelacionadas,
+    idioma,
     tituloRelacionadas
   );
 
   return `<!DOCTYPE html>
-<html lang="pt-BR" data-theme="dark">
+<html lang="${metaIdioma.codigo_bcp47}" dir="${dir}" data-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">${metaRobotsPlaceholder}
   <title>${tituloOg}</title>
   <meta name="description" content="${descricaoOg}">
-  <link rel="canonical" href="${escaparHtml(urlCanonico)}">
+  <link rel="canonical" href="${escaparHtml(urlLocalizada)}">
+  ${renderizarTagsHreflangVitrine(caminhoCanonico)}
   <meta property="og:type" content="website">
-  <meta property="og:locale" content="pt_BR">
-  <meta property="og:site_name" content="Aresta Croquis de Escalada">
+  <meta property="og:locale" content="${metaIdioma.og_locale}">
+  <meta property="og:site_name" content="${escaparHtml(dic.nomeSite)}">
   <meta property="og:title" content="${tituloOg}">
   <meta property="og:description" content="${descricaoOg}">
-  <meta property="og:url" content="${escaparHtml(urlCanonico)}">
+  <meta property="og:url" content="${escaparHtml(urlLocalizada)}">
   <meta property="og:image" content="${escaparHtml(imagemOg)}">
   <meta property="og:image:secure_url" content="${escaparHtml(imagemOg)}">
   <meta property="og:image:type" content="${tipoImagemOg}">
@@ -1204,12 +1472,12 @@ export function renderizarPaginaEntidade(
   <meta name="twitter:description" content="${descricaoOg}">
   <meta name="twitter:image" content="${escaparHtml(imagemOg)}">
   <meta name="twitter:image:alt" content="${tituloOg}">
-  <meta name="apple-itunes-app" content="app-id=6776467893, app-argument=${escaparHtml(urlCanonico)}">
+  <meta name="apple-itunes-app" content="app-id=6776467893, app-argument=${escaparHtml(urlCanonicaPt)}">
   ${TAGS_FAVICON_SITE}
-  ${renderizarJsonLdBreadcrumbs(breadcrumbs, urlCanonico)}
+  ${renderizarJsonLdBreadcrumbs(breadcrumbs, urlLocalizada)}
   ${SCRIPT_INICIALIZACAO_TEMA}
   <script defer src="${URL_SCRIPT_UMAMI}" data-website-id="${ID_WEBSITE_UMAMI}"></script>
-  <style>${ESTILOS_BASE_DESIGN_SYSTEM}
+  <style>${renderizarEstilosFonteArabeSameOrigin(idioma, true)}${ESTILOS_BASE_DESIGN_SYSTEM}
     .pagina-main {
       flex: 1;
       width: 100%;
@@ -1442,7 +1710,7 @@ export function renderizarPaginaEntidade(
     .link-abrir-app {
       color: var(--accent);
       font-weight: 700;
-      margin-left: 4px;
+      margin-inline-start: 4px;
     }
     .link-abrir-app:hover {
       text-decoration: underline;
@@ -1636,7 +1904,7 @@ export function renderizarPaginaEntidade(
       color: var(--text);
     }
     .prosa-markdown ul, .prosa-markdown ol {
-      padding-left: 20px;
+      padding-inline-start: 20px;
     }
     .prosa-markdown h3, .prosa-markdown h4 {
       font-size: 14px;
@@ -1686,7 +1954,7 @@ export function renderizarPaginaEntidade(
       }
       .cartao-com-previa-mapa .previa-mapa-escalada {
         border-bottom: none;
-        border-right: 1px solid var(--line);
+        border-inline-end: 1px solid var(--line);
       }
       .hero-midia {
         height: 100%;
@@ -1720,32 +1988,32 @@ export function renderizarPaginaEntidade(
   </style>
 </head>
 <body>
-  ${renderizarCabecalhoSite()}
+  ${renderizarCabecalhoSite(false, idioma, caminhoCanonico)}
   <main class="pagina-main">
     <div class="envoltorio-vitrine">
       <article class="${classeCartao}">
         ${blocoMidiaHeroHtml}
         <div class="conteudo-entidade">
-          <nav class="breadcrumbs" aria-label="Navegação estrutural">${breadcrumbsHtml}</nav>
+          <nav class="breadcrumbs" aria-label="${escaparHtml(dic.navegacaoEstruturalAria)}">${breadcrumbsHtml}</nav>
           <div class="cabecalho-entidade">
-            <div class="etiqueta">${escaparHtml(rotuloTipo)}${rota.abrir_mapa ? " • Mapa interativo" : ""}</div>
+            <div class="etiqueta">${escaparHtml(rotuloTipo)}${rota.abrir_mapa ? ` • ${escaparHtml(dic.mapaInterativo)}` : ""}</div>
             <h1>${escaparHtml(entidade.nome)}${entidade.escalada_grau ? ` (${escaparHtml(entidade.escalada_grau)})` : ""}</h1>
           </div>
           <p class="subtitulo-entidade">${subtituloResumo}</p>
           ${bannerMapaThumbnailHtml}
           ${blocosEnriquecidosHtml}
-          <section class="banner-app" id="bannerDownloadApp" aria-label="Download do aplicativo Aresta Climb">
+          <section class="banner-app" id="bannerDownloadApp" aria-label="${escaparHtml(dic.bannerAppAria)}">
             <div class="banner-app-topo">
               <span aria-hidden="true">☁</span>
-              <span>CROQUI OFFLINE NO APLICATIVO</span>
+              <span>${escaparHtml(dic.bannerAppTopo)}</span>
             </div>
             <p class="banner-app-desc">
-              Salve o guia completo no celular para consultar fotos da parede, linhas das vias, betas e mapas 100% offline na rocha.
+              ${escaparHtml(dic.bannerAppDesc)}
             </p>
-            ${renderizarBotoesLojas()}
+            ${renderizarBotoesLojas(idioma)}
             <div class="acao-abrir-app-mobile">
-              Já tem o Aresta instalado?
-              <a class="link-abrir-app" id="linkAbrirAppMobile" href="${escaparHtml(deepLinkApp)}">Abrir no aplicativo →</a>
+              ${escaparHtml(dic.jaTemApp)}
+              <a class="link-abrir-app" id="linkAbrirAppMobile" href="${escaparHtml(deepLinkApp)}">${escaparHtml(dic.abrirNoApp)}</a>
             </div>
           </section>
           <ul class="lista-cards-contexto">
@@ -1756,7 +2024,7 @@ export function renderizarPaginaEntidade(
       ${secaoSubentidadesHtml}
     </div>
   </main>
-  ${renderizarRodapeSite()}
+  ${renderizarRodapeSite(idioma)}
   <script>
     (function () {${SCRIPT_ALTERNANCIA_TEMA}
       var dadosBase = ${payloadTelemetriaJson};
@@ -1800,19 +2068,29 @@ export function renderizarPaginaEntidade(
 }
 
 /**
- * Renderiza uma página HTML amigável para status `404 Not Found`.
+ * Renderiza uma página HTML amigável para status `404 Not Found` localizada nos 9 idiomas.
  */
-export function renderizarPaginaNaoEncontrada(): string {
+export function renderizarPaginaNaoEncontrada(
+  idioma: IdiomaOficialAresta = "pt",
+  opcoes?: { mesmaOrigemFontes?: boolean; caminhoBaseSeletor?: string }
+): string {
+  const metaIdioma = obterMetadadosIdiomaVitrine(idioma);
+  const dic = obterDicionarioVitrine(idioma);
+  const dir = metaIdioma.eh_rtl ? "rtl" : "ltr";
+  const mesmaOrigemFontes = opcoes?.mesmaOrigemFontes ?? true;
+  const caminhoBaseSeletor = opcoes?.caminhoBaseSeletor ?? "/croquis";
+  const urlExplorar = construirUrlLocalizadaVitrine(idioma, "/croquis");
+
   return `<!DOCTYPE html>
-<html lang="pt-BR" data-theme="dark">
+<html lang="${metaIdioma.codigo_bcp47}" dir="${dir}" data-theme="dark">
 <head>
   ${SCRIPT_INICIALIZACAO_TEMA}
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   ${TAGS_FAVICON_SITE}
-  <title>Link não encontrado | Aresta Croquis de Escalada</title>
+  <title>${escaparHtml(dic.erro404TituloAba)}</title>
   <meta name="robots" content="noindex">
-  <style>${ESTILOS_BASE_DESIGN_SYSTEM}
+  <style>${renderizarEstilosFonteArabeSameOrigin(idioma, mesmaOrigemFontes)}${ESTILOS_BASE_DESIGN_SYSTEM}
     .pagina-404 {
       flex: 1;
       display: flex;
@@ -1875,17 +2153,17 @@ export function renderizarPaginaNaoEncontrada(): string {
   </style>
 </head>
 <body>
-  ${renderizarCabecalhoSite()}
+  ${renderizarCabecalhoSite(false, idioma, caminhoBaseSeletor)}
   <main class="pagina-404">
     <section class="cartao-404">
-      <span class="badge-erro">Erro 404</span>
-      <h1>Link não encontrado</h1>
-      <p>O croqui, setor ou via de escalada solicitado não foi encontrado ou o endereço está incorreto.</p>
-      <a class="btn-primario" href="${URL_VITRINE_CROQUIS}">Explorar croquis no Aresta</a>
-      ${renderizarBotoesLojas()}
+      <span class="badge-erro">${escaparHtml(dic.erro404Badge)}</span>
+      <h1>${escaparHtml(dic.erro404Titulo)}</h1>
+      <p>${escaparHtml(dic.erro404Descricao)}</p>
+      <a class="btn-primario" href="${escaparHtml(urlExplorar)}">${escaparHtml(dic.erro404BotaoExplorar)}</a>
+      ${renderizarBotoesLojas(idioma)}
     </section>
   </main>
-  ${renderizarRodapeSite()}
+  ${renderizarRodapeSite(idioma)}
   <script>
     (function () {${SCRIPT_ALTERNANCIA_TEMA}
     })();

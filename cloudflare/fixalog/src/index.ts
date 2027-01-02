@@ -44,11 +44,20 @@ import {
   verificarTokenHmacModeracaoInterna,
 } from "./moderador_midia_ia.ts";
 import {
+  extrairIdiomaEDirecaoXhtml,
+  normalizarIdiomaOficial,
+  resolverIdiomaCascaLaudo,
+  resolverIdiomaRequisicao,
+} from "./i18n_laudo.ts";
+import {
   CABECALHO_CSP_EM_ANALISE,
   CABECALHO_CSP_LAUDO_PUBLICO,
+  CABECALHO_CSP_PAGINA_ERRO,
   MaterialAnexoXhtml,
   renderizarPaginaEmAnaliseLaudo,
+  renderizarPaginaErroLaudo,
   renderizarPaginaPublicaLaudo,
+  type TipoErroPaginaLaudo,
 } from "./renderizador_pagina_laudo.ts";
 import {
   calcularSha256Hex,
@@ -73,9 +82,61 @@ const CABECALHOS_SEGURANCA_FIXALOG = {
 
 const REGEX_ID_SESSAO_VALIDO = /^[a-zA-Z0-9_-]{1,128}$/;
 const REGEX_SHA256_HEX = /^[0-9a-f]{64}$/i;
+const REGEX_VERSAO_INTEIRA_CANONICA = /^[1-9]\d*$/;
 
 function validarIdSessao(idSessao: string): boolean {
   return REGEX_ID_SESSAO_VALIDO.test(idSessao);
+}
+
+function decodificarSegmentoRota(bruto: string): string | null {
+  try {
+    return decodeURIComponent(bruto);
+  } catch {
+    return null;
+  }
+}
+
+function extrairVersaoQueryEstrita(
+  url: URL,
+): { valida: true; versao: number | null } | { valida: false } {
+  const bruto = url.searchParams.get("v");
+  if (bruto === null) {
+    return { valida: true, versao: null };
+  }
+  if (!REGEX_VERSAO_INTEIRA_CANONICA.test(bruto)) {
+    return { valida: false };
+  }
+  const numero = Number.parseInt(bruto, 10);
+  if (!Number.isSafeInteger(numero) || numero < 1) {
+    return { valida: false };
+  }
+  return { valida: true, versao: numero };
+}
+
+function responderErroHtmlLaudo(params: {
+  status: 400 | 404 | 451;
+  tipoErro: TipoErroPaginaLaudo;
+  idiomaCasca: ReturnType<typeof resolverIdiomaCascaLaudo>;
+  variarPorAcceptLanguage: boolean;
+  caminhoBaseSeletor: string;
+}): Response {
+  const headers: Record<string, string> = {
+    "Content-Type": "text/html; charset=utf-8",
+    "Cache-Control": "no-store",
+    "Content-Security-Policy": CABECALHO_CSP_PAGINA_ERRO,
+    ...CABECALHOS_SEGURANCA_FIXALOG,
+  };
+  if (params.variarPorAcceptLanguage) {
+    headers["Vary"] = "Accept-Language";
+  }
+  return new Response(
+    renderizarPaginaErroLaudo({
+      tipoErro: params.tipoErro,
+      idiomaCasca: params.idiomaCasca,
+      caminhoBaseSeletor: params.caminhoBaseSeletor,
+    }),
+    { status: params.status, headers },
+  );
 }
 
 async function autenticarRequisicaoApiFixalog(
@@ -139,13 +200,12 @@ async function invalidarCacheBordaLaudo(
   const cache = obterCacheBorda(env);
   if (!cache) return;
   const idCodificado = encodeURIComponent(idSessao);
+  const limiteVersoes = Math.min(Math.max(1, maxVersao), 10);
   const urls = [
-    `https://fixalog.app/v/${idCodificado}`,
     `https://fixalog.app/v/${idCodificado}/epub`,
     `https://fixalog.app/sitemap.xml`,
   ];
-  for (let v = 1; v <= Math.max(1, maxVersao); v++) {
-    urls.push(`https://fixalog.app/v/${idCodificado}?v=${v}`);
+  for (let v = 1; v <= limiteVersoes; v++) {
     urls.push(`https://fixalog.app/v/${idCodificado}/epub?v=${v}`);
   }
   await Promise.all(urls.map((u) => cache.delete(u).catch(() => false)));
@@ -804,15 +864,18 @@ export async function processarRequisicaoFixalog(
   // Rota interna assinada por HMAC para inspeção de imagens pelo Cloudflare CSAM Scanning Tool
   const matchCsamScan = path.match(/^\/__csam_scan\/([^/]+)\/v(\d+)\/(.+)$/);
   if (req.method === "GET" && matchCsamScan) {
-    const idSessao = decodeURIComponent(matchCsamScan[1]);
-    if (!validarIdSessao(idSessao)) {
+    const idSessao = decodificarSegmentoRota(matchCsamScan[1]);
+    if (!idSessao || !validarIdSessao(idSessao)) {
       return new Response("Identificador de sessão inválido.", { status: 400 });
     }
     const versao = Number.parseInt(matchCsamScan[2], 10);
-    const caminhoInterno = matchCsamScan[3]
+    const segmentosCaminho = matchCsamScan[3]
       .split("/")
-      .map(decodeURIComponent)
-      .join("/");
+      .map(decodificarSegmentoRota);
+    if (segmentosCaminho.some((seg) => seg === null)) {
+      return new Response("Caminho interno de mídia inválido.", { status: 400 });
+    }
+    const caminhoInterno = segmentosCaminho.join("/");
     const token = url.searchParams.get("token") ?? "";
 
     const tokenValido = await verificarTokenHmacCsamScan({
@@ -869,8 +932,8 @@ export async function processarRequisicaoFixalog(
     /^\/__internal\/moderar\/([^/]+)\/v(\d+)$/,
   );
   if (req.method === "POST" && matchModerarInterno) {
-    const idSessao = decodeURIComponent(matchModerarInterno[1]);
-    if (!validarIdSessao(idSessao)) {
+    const idSessao = decodificarSegmentoRota(matchModerarInterno[1]);
+    if (!idSessao || !validarIdSessao(idSessao)) {
       return respostaJson({ erro: "Identificador de sessão inválido." }, 400);
     }
     const versao = Number.parseInt(matchModerarInterno[2], 10);
@@ -1083,8 +1146,8 @@ export async function processarRequisicaoFixalog(
     if ("erroResposta" in auth) return auth.erroResposta;
     const { usuario } = auth;
 
-    const idSessao = decodeURIComponent(matchStatus[1]);
-    if (!validarIdSessao(idSessao)) {
+    const idSessao = decodificarSegmentoRota(matchStatus[1]);
+    if (!idSessao || !validarIdSessao(idSessao)) {
       return respostaJson({ erro: "Identificador de sessão inválido." }, 400);
     }
     const sha256 = url.searchParams.get("sha256")?.toLowerCase() ?? null;
@@ -1174,8 +1237,8 @@ export async function processarRequisicaoFixalog(
     if ("erroResposta" in auth) return auth.erroResposta;
     const { usuario } = auth;
 
-    const idSessao = decodeURIComponent(matchChunk[1]);
-    if (!validarIdSessao(idSessao)) {
+    const idSessao = decodificarSegmentoRota(matchChunk[1]);
+    if (!idSessao || !validarIdSessao(idSessao)) {
       return respostaJson({ erro: "Identificador de sessão inválido." }, 400);
     }
     const sha256 = url.searchParams.get("sha256")?.toLowerCase() ?? "";
@@ -1342,8 +1405,8 @@ export async function processarRequisicaoFixalog(
     if ("erroResposta" in auth) return auth.erroResposta;
     const { usuario } = auth;
 
-    const idSessao = decodeURIComponent(matchUpload[1]);
-    if (!validarIdSessao(idSessao)) {
+    const idSessao = decodificarSegmentoRota(matchUpload[1]);
+    if (!idSessao || !validarIdSessao(idSessao)) {
       return respostaJson({ erro: "Identificador de sessão inválido." }, 400);
     }
     const epubBytes = new Uint8Array(await req.arrayBuffer());
@@ -1381,8 +1444,8 @@ export async function processarRequisicaoFixalog(
     if ("erroResposta" in auth) return auth.erroResposta;
     const { usuario } = auth;
 
-    const idSessao = decodeURIComponent(matchUpload[1]);
-    if (!validarIdSessao(idSessao)) {
+    const idSessao = decodificarSegmentoRota(matchUpload[1]);
+    if (!idSessao || !validarIdSessao(idSessao)) {
       return respostaJson({ erro: "Identificador de sessão inválido." }, 400);
     }
     const laudoExistente = await env.DB.prepare(
@@ -1437,8 +1500,8 @@ export async function processarRequisicaoFixalog(
     if ("erroResposta" in auth) return auth.erroResposta;
     const { usuario } = auth;
 
-    const idSessao = decodeURIComponent(matchDenuncia[1]);
-    if (!validarIdSessao(idSessao)) {
+    const idSessao = decodificarSegmentoRota(matchDenuncia[1]);
+    if (!idSessao || !validarIdSessao(idSessao)) {
       return respostaJson({ erro: "Identificador de sessão inválido." }, 400);
     }
     const laudo = await env.DB.prepare(
@@ -1503,20 +1566,18 @@ export async function processarRequisicaoFixalog(
   // 7. GET /v/:id/midias/*
   const matchMidia = path.match(/^\/v\/([^/]+)\/midias\/(.+)$/);
   if (req.method === "GET" && matchMidia) {
-    const cabecalhoRange = req.headers.get("Range");
-    const cacheBorda = obterCacheBorda(env);
-    if (!cabecalhoRange) {
-      const hitMidia = await cacheBorda?.match(req.url);
-      if (hitMidia) {
-        return hitMidia;
-      }
-    }
-
-    const idSessao = decodeURIComponent(matchMidia[1]);
-    if (!validarIdSessao(idSessao)) {
+    const idSessao = decodificarSegmentoRota(matchMidia[1]);
+    if (!idSessao || !validarIdSessao(idSessao)) {
       return new Response("Identificador de sessão inválido.", { status: 400 });
     }
-    const caminhoInterno = decodeURIComponent(matchMidia[2]);
+    const caminhoInterno = decodificarSegmentoRota(matchMidia[2]);
+    if (!caminhoInterno) {
+      return new Response("Caminho de mídia inválido.", { status: 400 });
+    }
+    const versaoQuery = extrairVersaoQueryEstrita(url);
+    if (!versaoQuery.valida) {
+      return new Response("Parâmetro de versão inválido.", { status: 400 });
+    }
 
     const laudo = await env.DB.prepare(
       "SELECT * FROM laudos_fixalog WHERE id_sessao = ?",
@@ -1527,10 +1588,7 @@ export async function processarRequisicaoFixalog(
       return new Response("Laudo não encontrado.", { status: 404 });
     }
 
-    const versaoSolicitada = Number.parseInt(
-      url.searchParams.get("v") ?? String(laudo.versao_atual ?? 1),
-      10,
-    );
+    const versaoSolicitada = versaoQuery.versao ?? (laudo.versao_atual ?? 1);
     const versao = await env.DB.prepare(
       "SELECT * FROM versoes_laudo_fixalog WHERE id_sessao = ? AND versao = ?",
     )
@@ -1556,6 +1614,16 @@ export async function processarRequisicaoFixalog(
       });
     }
 
+    const cabecalhoRange = req.headers.get("Range");
+    const cacheBorda = obterCacheBorda(env);
+    const chaveCacheMidia = `https://fixalog.app/__cache_midia/${encodeURIComponent(idSessao)}/v${versao.versao}/${versao.hash_epub_sha256.slice(0, 16)}/${caminhoInterno.split("/").map(encodeURIComponent).join("/")}`;
+    if (!cabecalhoRange) {
+      const hitMidia = await cacheBorda?.match(chaveCacheMidia);
+      if (hitMidia) {
+        return hitMidia;
+      }
+    }
+
     const respostaMidia = await servirMidiaByteRangeDoR2({
       bucket: env.LAUDOS_BUCKET,
       r2Key: versao.r2_key,
@@ -1563,7 +1631,7 @@ export async function processarRequisicaoFixalog(
       cabecalhoRange,
     });
     if (!cabecalhoRange && respostaMidia.status === 200) {
-      await cacheBorda?.put(req.url, respostaMidia.clone());
+      await cacheBorda?.put(chaveCacheMidia, respostaMidia.clone());
     }
     return respostaMidia;
   }
@@ -1571,18 +1639,15 @@ export async function processarRequisicaoFixalog(
   // 8. GET /v/:id/epub e GET /v/:id/pdf
   const matchDownload = path.match(/^\/v\/([^/]+)\/(epub|pdf)$/);
   if (req.method === "GET" && matchDownload) {
-    const idSessao = decodeURIComponent(matchDownload[1]);
-    if (!validarIdSessao(idSessao)) {
+    const idSessao = decodificarSegmentoRota(matchDownload[1]);
+    if (!idSessao || !validarIdSessao(idSessao)) {
       return new Response("Identificador de sessão inválido.", { status: 400 });
     }
-    const formato = matchDownload[2];
-    const cacheBorda = obterCacheBorda(env);
-    if (formato === "epub") {
-      const hitEpub = await cacheBorda?.match(req.url);
-      if (hitEpub) {
-        return hitEpub;
-      }
+    const versaoQuery = extrairVersaoQueryEstrita(url);
+    if (!versaoQuery.valida) {
+      return new Response("Parâmetro de versão inválido.", { status: 400 });
     }
+    const formato = matchDownload[2];
 
     const laudo = await env.DB.prepare(
       "SELECT * FROM laudos_fixalog WHERE id_sessao = ?",
@@ -1593,17 +1658,28 @@ export async function processarRequisicaoFixalog(
       return new Response("Laudo não encontrado.", { status: 404 });
     }
 
-    const versaoSolicitada = Number.parseInt(
-      url.searchParams.get("v") ?? String(laudo.versao_atual ?? 1),
-      10,
-    );
+    const versaoSolicitada = versaoQuery.versao ?? (laudo.versao_atual ?? 1);
     const versao = await env.DB.prepare(
       "SELECT * FROM versoes_laudo_fixalog WHERE id_sessao = ? AND versao = ?",
     )
       .bind(idSessao, versaoSolicitada)
       .first<LinhaVersoesLaudoFixalog>();
-    if (!versao || versao.status_moderacao !== "ativo") {
-      return new Response("Artefato indisponível.", { status: 403 });
+    if (!versao) {
+      return new Response("Versão do laudo não encontrada.", { status: 404 });
+    }
+    if (versao.status_moderacao !== "ativo") {
+      return new Response("Artefato indisponível.", {
+        status: versao.status_moderacao === "em_analise" ? 403 : 451,
+      });
+    }
+
+    const cacheBorda = obterCacheBorda(env);
+    const chaveCacheEpub = `https://fixalog.app/__cache_epub/${encodeURIComponent(idSessao)}/v${versao.versao}/${versao.hash_epub_sha256.slice(0, 16)}.epub`;
+    if (formato === "epub") {
+      const hitEpub = await cacheBorda?.match(chaveCacheEpub);
+      if (hitEpub) {
+        return hitEpub;
+      }
     }
 
     const obj = await env.LAUDOS_BUCKET.get(versao.r2_key);
@@ -1621,14 +1697,16 @@ export async function processarRequisicaoFixalog(
           ...CABECALHOS_SEGURANCA_FIXALOG,
         },
       });
-      await cacheBorda?.put(req.url, resEpub.clone());
+      await cacheBorda?.put(chaveCacheEpub, resEpub.clone());
       return resEpub;
     }
 
+    const langQueryPdf = normalizarIdiomaOficial(url.searchParams.get("lang"));
+    const sufixoLangPdf = langQueryPdf ? `&lang=${langQueryPdf}` : "";
     return new Response(null, {
       status: 302,
       headers: {
-        Location: `/v/${encodeURIComponent(idSessao)}?v=${versao.versao}&print=1`,
+        Location: `/v/${encodeURIComponent(idSessao)}?v=${versao.versao}&print=1${sufixoLangPdf}`,
       },
     });
   }
@@ -1636,16 +1714,35 @@ export async function processarRequisicaoFixalog(
   // 9. GET /v/:id
   const matchPagina = path.match(/^\/v\/([^/]+)$/);
   if (req.method === "GET" && matchPagina) {
-    const cacheBorda = obterCacheBorda(env);
-    const hitPagina = await cacheBorda?.match(req.url);
-    if (hitPagina) {
-      return hitPagina;
+    const resolucaoReqIdioma = resolverIdiomaRequisicao({
+      queryLang: url.searchParams.get("lang"),
+      acceptLanguage: req.headers.get("Accept-Language"),
+    });
+    const idiomaSemEpub = resolverIdiomaCascaLaudo(resolucaoReqIdioma, null);
+
+    const idSessao = decodificarSegmentoRota(matchPagina[1]);
+    if (!idSessao || !validarIdSessao(idSessao)) {
+      return responderErroHtmlLaudo({
+        status: 400,
+        tipoErro: "parametro_invalido",
+        idiomaCasca: idiomaSemEpub,
+        variarPorAcceptLanguage: resolucaoReqIdioma.variarPorAcceptLanguage,
+        caminhoBaseSeletor: "",
+      });
     }
 
-    const idSessao = decodeURIComponent(matchPagina[1]);
-    if (!validarIdSessao(idSessao)) {
-      return new Response("Identificador de sessão inválido.", { status: 400 });
+    const versaoQuery = extrairVersaoQueryEstrita(url);
+    if (!versaoQuery.valida) {
+      return responderErroHtmlLaudo({
+        status: 400,
+        tipoErro: "parametro_invalido",
+        idiomaCasca: idiomaSemEpub,
+        variarPorAcceptLanguage: resolucaoReqIdioma.variarPorAcceptLanguage,
+        caminhoBaseSeletor: `/v/${encodeURIComponent(idSessao)}`,
+      });
     }
+
+    const caminhoBaseLaudo = `/v/${encodeURIComponent(idSessao)}`;
     const laudo = await env.DB.prepare(
       "SELECT * FROM laudos_fixalog WHERE id_sessao = ?",
     )
@@ -1653,13 +1750,16 @@ export async function processarRequisicaoFixalog(
       .first<LinhaLaudosFixalog>();
 
     if (!laudo) {
-      return new Response("Laudo não encontrado.", { status: 404 });
+      return responderErroHtmlLaudo({
+        status: 404,
+        tipoErro: "laudo_nao_encontrado",
+        idiomaCasca: idiomaSemEpub,
+        variarPorAcceptLanguage: resolucaoReqIdioma.variarPorAcceptLanguage,
+        caminhoBaseSeletor: caminhoBaseLaudo,
+      });
     }
 
-    const versaoSolicitada = Number.parseInt(
-      url.searchParams.get("v") ?? String(laudo.versao_atual ?? 1),
-      10,
-    );
+    const versaoSolicitada = versaoQuery.versao ?? (laudo.versao_atual ?? 1);
     let versaoExibida = await env.DB.prepare(
       "SELECT * FROM versoes_laudo_fixalog WHERE id_sessao = ? AND versao = ?",
     )
@@ -1667,7 +1767,13 @@ export async function processarRequisicaoFixalog(
       .first<LinhaVersoesLaudoFixalog>();
 
     if (!versaoExibida) {
-      return new Response("Versão do laudo não encontrada.", { status: 404 });
+      return responderErroHtmlLaudo({
+        status: 404,
+        tipoErro: "versao_nao_encontrada",
+        idiomaCasca: idiomaSemEpub,
+        variarPorAcceptLanguage: resolucaoReqIdioma.variarPorAcceptLanguage,
+        caminhoBaseSeletor: caminhoBaseLaudo,
+      });
     }
 
     versaoExibida = await reagendarModeracaoSeErroTecnico({
@@ -1682,25 +1788,34 @@ export async function processarRequisicaoFixalog(
     });
 
     if (versaoExibida.status_moderacao === "em_analise") {
+      const headersAnalise: Record<string, string> = {
+        "Content-Type": "text/html; charset=utf-8",
+        "Cache-Control": "no-store",
+        "Content-Security-Policy": CABECALHO_CSP_EM_ANALISE,
+        ...CABECALHOS_SEGURANCA_FIXALOG,
+      };
+      if (resolucaoReqIdioma.variarPorAcceptLanguage) {
+        headersAnalise["Vary"] = "Accept-Language";
+      }
       return new Response(
-        renderizarPaginaEmAnaliseLaudo({ laudo, versaoExibida }),
-        {
-          status: 202,
-          headers: {
-            "Content-Type": "text/html; charset=utf-8",
-            "Cache-Control": "no-store",
-            "Content-Security-Policy": CABECALHO_CSP_EM_ANALISE,
-            ...CABECALHOS_SEGURANCA_FIXALOG,
-          },
-        },
+        renderizarPaginaEmAnaliseLaudo({
+          laudo,
+          versaoExibida,
+          idiomaCasca: idiomaSemEpub,
+          versaoQueryExplicita: versaoQuery.versao,
+        }),
+        { status: 202, headers: headersAnalise },
       );
     }
 
     if (versaoExibida.status_moderacao !== "ativo") {
-      return new Response(
-        "Laudo bloqueado ou suspenso por violação dos termos de segurança.",
-        { status: 451 },
-      );
+      return responderErroHtmlLaudo({
+        status: 451,
+        tipoErro: "laudo_bloqueado",
+        idiomaCasca: idiomaSemEpub,
+        variarPorAcceptLanguage: resolucaoReqIdioma.variarPorAcceptLanguage,
+        caminhoBaseSeletor: caminhoBaseLaudo,
+      });
     }
 
     const { results: todasVersoes } = await env.DB.prepare(
@@ -1709,17 +1824,25 @@ export async function processarRequisicaoFixalog(
       .bind(idSessao)
       .all<LinhaVersoesLaudoFixalog>();
 
-    const chaveInfo = await env.DB.prepare(
-      "SELECT * FROM chaves_usuario_fixalog WHERE fingerprint_sha256 = ?",
-    )
-      .bind(versaoExibida.fingerprint_chave)
-      .first<LinhaChavesUsuarioFixalog>();
-
     const contagemRow = await env.DB.prepare(
       "SELECT COUNT(DISTINCT id_sessao) AS total FROM versoes_laudo_fixalog WHERE fingerprint_chave = ?",
     )
       .bind(versaoExibida.fingerprint_chave)
       .first<{ total: number }>();
+
+    const totalLaudos = contagemRow?.total ?? 1;
+    const cacheBorda = obterCacheBorda(env);
+    const chaveCache = `https://fixalog.app/__cache/v/${encodeURIComponent(idSessao)}?v=${versaoExibida.versao}&va=${laudo.versao_atual ?? versaoExibida.versao}&h=${versaoExibida.hash_epub_sha256.slice(0, 16)}&n=${totalLaudos}&m=${resolucaoReqIdioma.modo}&l=${resolucaoReqIdioma.idioma ?? "auto"}${versaoQuery.versao !== null ? "&vq=1" : ""}`;
+    const hitPagina = await cacheBorda?.match(chaveCache);
+    if (hitPagina) {
+      return hitPagina;
+    }
+
+    const chaveInfo = await env.DB.prepare(
+      "SELECT * FROM chaves_usuario_fixalog WHERE fingerprint_sha256 = ?",
+    )
+      .bind(versaoExibida.fingerprint_chave)
+      .first<LinhaChavesUsuarioFixalog>();
 
     const indice = JSON.parse(
       versaoExibida.indices_zip_json,
@@ -1738,6 +1861,29 @@ export async function processarRequisicaoFixalog(
         xhtmlOriginal = new TextDecoder().decode(bytesXhtml);
       }
     }
+
+    const metaXhtmlInicial = extrairIdiomaEDirecaoXhtml(xhtmlOriginal);
+    let contentOpfXml: string | null = null;
+    if (!metaXhtmlInicial.possuiLangNoXhtml) {
+      const entradaOpf = indice["OEBPS/content.opf"] ?? indice["content.opf"];
+      if (entradaOpf) {
+        const bytesOpf = await lerBytesEntradaDoR2({
+          bucket: env.LAUDOS_BUCKET,
+          r2Key: versaoExibida.r2_key,
+          entrada: entradaOpf,
+        });
+        if (bytesOpf) {
+          contentOpfXml = new TextDecoder().decode(bytesOpf);
+        }
+      }
+    }
+    const metaXhtmlFinal = contentOpfXml
+      ? extrairIdiomaEDirecaoXhtml(xhtmlOriginal, contentOpfXml)
+      : metaXhtmlInicial;
+    const idiomaCasca = resolverIdiomaCascaLaudo(
+      resolucaoReqIdioma,
+      metaXhtmlFinal.idiomaEpubBruto,
+    );
 
     let cssOriginal = "";
     if (entradaCss) {
@@ -1777,22 +1923,32 @@ export async function processarRequisicaoFixalog(
       versaoExibida,
       todasVersoes,
       chaveInfo,
-      totalLaudosAssinadosPelaChave: contagemRow?.total ?? 1,
+      totalLaudosAssinadosPelaChave: totalLaudos,
       xhtmlOriginal,
       cssOriginal,
       materiaisAnexosXhtml,
+      idiomaCasca,
+      idiomaExplicitoQuery: resolucaoReqIdioma.modo === "q"
+        ? resolucaoReqIdioma.idioma
+        : null,
+      versaoQueryExplicita: versaoQuery.versao,
+      contentOpfXml,
     });
 
+    const headersPagina: Record<string, string> = {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": CABECALHO_CACHE_MIDIA_IMUTAVEL,
+      "Content-Security-Policy": CABECALHO_CSP_LAUDO_PUBLICO,
+      ...CABECALHOS_SEGURANCA_FIXALOG,
+    };
+    if (resolucaoReqIdioma.variarPorAcceptLanguage) {
+      headersPagina["Vary"] = "Accept-Language";
+    }
     const respostaPagina = new Response(html, {
       status: 200,
-      headers: {
-        "Content-Type": "text/html; charset=utf-8",
-        "Cache-Control": CABECALHO_CACHE_MIDIA_IMUTAVEL,
-        "Content-Security-Policy": CABECALHO_CSP_LAUDO_PUBLICO,
-        ...CABECALHOS_SEGURANCA_FIXALOG,
-      },
+      headers: headersPagina,
     });
-    await cacheBorda?.put(req.url, respostaPagina.clone());
+    await cacheBorda?.put(chaveCache, respostaPagina.clone());
     return respostaPagina;
   }
 

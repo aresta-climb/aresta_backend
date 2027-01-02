@@ -1,0 +1,64 @@
+# Design Técnico: Vitrine Web e Deep-Links `cloudflare/app-links` em 9 Idiomas (`PMA-0055` — PR 3c)
+
+## 1. Arquitetura Modular
+- **`cloudflare/app-links/src/i18n_vitrine.ts`** *(novo módulo puro + `test/i18n_vitrine_test.ts`, gate `--critico i18n_vitrine.ts:100`)*:
+  - Importa `CATALOGO_IDIOMAS_OFICIAIS_ARESTA` e `IDIOMAS_OFICIAIS_ARESTA` de `aresta_api/openapi/generated/ts/idiomas_oficiais.ts` (zero listas manuais duplicadas).
+  - Expõe:
+    - `REGEX_BCP47_SEGURO = /^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/` e `sanitizarTagBcp47Vitrine(bruto)` (fallback `"pt-BR"`), `inferirDirecaoTagBcp47(tag)` (`"rtl"` para `ar`/`he`/`fa`/`ur`, `"ltr"` caso contrário);
+    - `normalizarIdiomaOficialVitrine(bruto)` e `negociarIdiomaAcceptLanguageVitrine(cabecalho)` (RFC 9110 por `q`-value, preservando ordem em empates e ignorando `q<=0`, `q>1`, `NaN` e `*`);
+    - `extrairPrefixoIdiomaVitrine(pathname)` → `{ idioma: IdiomaOficialAresta; caminhoBase: string; prefixoInformado: string }` reconhecendo `/croquis*` (`pt`) e `/<lang>/croquis*` (os 8 idiomas com `prefixo_web !== ""`);
+    - `construirCaminhoLocalizadoVitrine(idioma, caminhoBase)` e `construirUrlLocalizadaVitrine(idioma, caminhoBase)`;
+    - `renderizarTagsHreflangVitrine(caminhoBase)` emitindo os 9 `<link rel="alternate" hreflang="<bcp47>" href="...">` + `x-default` → `https://arestaclimb.com${caminhoBase}`;
+    - `renderizarSeletorIdiomaVitrine(idiomaAtivo, caminhoBase)` gerando `<details class="seletor-idioma">` zero-JS (`SIGLA · Autônimo`, zero bandeiras, `lang` e `dir` por opção, `aria-current="true"` na opção ativa);
+    - `DicionarioVitrine` cobrindo 100% dos rótulos nos 9 idiomas: cabeçalho, rodapé, lojas, página índice, busca instantânea (`tipo` de entidade, sem resultados, `Outros`, `Brasil`), ficha técnica, modalidades (`esportiva`/`tradicional`/`movel`/`boulder`/`multiplas_enfiadas`/`highline`), `Projeto`, inclinação da parede (`Positivo`/`Vertical`/`Negativo`), proteção multiplas enfiadas (`Toda fixa`/`Mista`/`Toda em móvel`), contadores de modalidade, títulos base de `paginas.{regras,explorar,comunidade}`, seções de Highline (`Acesso ao Highline`/`Ancoragem`), logística, banners de mapa, selos editoriais e página 404.
+- **`cloudflare/app-links/src/cliente_serving_cdn.ts`** *(atualizado + `cliente_serving_cdn_test.ts` + `cliente_serving_cdn_fake.ts` + `cliente_serving_cdn_fake_test.ts`)*:
+  - Adiciona `obterPacoteTraducaoCroqui(idSlug, locale, checksumSha256, croquiUidEsperado?): Promise<PacoteTraducaoCroqui>` na interface `ClienteServingCdn` e implementação `ClienteServingCdnHttp`.
+  - Constrói URL `${URL_BASE_SERVING_CDN_V4}/${encodeURIComponent(slug)}/traducoes/${encodeURIComponent(locale)}.binarypb?v=${encodeURIComponent(checksum)}` com `cf: { cacheTtl: 31536000, cacheEverything: true }` e `AbortSignal.timeout(10_000)`.
+  - **Fail-Fast + Validação Pós-Decodificação**: rejeita `!resposta.ok` (`404`/`5xx`), `bytes.byteLength === 0`, erro em `decodificarPacoteTraducaoCroqui`, `pacote.idioma` vazio ou não equivalente via BCP 47 ao `locale` pedido, e `pacote.croqui_uid` divergente quando `croquiUidEsperado` informado — lançando `Error` explícito para captura pelo Sentry e resposta `Cache-Control: no-store`.
+  - Estende `ClienteServingCdnFake` com `inserirPacoteTraducao(idSlug, locale, bytes)` e `configurarFalhaTraducao(erro | null)` (com testes espelhados em `cliente_serving_cdn_fake_test.ts`).
+- **`cloudflare/app-links/src/enriquecedor_entidade_binarypb.ts`** *(atualizado + `_test.ts`)*:
+  - Adiciona `localizarPacoteTraducaoCroqui(croqui, idiomaAlvo)` verificando:
+    1. `idiomaOriginal = sanitizarTagBcp47Vitrine(croqui.idioma_original)` e equivalência hierárquica BCP 47 com `idiomaAlvo`; se equivalente → `{ status: "mesmo_idioma", idiomaOriginal }`;
+    2. Busca em `croqui.precomputados?.idiomas_traducao_disponiveis` (fallback `croqui.picos[0]?.precomputados`); se ausente → `{ status: "ausente", idiomaOriginal }`;
+    3. Localização exata de `traducoes/<tag>.binarypb` em `croqui.arquivos_externos` com `checksum_sha256` não vazio; se ausente → `{ status: "inconsistente", locale, idiomaOriginal }` (dispara Sentry + `no-store`); caso contrário `{ status: "disponivel", locale, checksumSha256, idiomaOriginal }`.
+  - **Suporte dual-read v4 raiz** em `extrairDetalhesCroqui` e `listarHierarquiaCroqui`: lê `croqui.resumo`, `croqui.paginas` (`regras`, `explorar`, `comunidade` com títulos localizados de `DicionarioVitrine` + `subpaginas` exibindo `titulo`, `subtitulo` e `conteudo`), `croqui.setores_ou_grupos`, `croqui.nome_associacao`, `croqui.url_filiacao_associacao`, `croqui.patrocinadores` e `croqui.precomputados`, fazendo fallback para `croqui.picos[0]` / `croqui.descricao` / `croqui.botoes` quando o pacote `.binarypb` ainda estiver no formato legado.
+  - **Parametrização por `idioma: IdiomaOficialAresta = "pt"`** e `pacoteTraducao?: PacoteTraducaoCroqui | null`: localiza todos os rótulos derivados de enums (`Projeto`, modalidades, inclinação, proteção, contadores, Highline) e aplica overlay nos campos traduzíveis (`resumo`, `paginas.*.conteudo`, `subpagina.{titulo,subtitulo,conteudo}`, `patrocinador.mensagem`, `grupo.descricao`, `setor.descricao`, `escalada.{descricao,tipo_ancoragem,protecoes_moveis,equipamento_recomendado,descricao_acesso,descricao_ancoragem}` e `ponto.texto_visivel`).
+  - **Transparência editorial estritamente sobre campos não-vazios exibidos** (paridade com `ResolvedorTraducaoCroqui.avaliarStatusSecao` do `aresta_app`): conta os campos autorais não-vazios renderizados naquela entidade; se zero → `status: "nenhum"`; se há campo traduzido → `desatualizada` > `ia` > `nenhum` (`TOTALMENTE_HUMANA`); se nenhum traduzido (ou fallback parcial sem traduções) → `original_fallback` com `idiomaOriginal` validado via `REGEX_BCP47_SEGURO` e `dirConteudoOriginal`.
+  - **Segurança Markdown (`renderizarMarkdownSeguroHtml`)**: bloqueia links relativos protocol-relative iniciados por `//` ou `/\`.
+- **`cloudflare/app-links/src/extrator_previa_mapa_vitrine.ts`** *(atualizado + `_test.ts`)*:
+  - Suporte v4 raiz (`croqui.mapas_gerais` + `croqui.setores_ou_grupos` com fallback para `croqui.picos`) em `extrairPreviaMapaEscaladaVitrine` e `extrairBannerMapaThumbnailPico`.
+  - Aceita `idioma: IdiomaOficialAresta = "pt"` e resolvedor opcional de texto de POI para localizar `textoBarraConversao`, `textoBotao` e `textoVisivel`.
+- **`cloudflare/app-links/src/renderizador_pagina_link.ts` e `src/renderizador_vitrine_indice.ts`** *(atualizados + `_test.ts`)*:
+  - Emitem `<html lang="<bcp47>" dir="rtl|ltr">`, `<link rel="canonical">` e `og:url` localizados (`https://arestaclimb.com/<lang>/croquis/...`), `renderizarTagsHreflangVitrine`, `<meta property="og:locale">`, JSON-LD `BreadcrumbList` localizado e seletor zero-JS no cabeçalho.
+  - **Deep-Links Mobile Preservados**: `deepLinkApp`, `deepLinkMapaApp` (`aresta://arestaclimb.com/croquis/<uid>/<slug>`) e `<meta name="apple-itunes-app" content="app-id=6776467893, app-argument=https://arestaclimb.com/croquis/<uid>/<slug>">` permanecem **obrigatoriamente sem prefixo de idioma**, garantindo compatibilidade com `DeepLinkRouteParser.parse` e `AndroidManifest.xml` do `aresta_app`.
+  - **CSS Lógico RTL & Fonte Árabe Sem Erro CORS**:
+    - Migra `.prosa-markdown ul, .prosa-markdown ol` (`padding-inline-start: 20px`), `.cartao-com-previa-mapa .previa-mapa-escalada` (`border-inline-end: 1px solid var(--line)`), `.store-badge-text` (`text-align: start`) e `.link-abrir-app` (`margin-inline-start: 4px`); adiciona `html[dir="rtl"] * { letter-spacing: 0 !important; }`.
+    - Emite `@font-face` same-origin (`/fonts/NotoSansArabic-Regular.ttf` e `/fonts/NotoSansArabic-Bold.ttf`) apenas quando `mesmaOrigemFontes === true` (páginas em `arestaclimb.com`); em 404 servidos por `aresta.cc`/`app.arestaclimb.com`, omite `@font-face` cross-origin e usa fontes árabes nativas do sistema.
+  - **Isolamento de Conteúdo Original**: em `status === "original_fallback"`, aplica `lang="${escaparHtml(idiomaOriginal)}" dir="${dirConteudoOriginal}"` no bloco `.prosa-markdown` e exibe aviso transparente localizado.
+  - **Sitemap Index + Sub-Sitemaps Particionados**:
+    - `renderizarSitemapIndiceVitrine(itens, mapaLastmod, maxUrlsPorSubsitemap = 25000)` gera `<sitemapindex>` listando `/croquis/sitemap-<lang>.xml` (e `-p2`, `-p3`... se `1 + totalElegiveis > maxUrlsPorSubsitemap`).
+    - `renderizarSubsitemapIdiomaVitrine(idioma, itens, mapaLastmod, pagina = 1, maxUrlsPorSubsitemap = 25000)` gera `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">` contendo apenas a fatia daquela página naquele idioma, cada `<url>` acompanhada dos 10 `<xhtml:link rel="alternate">` recíprocos (`pt-BR`..`ar` + `x-default` → `pt-BR`). Mantém cada XML bem abaixo de 10 MB e 25.000 URLs (teto Google: 50 MB / 50.000 URLs) e sem query strings (compatível com *Ignore query string*).
+- **`cloudflare/app-links/src/analisador_rota_link.ts`, `src/slug_vitrine.ts` e `src/index.ts`**:
+  - `analisarRotaVitrineEntidade` aceita `/croquis/<uid>[/<slug>]` e `/<lang>/croquis/<uid>[/<slug>]`, retornando `idioma`.
+  - `analisarRotaSubsitemapVitrine(caminho)` reconhece `/croquis/sitemap-<lang>.xml` e `/croquis/sitemap-<lang>-p<N>.xml` (rejeitando `p1` redundante, `p0` ou idiomas fora dos 9 oficiais com `404`).
+  - `construirUrlRedirecionamentoArestaCc` suporta `removerLangQuery` (removendo `lang` redundante tanto nos redirects de entidade quanto na raiz `aresta.cc/?lang=...`).
+  - Em `index.ts`:
+    - `www.arestaclimb.com/*`: normaliza `/croquis/` e `/<lang>/croquis/` em 1 único `301` (`private, max-age=86400`).
+    - `/<lang>/croquis/<uid>[/<slug>]`: normaliza slug ausente/antigo com `301` preservando `/<lang>/croquis/<uid>/<slug>` + query string.
+    - `/<lang>/croquis/sitemap.xml`: `301` para `https://arestaclimb.com/croquis/sitemap-<lang>.xml`; `/<lang>/croquis/busca.json`: serve o JSON com `Cache-Tag: vitrine-indice`.
+    - Falha ou inconsistência de pacote de tradução: chama `relatarErroSentry` (`extras: { croqui_uid, id_slug, locale }`) e devolve `Cache-Control: no-store`.
+    - `aresta.cc/` e `aresta.cc/<uid>` / `app.arestaclimb.com/<placa>`: com `?lang=` oficial válido → `301` cache longo sem `Vary` (removendo `lang` da query); sem `?lang=` válido → `302` + `Cache-Control: private, max-age=300` + `Vary: Accept-Language`.
+
+## 2. Matriz de Integração Transversal
+| Ponto de Integração no Repositório | Impacto / Tratamento |
+|---|---|
+| `cloudflare/app-links/wrangler.jsonc` | Adicionadas exatamente 8 rotas `arestaclimb.com/{en,es,fr,de,it,nl,ja,ar}/croquis*`; `preview_urls: false` preservado; demais rotas intactas. |
+| `POST /croquis/purgar-cache` (`ROTA_PURGAR_CACHE_VITRINE`) | Todas as 9 versões de idioma de `/croquis` e todos os sub-sitemaps compartilham `Cache-Tag: vitrine-indice`; todas as 9 versões de um croqui compartilham `Cache-Tag: croqui-<id_slug>` — purga existente em `update_serving.py` invalida tudo atomicamente. |
+| `aresta_api` (`idiomas_oficiais.ts` + `traducao_croqui.ts` + `croqui.ts`) | Consumo direto sem duplicação manual de catálogo, `og_locale`, `prefixo_web` ou wire format Protobuf. |
+| `arestaclimb.com` (PR 2) | Links do cabeçalho/rodapé apontam para `https://arestaclimb.com${prefixo_web}/` e `@font-face` same-origin em `arestaclimb.com` aponta para `/fonts/NotoSansArabic-{Regular,Bold}.ttf` (omitido em 404 de outros hosts sem CORS). |
+| `aresta_app` (`DeepLinkRouteParser` + `AndroidManifest.xml`) | `aresta://arestaclimb.com/croquis/<uid>/<slug>` e `apple-itunes-app` (`app-argument`) mantidos sem prefixo de idioma para abertura nativa intacta nos 9 idiomas. |
+| `servico_midia_perfil_r2.ts`, `/.well-known/*`, `/robots.txt`, `/og/*`, `/health` | Inalterados e preservados com testes de regressão. |
+| `scripts/workerd/integracao_workers_workerd_test.mjs` (`app-links`) | Ampliado com jornada ponta a ponta real em `workerd`/Miniflare 5 sobre D1 real (`catalogo.sql`), validando `/ar/croquis`, `/ja/croquis/<uid>/<slug>`, `hreflang` + `x-default`, `deepLinkApp` sem prefixo, `/croquis/sitemap.xml` (`<sitemapindex>`) + `/croquis/sitemap-ja.xml` (`xhtml:link`), `aresta.cc` com `Accept-Language` (`302` + `Vary: Accept-Language` + `private`) e `?lang=fr` (`301` sem `lang` duplicado). |
+| `.github/workflows/pr-code-validator.yml`, `README.md` e `cloudflare/app-links/README.md` | Adicionado `--critico i18n_vitrine.ts:100` na matriz de Workers e documentado o roteamento multilíngue, sitemaps particionados e overlay de traduções em ambos os `README.md`. |
+| `validador_arquitetura_testes` / `validador_cabecalhos_spdx` | `src/index.ts` exporta apenas `default` + funções; 100% SPDX MPL-2.0 e espelhamento 1:1. |
+| Harnesses de Caos / Smoke Pós-Deploy | Smoke pós-deploy (`verificador_smoke_borda.ts`) continua validando `/health` e `/croquis`; `N/A` para novos probes pois rotas base permanecem íntegras. |
