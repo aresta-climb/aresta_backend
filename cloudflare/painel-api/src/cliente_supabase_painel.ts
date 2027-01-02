@@ -53,11 +53,6 @@ export interface EstadoOrquestradorClimaPainel {
     string,
     { status: "ok" | "parcial" | "falha"; verificado_em: string; detalhe?: string }
   >;
-  cache_estado_tempo_real: {
-    mes_cota_bigquery_utc?: string;
-    bytes_cobrados_bigquery_mes?: number;
-    ultimo_init_weathernext_utc?: string;
-  };
   atualizado_em: string | null;
 }
 
@@ -289,7 +284,7 @@ export class ClienteSupabasePainelHttp implements InterfaceClienteSupabasePainel
     EstadoOrquestradorClimaPainel | null
   > {
     const linhas = await this.consultarTabela<EstadoOrquestradorClimaPainel[]>(
-      "estado_orquestrador_clima?chave=eq.principal&select=ultima_atualizacao_por_fonte,ultimo_quadro_pardig_utc,saude_fontes,cache_estado_tempo_real,atualizado_em&limit=1",
+      "estado_orquestrador_clima?chave=eq.principal&select=ultima_atualizacao_por_fonte,ultimo_quadro_pardig_utc,saude_fontes,atualizado_em&limit=1",
     );
     return linhas[0] ?? null;
   }
