@@ -387,25 +387,14 @@ export class ClienteGa4UmamiHttp implements InterfaceClienteAnalyticsPainel {
     ];
     const intervaloAtual = [{ startDate: params.inicio, endDate: params.fim }];
 
-    const [resultadoUmami, resultadoUmamiArestaCc, mapaNomes] = await Promise.all([
-      this.consultarUmamiSite(
-        this.umamiWebsiteId,
-        params.inicio,
-        params.fim,
-        "umami_web",
-        "arestaclimb.com",
-      ),
-      this.consultarUmamiSite(
-        this.umamiWebsiteIdArestaCc,
-        params.inicio,
-        params.fim,
-        "umami_aresta_cc",
-        "aresta.cc",
-      ),
+    const [resultadosUmami, mapaNomes] = await Promise.all([
+      this.consultarUmamiSequencial(params.inicio, params.fim),
       this.obterMapaNomesCroquis
         ? this.obterMapaNomesCroquis()
         : Promise.resolve(new Map<string, string>()),
     ]);
+    const { umamiWeb: resultadoUmami, umamiArestaCc: resultadoUmamiArestaCc } =
+      resultadosUmami;
 
     try {
       const token = await this.obterTokenGa4();
@@ -991,6 +980,59 @@ export class ClienteGa4UmamiHttp implements InterfaceClienteAnalyticsPainel {
     };
   }
 
+  private async consultarUmamiSequencial(
+    inicio: string,
+    fim: string,
+  ): Promise<{
+    umamiWeb: { dados: ResumoUmamiWebPainel | null; erro: string | null };
+    umamiArestaCc: { dados: ResumoUmamiWebPainel | null; erro: string | null };
+  }> {
+    // Consulta sequencial entre os dois sites reduz pela metade o pico de conexões
+    // simultâneas contra o PostgreSQL serverless do Umami (3 em vez de 6).
+    const umamiWeb = await this.consultarUmamiSite(
+      this.umamiWebsiteId,
+      inicio,
+      fim,
+      "umami_web",
+      "arestaclimb.com",
+    );
+    const umamiArestaCc = await this.consultarUmamiSite(
+      this.umamiWebsiteIdArestaCc,
+      inicio,
+      fim,
+      "umami_aresta_cc",
+      "aresta.cc",
+    );
+    return { umamiWeb, umamiArestaCc };
+  }
+
+  private async buscarUmamiComRetry(
+    url: string,
+    headers: Record<string, string>,
+  ): Promise<Response> {
+    const primeira = await this.fetchFn(url, {
+      headers,
+      signal: AbortSignal.timeout(this.timeoutMs),
+    });
+    if (primeira.status < 500) {
+      return primeira;
+    }
+    await primeira.body?.cancel();
+    return await this.fetchFn(url, {
+      headers,
+      signal: AbortSignal.timeout(this.timeoutMs),
+    });
+  }
+
+  private async lerTrechoErroUmami(resp: Response, rotulo: string): Promise<string | null> {
+    if (resp.ok) {
+      await resp.body?.cancel();
+      return null;
+    }
+    const texto = (await resp.text()).replace(/\s+/g, " ").trim().slice(0, 240);
+    return texto.length > 0 ? `${rotulo}=${texto}` : `${rotulo}=HTTP ${resp.status}`;
+  }
+
   private async consultarUmamiSite(
     websiteId: string | undefined,
     inicio: string,
@@ -1012,28 +1054,30 @@ export class ClienteGa4UmamiHttp implements InterfaceClienteAnalyticsPainel {
 
     try {
       const [resStats, resPaginas, resPaises] = await Promise.all([
-        this.fetchFn(`${base}/stats?startAt=${startAt}&endAt=${endAt}`, {
+        this.buscarUmamiComRetry(
+          `${base}/stats?startAt=${startAt}&endAt=${endAt}`,
           headers,
-          signal: AbortSignal.timeout(this.timeoutMs),
-        }),
-        this.fetchFn(
-          `${base}/metrics?startAt=${startAt}&endAt=${endAt}&type=path&limit=10`,
-          { headers, signal: AbortSignal.timeout(this.timeoutMs) },
         ),
-        this.fetchFn(
+        this.buscarUmamiComRetry(
+          `${base}/metrics?startAt=${startAt}&endAt=${endAt}&type=path&limit=10`,
+          headers,
+        ),
+        this.buscarUmamiComRetry(
           `${base}/metrics?startAt=${startAt}&endAt=${endAt}&type=country&limit=10`,
-          { headers, signal: AbortSignal.timeout(this.timeoutMs) },
+          headers,
         ),
       ]);
 
       if (!resStats.ok || !resPaginas.ok || !resPaises.ok) {
-        await Promise.all([
-          resStats.body?.cancel(),
-          resPaginas.body?.cancel(),
-          resPaises.body?.cancel(),
-        ]);
+        const trechos = (
+          await Promise.all([
+            this.lerTrechoErroUmami(resStats, "stats"),
+            this.lerTrechoErroUmami(resPaginas, "path"),
+            this.lerTrechoErroUmami(resPaises, "country"),
+          ])
+        ).filter((item): item is string => item !== null);
         throw new Error(
-          `Umami Web API (${rotuloSite}) respondeu status inesperado (${resStats.status}/${resPaginas.status}/${resPaises.status}).`,
+          `Umami Web API (${rotuloSite}) respondeu status inesperado (${resStats.status}/${resPaginas.status}/${resPaises.status}): ${trechos.join("; ")}.`,
         );
       }
 
