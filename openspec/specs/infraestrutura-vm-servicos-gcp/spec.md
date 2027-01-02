@@ -27,10 +27,10 @@ O serviço `open-meteo-proxy` (`Caddyfile`) SHALL responder `HTTP 200` em `/heal
 - **AND** qualquer requisição sem o Bearer token exato SHALL receber `HTTP 401`, e rotas desconhecidas fora de `/health` e `/v1/forecast` SHALL receber `HTTP 404`
 
 ### Requirement: Monitoramento contínuo de saúde da VM integrado ao Sentry e Sentry Crons
-O serviço `monitor-saude` SHALL coletar periodicamente RAM, disco, carga sustentada de CPU (`load 5m`), status dos contêineres Docker esperados via `docker-socket-proxy` HTTP somente leitura (sem mount direto de `/var/run/docker.sock`) e o frescor externo do índice dinâmico público (`HEAD https://dinamico.arestaclimb.com/v1/indice.binarypb`), emitindo check-ins Sentry Crons (`vm-servicos-saude`) e alertas deduplicados ao Sentry por transição de estado e batimento a cada 6 horas.
+O serviço `monitor-saude` SHALL coletar periodicamente RAM, disco, carga sustentada (`load 5m`), contêineres Docker via `docker-socket-proxy` HTTP somente leitura e o frescor externo na CDN tanto de `v1/indice.binarypb` (`<= 30 min`) quanto de `v2/meta/estado_consenso.binarypb` (`<= 75 min`), emitindo check-ins Sentry Crons (`vm-servicos-saude`) e alertas deduplicados por transição e batimento de `6 h`.
 
 #### Scenario: Coleta saudável emite check-ins Sentry Crons sem gerar alertas falsos
-- **WHEN** RAM e disco estão abaixo dos limites configurados, a carga média de 5 min é menor ou igual ao limite (padrão `2.0`, mesmo que `load 1m` tenha pico pontual), todos os contêineres esperados (`ntfy`, `waha`, `cloudflared`, `open-meteo-proxy`, `docker-socket-proxy`) estão com estado `running` e `HEAD dinamico.arestaclimb.com/v1/indice.binarypb` responde `HTTP 200` com `Last-Modified` dentro do limite de idade (padrão `30 min`)
+- **WHEN** RAM e disco estão abaixo dos limites configurados, a carga média de 5 min é menor ou igual ao limite (padrão `2.0`, mesmo que `load 1m` tenha pico pontual), todos os contêineres esperados (`ntfy`, `waha`, `cloudflared`, `open-meteo-proxy`, `docker-socket-proxy`) estão com estado `running`, `HEAD dinamico.arestaclimb.com/v1/indice.binarypb` responde `HTTP 200` com idade `<= 30 min` e `HEAD dinamico.arestaclimb.com/v2/meta/estado_consenso.binarypb` responde `HTTP 200` com idade `<= 75 min`
 - **THEN** `executarCicloMonitoramento` SHALL emitir check-ins `in_progress` e `ok` para o monitor `vm-servicos-saude` e SHALL NOT enviar eventos de erro/alerta ao Sentry
 
 #### Scenario: Degradação de recurso ou contêiner caído dispara alerta deduplicado por transição e batimento de 6 horas
@@ -40,6 +40,10 @@ O serviço `monitor-saude` SHALL coletar periodicamente RAM, disco, carga susten
 #### Scenario: Índice dinâmico indisponível ou congelado há mais de 30 minutos dispara alerta deduplicado sem abortar o ciclo da VM
 - **WHEN** `HEAD https://dinamico.arestaclimb.com/v1/indice.binarypb` (sob `AbortSignal.timeout`) falha por rede/timeout, responde status diferente de `200`, retorna `Last-Modified` ausente/inválido ou apresenta idade superior ao limite configurado (padrão `30 min`)
 - **THEN** o monitor SHALL emitir alerta de nível `error` com `chave = "pipeline_dinamico_parado"` e deduplicação por transição/batimento de `6 h` ao Sentry mantendo intactos a coleta local da VM e o check-in `ok` de `vm-servicos-saude`
+
+#### Scenario: Estado de consenso climático indisponível ou congelado há mais de 75 minutos dispara alerta deduplicado sem abortar o ciclo da VM
+- **WHEN** `HEAD https://dinamico.arestaclimb.com/v2/meta/estado_consenso.binarypb` (sob `AbortSignal.timeout`) falha por rede/timeout, responde status diferente de `200`, retorna `Last-Modified` ausente/inválido ou apresenta idade superior ao limite configurado (padrão `75 min`)
+- **THEN** o monitor SHALL emitir alerta de nível `error` com `chave = "pipeline_consenso_parado"`, `tags.recurso = "pipeline_consenso"` e deduplicação por transição/batimento de `6 h` ao Sentry mantendo intactos a coleta local da VM, a checagem de `v1/indice.binarypb` e o check-in `ok` de `vm-servicos-saude`
 
 #### Scenario: Falha na leitura de métricas ou socket Docker reporta erro ao Sentry e emite check-in `error`
 - **WHEN** um coletor local da VM falha (ex.: `/proc/meminfo` malformado, `/proc/loadavg` inválido, `df` com saída inválida ou falha de conexão/HTTP no `docker-socket-proxy`)

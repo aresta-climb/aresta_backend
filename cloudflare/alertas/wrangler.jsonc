@@ -12,12 +12,21 @@
     "CANAL_ALERTAS_ATIVO": "discord",
     "EMAIL_DESTINATARIO_FALLBACK": "contato@arestaclimb.com",
     "EMAIL_REMETENTE_ALERTA": "alerta@login.arestaclimb.com",
+    "GCP_CLOUD_RUN_PROJECT_ID": "app-escalada-croquis",
+    "GCP_CLOUD_RUN_REGION": "us-central1",
+    "GCP_CLOUD_RUN_JOB_PIPELINES": "aresta-pipelines-producao",
     "NTFY_BASE_URL": "https://ntfy.arestaclimb.com",
     "NTFY_TOPICO_INCIDENTES_PROD": "incidentes-prod",
     "NTFY_TOPICO_BUGS_PRE_PROD": "bugs-pre-prod",
     "NTFY_TOPICO_COMUNIDADE_PRS": "comunidade-e-prs",
     "WAHA_SESSION": "default"
   },
+  "r2_buckets": [
+    {
+      "binding": "DINAMICO_BUCKET",
+      "bucket_name": "aresta-dinamico"
+    }
+  ],
   "kv_namespaces": [
     {
       "binding": "FILA_RETENTATIVAS_ALERTAS",

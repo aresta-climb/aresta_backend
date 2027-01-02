@@ -46,6 +46,9 @@ export const SERVICO_SENTRY_PADRAO = "gcp-vm-servicos-monitor";
 export const URL_INDICE_DINAMICO_PADRAO =
   "https://dinamico.arestaclimb.com/v1/indice.binarypb";
 export const LIMITE_IDADE_INDICE_DINAMICO_PADRAO_MIN = 30;
+export const URL_ESTADO_CONSENSO_PADRAO =
+  "https://dinamico.arestaclimb.com/v2/meta/estado_consenso.binarypb";
+export const LIMITE_IDADE_ESTADO_CONSENSO_PADRAO_MIN = 75;
 export const TIMEOUT_PIPELINE_DINAMICO_PADRAO_MS = 5_000;
 
 export interface MetricasMemoriaVm {
@@ -108,6 +111,7 @@ export interface MetricasVm {
   carga: MetricasCargaVm;
   containers: ResultadoContainersDocker;
   pipelineDinamico?: MetricasPipelineDinamico;
+  pipelineConsenso?: MetricasPipelineDinamico;
 }
 
 export type OrigemColetaMetricasVm =
@@ -140,6 +144,7 @@ export interface LimitesSaudeVm {
   discoPct: number;
   load5m: number;
   idadeIndiceDinamicoMin?: number;
+  idadeEstadoConsensoMin?: number;
 }
 
 export interface AlertaSaudeVm {
@@ -165,6 +170,7 @@ export interface ConfiguracaoMonitorVm {
   socketDocker: string;
   containersEsperados: string[];
   urlIndiceDinamico: string;
+  urlEstadoConsenso: string;
   ingestaoPainelUrl: string;
   ingestaoPainelToken?: string;
   limites: LimitesSaudeVm;
@@ -559,6 +565,7 @@ export function avaliarSaudeVm(
     discoPct: LIMITE_DISCO_PADRAO_PCT,
     load5m: LIMITE_LOAD_5M_PADRAO,
     idadeIndiceDinamicoMin: LIMITE_IDADE_INDICE_DINAMICO_PADRAO_MIN,
+    idadeEstadoConsensoMin: LIMITE_IDADE_ESTADO_CONSENSO_PADRAO_MIN,
   },
 ): AlertaSaudeVm[] {
   const alertas: AlertaSaudeVm[] = [];
@@ -658,6 +665,42 @@ export function avaliarSaudeVm(
           ultimo_modificado_iso: pipeline.ultimoModificadoIso,
           idade_minutos: pipeline.idadeMinutos,
           limite_idade_min: limiteIdadeMin,
+        },
+      });
+    }
+  }
+
+  const consenso = metricas.pipelineConsenso;
+  if (consenso) {
+    const limiteConsensoMin = limites.idadeEstadoConsensoMin ??
+      LIMITE_IDADE_ESTADO_CONSENSO_PADRAO_MIN;
+    if (!consenso.disponivel) {
+      alertas.push({
+        chave: "pipeline_consenso_parado",
+        nivel: "error",
+        mensagem:
+          `Estado de consenso climático indisponível na CDN (${consenso.url}): ${consenso.erro}`,
+        tags: { recurso: "pipeline_consenso" },
+        extras: {
+          url: consenso.url,
+          status_http: consenso.statusHttp,
+          ultimo_modificado_iso: consenso.ultimoModificadoIso,
+          erro: consenso.erro,
+        },
+      });
+    } else if (consenso.idadeMinutos > limiteConsensoMin) {
+      alertas.push({
+        chave: "pipeline_consenso_parado",
+        nivel: "error",
+        mensagem:
+          `Consenso climático congelado há ${consenso.idadeMinutos} min (limite ${limiteConsensoMin} min): ${consenso.url}`,
+        tags: { recurso: "pipeline_consenso" },
+        extras: {
+          url: consenso.url,
+          status_http: consenso.statusHttp,
+          ultimo_modificado_iso: consenso.ultimoModificadoIso,
+          idade_minutos: consenso.idadeMinutos,
+          limite_idade_min: limiteConsensoMin,
         },
       });
     }
@@ -896,6 +939,8 @@ export function carregarConfiguracaoMonitorEnv(
     containersEsperados,
     urlIndiceDinamico: obterEnv("MONITOR_URL_INDICE_DINAMICO")?.trim() ||
       URL_INDICE_DINAMICO_PADRAO,
+    urlEstadoConsenso: obterEnv("MONITOR_URL_ESTADO_CONSENSO")?.trim() ||
+      URL_ESTADO_CONSENSO_PADRAO,
     ingestaoPainelUrl: obterEnv("PAINEL_INGESTAO_VM_URL")?.trim() ||
       URL_INGESTAO_VM_PAINEL_PADRAO,
     ingestaoPainelToken: obterEnv("PAINEL_INGESTAO_VM_TOKEN")?.trim() || undefined,
@@ -915,6 +960,10 @@ export function carregarConfiguracaoMonitorEnv(
       idadeIndiceDinamicoMin: lerNumeroPositivoEnv(
         obterEnv("MONITOR_LIMITE_IDADE_INDICE_MIN"),
         LIMITE_IDADE_INDICE_DINAMICO_PADRAO_MIN,
+      ),
+      idadeEstadoConsensoMin: lerNumeroPositivoEnv(
+        obterEnv("MONITOR_LIMITE_IDADE_CONSENSO_MIN"),
+        LIMITE_IDADE_ESTADO_CONSENSO_PADRAO_MIN,
       ),
     },
   };
@@ -956,7 +1005,7 @@ export async function coletarMetricasHostVm(
     | "socketDocker"
     | "containersEsperados"
     | "urlIndiceDinamico"
-  >,
+  > & { urlEstadoConsenso?: string },
   adaptadores?: {
     executarDf?: (caminhoRaiz: string) => Promise<string>;
     conectarDocker?: (caminhoSocket: string) => Promise<Deno.Conn>;
@@ -988,7 +1037,7 @@ export async function coletarMetricasHostVm(
     return abrirConexaoDocker(cfg.socketDocker).then(consultarContainersViaConexao);
   };
 
-  const [memoria, carga, disco, containers, pipelineDinamico] =
+  const [memoria, carga, disco, containers, pipelineDinamico, pipelineConsenso] =
     await Promise.all([
       executarColetorComOrigem("memoria", async () =>
         analisarMemoriaProcMeminfo(
@@ -1013,6 +1062,13 @@ export async function coletarMetricasHostVm(
         fetchFn: adaptadores?.fetchPipeline,
         agoraMs: adaptadores?.agoraMs,
       }),
+      coletarSaudePipelineDinamico(
+        cfg.urlEstadoConsenso ?? URL_ESTADO_CONSENSO_PADRAO,
+        {
+          fetchFn: adaptadores?.fetchPipeline,
+          agoraMs: adaptadores?.agoraMs,
+        },
+      ),
     ]);
 
   return {
@@ -1021,6 +1077,7 @@ export async function coletarMetricasHostVm(
     disco,
     containers,
     pipelineDinamico,
+    pipelineConsenso,
   };
 }
 
