@@ -132,6 +132,7 @@ async function descomprimirJsonGzip<T>(bytes: ArrayBuffer | Uint8Array): Promise
 
 interface EstadoColetaEstendidaR2 {
   ultimo_ts_weathernext3?: number;
+  rodadas_coletadas_weathernext3?: unknown[];
   atualizado_em?: string;
 }
 
@@ -168,6 +169,19 @@ export async function obterSaudeClimaPainel(entrada: {
       estadoEstendido.ultimo_ts_weathernext3 > 0
     ? estadoEstendido.ultimo_ts_weathernext3
     : null;
+  const inicioPeriodoSeg = Math.floor(Date.parse(`${entrada.inicio}T00:00:00Z`) / 1000);
+  const fimPeriodoSeg = Math.floor(Date.parse(`${entrada.fim}T23:59:59Z`) / 1000);
+  const rodadasWn3NoPeriodo = Array.isArray(estadoEstendido?.rodadas_coletadas_weathernext3)
+    ? new Set(
+      estadoEstendido.rodadas_coletadas_weathernext3.filter(
+        (ts): ts is number =>
+          typeof ts === "number" &&
+          Number.isFinite(ts) &&
+          ts >= inicioPeriodoSeg &&
+          ts <= fimPeriodoSeg,
+      ),
+    ).size
+    : 0;
 
   const mesAtualUtc = formatarDataUtc(entrada.agora).slice(0, 7);
   const cotaBigqueryBytes = ultimoTsWn3 !== null
@@ -215,15 +229,25 @@ export async function obterSaudeClimaPainel(entrada: {
     if (def.fonte_id === "weathernext_3" && ultimoTsWn3 !== null) {
       const idadeHoras = (entrada.agora.getTime() - ultimoTsWn3 * 1000) / 3_600_000;
       const fresco = idadeHoras <= MAX_IDADE_HORAS_WEATHERNEXT3_OK;
+      const usarRodadasEstendidas = totalTicks === 0 && rodadasWn3NoPeriodo > 0;
+      const totalTicksEfetivo = usarRodadasEstendidas
+        ? rodadasWn3NoPeriodo
+        : totalTicks;
+      const ticksColetaEfetivo = usarRodadasEstendidas
+        ? rodadasWn3NoPeriodo
+        : ticksColeta;
+      const uptimeEfetivo = totalTicks > 0
+        ? Math.round((ticksOk / totalTicks) * 10_000) / 100
+        : usarRodadasEstendidas
+        ? (fresco ? 100 : 0)
+        : null;
       return {
         fonte_id: def.fonte_id,
         nome_exibicao: def.nome_exibicao,
         status_atual: fresco ? "ok" : "falha",
-        uptime_pct: totalTicks > 0
-          ? Math.round((ticksOk / totalTicks) * 10_000) / 100
-          : null,
-        total_ticks: totalTicks,
-        ticks_coleta: ticksColeta,
+        uptime_pct: uptimeEfetivo,
+        total_ticks: totalTicksEfetivo,
+        ticks_coleta: ticksColetaEfetivo,
         ultima_rodada_utc: new Date(ultimoTsWn3 * 1000).toISOString(),
         detalhe_atual: fresco
           ? "GCS Zarr v3 (aresta_pipelines, $0,00)"

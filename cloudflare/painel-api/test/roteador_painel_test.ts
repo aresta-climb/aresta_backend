@@ -265,6 +265,45 @@ Deno.test("roteador_painel: PUT /admin/contas rejeita payload malformado com HTT
     env,
   );
   assertEquals(res400.status, 400);
+
+  // Conta admin protegida retorna HTTP 409 ADMIN_PROTEGIDO em PUT (rebaixar) e DELETE (revogar)
+  const contaFundador = await supabase.salvarContaPainel("u-admin", {
+    email: "fundador@arestaclimb.com",
+    papel: "admin",
+    croquis_permitidos: [],
+  });
+  supabase.marcarContaProtegida("fundador@arestaclimb.com", true);
+
+  const resRebaixarProtegido = await processarRequisicaoPainel(
+    new Request(`https://painel.arestaclimb.com${ROTA_SALVAR_CONTA_PAINEL}`, {
+      method: "PUT",
+      headers: {
+        Authorization: "Bearer jwt-admin",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        email: "fundador@arestaclimb.com",
+        papel: "dev",
+        croquis_permitidos: [],
+      }),
+    }),
+    env,
+  );
+  assertEquals(resRebaixarProtegido.status, 409);
+  assertEquals((await resRebaixarProtegido.json()).codigo, "ADMIN_PROTEGIDO");
+
+  const resRevogarProtegido = await processarRequisicaoPainel(
+    new Request(
+      `https://painel.arestaclimb.com/api/v1/painel/admin/contas/${contaFundador.id}`,
+      {
+        method: "DELETE",
+        headers: { Authorization: "Bearer jwt-admin" },
+      },
+    ),
+    env,
+  );
+  assertEquals(resRevogarProtegido.status, 409);
+  assertEquals((await resRevogarProtegido.json()).codigo, "ADMIN_PROTEGIDO");
 });
 
 Deno.test("roteador_painel: executarCronUptimePainel envia Sentry Crons in_progress->ok, propaga CF Access nos proxies e reporta erro com check-in error em falha R2", async () => {

@@ -119,9 +119,50 @@ Deno.test("cliente_supabase_painel_fake: nega carência de exclusão, protege ul
     "último administrador",
   );
 
-  // Revogar admin pré-cadastrado (user_id null) é permitido
+  // Revogar admin pré-cadastrado (user_id null) é permitido quando não protegido
+  assertEquals(adminNaoVinculado.protegido, false);
   const revPre = await fake.revogarContaPainel("u-admin", adminNaoVinculado.id);
   assertEquals(revPre.revogada, true);
+
+  // Admin marcado como protegido não pode ser revogado nem rebaixado mesmo existindo outro admin vinculado
+  const adminProtegido = await fake.salvarContaPainel("u-admin", {
+    email: "fundador@arestaclimb.com",
+    papel: "admin",
+    croquis_permitidos: [],
+  });
+  fake.marcarContaProtegida("fundador@arestaclimb.com", true);
+  const listaComProtegido = await fake.listarContasEAuditoria();
+  assertEquals(
+    listaComProtegido.contas.find((c) => c.id === adminProtegido.id)?.protegido,
+    true,
+  );
+  const errRevProtegido = await assertRejects(
+    () => fake.revogarContaPainel("u-admin", adminProtegido.id),
+    ErroDominioPainel,
+    "administrador protegido",
+  );
+  assertEquals(errRevProtegido.statusHttp, 409);
+  assertEquals(errRevProtegido.codigo, "ADMIN_PROTEGIDO");
+  const errRebaixarProtegido = await assertRejects(
+    () =>
+      fake.salvarContaPainel("u-admin", {
+        email: "fundador@arestaclimb.com",
+        papel: "dev",
+        croquis_permitidos: [],
+      }),
+    ErroDominioPainel,
+    "administrador protegido",
+  );
+  assertEquals(errRebaixarProtegido.statusHttp, 409);
+  assertEquals(errRebaixarProtegido.codigo, "ADMIN_PROTEGIDO");
+  // Salvar mantendo admin ativo continua permitido
+  const salvoProtegido = await fake.salvarContaPainel("u-admin", {
+    email: "fundador@arestaclimb.com",
+    papel: "admin",
+    croquis_permitidos: [],
+    ativo: true,
+  });
+  assertEquals(salvoProtegido.protegido, true);
 
   // Revogar conta inexistente retorna 404
   await assertRejects(

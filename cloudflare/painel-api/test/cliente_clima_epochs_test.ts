@@ -195,11 +195,23 @@ Deno.test("cliente_clima_epochs: obterSaudeClimaPainel agrega logs_saude_clima +
   assertEquals(resOutroMes.cota_mensal_bigquery_bytes, 0);
 
   // WeatherNext 3 migrado para aresta_pipelines (v2/meta/estado_coleta_estendida.json):
-  // fresco (<= 12 h) reporta ok + bytes_mes=0; atrasado (> 12 h) reporta falha
+  // fresco (<= 12 h) contabiliza rodadas reais no período, reporta ok + uptime 100% + bytes_mes=0;
+  // atrasado (> 12 h) reporta falha + uptime 0% quando houve rodadas no período e null quando fora do período.
+  const tsWnDiaAnterior = Math.floor(Date.parse("2026-12-31T18:00:00Z") / 1000);
+  const tsWnManha = Math.floor(Date.parse("2027-01-01T06:00:00Z") / 1000);
   const tsWnFresco = Math.floor(Date.parse("2027-01-01T12:00:00Z") / 1000);
   await r2.put(
     "v2/meta/estado_coleta_estendida.json",
-    JSON.stringify({ ultimo_ts_weathernext3: tsWnFresco, atualizado_em: "2027-01-01T14:07:00Z" }),
+    JSON.stringify({
+      ultimo_ts_weathernext3: tsWnFresco,
+      rodadas_coletadas_weathernext3: [
+        tsWnDiaAnterior,
+        tsWnManha,
+        tsWnFresco,
+        tsWnFresco, // duplicata deve ser deduplicada
+      ],
+      atualizado_em: "2027-01-01T14:07:00Z",
+    }),
   );
   const resWnZarrOk = await obterSaudeClimaPainel({
     bucketHistorico: r2,
@@ -211,10 +223,31 @@ Deno.test("cliente_clima_epochs: obterSaudeClimaPainel agrega logs_saude_clima +
   });
   const wnZarrOk = resWnZarrOk.fontes.find((f) => f.fonte_id === "weathernext_3")!;
   assertEquals(wnZarrOk.status_atual, "ok");
+  assertEquals(wnZarrOk.uptime_pct, 100);
+  assertEquals(wnZarrOk.total_ticks, 2);
+  assertEquals(wnZarrOk.ticks_coleta, 2);
   assertEquals(wnZarrOk.ultima_rodada_utc, "2027-01-01T12:00:00.000Z");
   assertEquals(wnZarrOk.bytes_mes, 0);
   assertEquals(resWnZarrOk.cota_mensal_bigquery_bytes, 0);
 
+  // Período com rodadas presentes porém atrasado (> 12 h) -> falha com uptime 0%
+  const resWnZarrAtrasadoComRodadas = await obterSaudeClimaPainel({
+    bucketHistorico: r2,
+    clienteSupabase: supabase,
+    inicio: "2027-01-01",
+    fim: "2027-01-02",
+    datasUtc: ["2027-01-01", "2027-01-02"],
+    agora: new Date("2027-01-02T03:00:00Z"),
+  });
+  const wnZarrAtrasadoComRodadas = resWnZarrAtrasadoComRodadas.fontes.find(
+    (f) => f.fonte_id === "weathernext_3",
+  )!;
+  assertEquals(wnZarrAtrasadoComRodadas.status_atual, "falha");
+  assertEquals(wnZarrAtrasadoComRodadas.uptime_pct, 0);
+  assertEquals(wnZarrAtrasadoComRodadas.total_ticks, 2);
+  assertEquals(wnZarrAtrasadoComRodadas.ticks_coleta, 2);
+
+  // Período sem nenhuma rodada WeatherNext 3 -> falha com uptime null e 0/0 (sem fabricar números)
   const resWnZarrAtrasado = await obterSaudeClimaPainel({
     bucketHistorico: r2,
     clienteSupabase: supabase,
@@ -225,6 +258,23 @@ Deno.test("cliente_clima_epochs: obterSaudeClimaPainel agrega logs_saude_clima +
   });
   const wnZarrAtrasado = resWnZarrAtrasado.fontes.find((f) => f.fonte_id === "weathernext_3")!;
   assertEquals(wnZarrAtrasado.status_atual, "falha");
+  assertEquals(wnZarrAtrasado.uptime_pct, null);
+  assertEquals(wnZarrAtrasado.total_ticks, 0);
+  assertEquals(wnZarrAtrasado.ticks_coleta, 0);
+
+  // Período legado com logs_saude_clima de weathernext_3 + estado_coleta_estendida preserva contagem dos logs
+  const resWnLegadoComEstendido = await obterSaudeClimaPainel({
+    bucketHistorico: r2,
+    clienteSupabase: supabase,
+    inicio: "2026-12-26",
+    fim: "2026-12-26",
+    datasUtc: ["2026-12-26"],
+    agora: new Date("2027-01-01T14:15:00Z"),
+  });
+  const wnLegado = resWnLegadoComEstendido.fontes.find((f) => f.fonte_id === "weathernext_3")!;
+  assertEquals(wnLegado.uptime_pct, 100);
+  assertEquals(wnLegado.total_ticks, 1);
+  assertEquals(wnLegado.ticks_coleta, 0);
 });
 
 Deno.test("cliente_clima_epochs: listarTodasChavesR2 pagina fixture fixa de 1.250 objetos sem truncar em 1.000", async () => {

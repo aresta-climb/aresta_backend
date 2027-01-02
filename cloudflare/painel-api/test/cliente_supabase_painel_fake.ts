@@ -68,6 +68,17 @@ export class ClienteSupabasePainelFake implements InterfaceClienteSupabasePainel
     }
   }
 
+  /** Marca ou desmarca uma conta como administradora protegida no fake em memória. */
+  public marcarContaProtegida(email: string, protegido = true): void {
+    const emailNorm = email.trim().toLowerCase();
+    const conta = [...this.contasPorId.values()].find(
+      (c) => c.email_normalizado === emailNorm,
+    );
+    if (conta) {
+      conta.protegido = protegido;
+    }
+  }
+
   /** Simula exclusão de `auth.users` acionando `ON DELETE SET NULL` + trigger anti-takeover. */
   public simularExclusaoUsuarioAuth(userId: string): void {
     for (const conta of this.contasPorId.values()) {
@@ -198,6 +209,16 @@ export class ClienteSupabasePainelFake implements InterfaceClienteSupabasePainel
     const agoraIso = new Date().toISOString();
 
     if (existente) {
+      if (existente.protegido && (req.papel !== "admin" || !ativo)) {
+        return Promise.reject(
+          new ErroDominioPainel(
+            "ADMIN_PROTEGIDO",
+            409,
+            "Operação bloqueada: administrador protegido não pode ser removido, desativado ou rebaixado.",
+          ),
+        );
+      }
+
       if (
         existente.papel === "admin" &&
         existente.ativo &&
@@ -268,6 +289,7 @@ export class ClienteSupabasePainelFake implements InterfaceClienteSupabasePainel
       jaVinculado: false,
       papel: req.papel,
       ativo,
+      protegido: false,
       croquis_permitidos: croquis,
       criado_em: agoraIso,
       atualizado_em: agoraIso,
@@ -291,6 +313,16 @@ export class ClienteSupabasePainelFake implements InterfaceClienteSupabasePainel
     if (!conta) {
       return Promise.reject(
         new ErroDominioPainel("CONTA_NAO_ENCONTRADA", 404, "Conta não encontrada."),
+      );
+    }
+
+    if (conta.protegido) {
+      return Promise.reject(
+        new ErroDominioPainel(
+          "ADMIN_PROTEGIDO",
+          409,
+          "Operação bloqueada: administrador protegido não pode ser removido, desativado ou rebaixado.",
+        ),
       );
     }
 

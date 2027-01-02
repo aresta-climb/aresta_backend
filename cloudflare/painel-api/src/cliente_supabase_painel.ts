@@ -97,6 +97,7 @@ interface LinhaPapelDb {
   user_id: string | null;
   papel: "admin" | "dev" | "autor_croqui";
   ativo: boolean;
+  protegido: boolean;
   criado_em: string;
   atualizado_em: string;
 }
@@ -107,6 +108,13 @@ interface LinhaAutorCroquiDb {
 }
 
 function traduzirErroRpcPostgres(textoErro: string, statusHttp: number): Error {
+  if (textoErro.includes("ADMIN_PROTEGIDO")) {
+    return new ErroDominioPainel(
+      "ADMIN_PROTEGIDO",
+      409,
+      "Operação bloqueada: administrador protegido não pode ser removido, desativado ou rebaixado.",
+    );
+  }
   if (textoErro.includes("ULTIMO_ADMIN_ATIVO")) {
     return new ErroDominioPainel(
       "ULTIMO_ADMIN_ATIVO",
@@ -219,7 +227,7 @@ export class ClienteSupabasePainelHttp implements InterfaceClienteSupabasePainel
   public async listarContasEAuditoria(): Promise<RespostaListarContasPainel> {
     const [papeis, vinculos, auditoria] = await Promise.all([
       this.consultarTabela<LinhaPapelDb[]>(
-        "papeis_painel?select=id,email_normalizado,user_id,papel,ativo,criado_em,atualizado_em&order=email_normalizado.asc",
+        "papeis_painel?select=id,email_normalizado,user_id,papel,ativo,protegido,criado_em,atualizado_em&order=email_normalizado.asc",
       ),
       this.consultarTabela<LinhaAutorCroquiDb[]>(
         "autores_croquis_painel?select=conta_id,croqui_id&order=croqui_id.asc",
